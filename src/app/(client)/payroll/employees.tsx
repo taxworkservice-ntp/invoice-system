@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import {
   Plus,
   Trash2,
@@ -12,7 +12,7 @@ import {
   Paperclip,
   ExternalLink,
   Download,
-  ChevronDown,
+  RotateCcw,
 } from "lucide-react";
 import { AppShell } from "../../../components/layout/AppShell";
 import { Button } from "../../../components/ui/Button";
@@ -23,10 +23,15 @@ import { SearchInput } from "../../../components/ui/SearchInput";
 import { StatusBadge } from "../../../components/ui/StatusBadge";
 import { Spinner } from "../../../components/ui/Spinner";
 import { Modal } from "../../../components/ui/Modal";
+import { ActionMenu, type ActionMenuSection } from "../../../components/ui/ActionMenu";
+import { Money } from "../../../components/ui/Money";
+import { TabList } from "../../../components/ui/TabList";
+import { Toolbar } from "../../../components/ui/Toolbar";
+import { Skeleton, SkeletonTable } from "../../../components/ui/Skeleton";
 import { SummaryRow } from "../../../components/home/SummaryRow";
 import { PayrollTabs } from "../../../components/payroll/PayrollTabs";
 import { resolvePayrollTabsVisibility } from "../../../lib/payroll/visibility";
-import { splitInsuredName } from "../../../lib/payroll/ssoExport";
+import { isValidThaiId, splitInsuredName } from "../../../lib/payroll/ssoExport";
 import { currentAgeYears, wasSixtyAtHire } from "../../../lib/payroll/ssoEligibility";
 import { TABLE } from "../../../lib/tableStyles";
 import { formatCurrency } from "../../../lib/format";
@@ -111,9 +116,21 @@ const REPORT_MONTHS = [
 type EmployeeFilter = "active" | "inactive" | "incomplete" | "all" | "sso" | "nonsso";
 
 function isIncompleteProfile(emp: Employee): boolean {
-  return (
-    emp.status === "active" && (!(emp.tax_id ?? "").trim() || !(emp.bank_account ?? "").trim())
-  );
+  if (emp.status !== "active") return false;
+  if (!(emp.tax_id ?? "").trim()) return true;
+  if (!(emp.bank_account ?? "").trim()) return true;
+  // SSO needs the birthdate for the age-60 eligibility rule.
+  return emp.sso_registered !== false && !emp.date_of_birth;
+}
+
+/** "2 ปี 3 เดือน" / "18 วัน" — the tenure column reads at a glance. */
+function tenureLabel(days: number | null | undefined): string {
+  if (days === null || days === undefined) return "—";
+  if (days < 31) return `${Math.max(days, 0).toLocaleString("en-US")} วัน`;
+  const years = Math.floor(days / 365);
+  const months = Math.floor((days % 365) / 30);
+  if (years === 0) return `${months} เดือน`;
+  return months > 0 ? `${years} ปี ${months} เดือน` : `${years} ปี`;
 }
 
 function emptyForm(): EmployeeForm {
@@ -126,7 +143,7 @@ function emptyForm(): EmployeeForm {
     position: "",
     department: "",
     salary_type: "monthly",
-    base_salary: "0",
+    base_salary: "",
     bank_name: "",
     bank_account: "",
     sso_registered: true,
@@ -185,8 +202,11 @@ export default function EmployeesPage() {
   const now = new Date();
   const [reportMonth, setReportMonth] = useState(now.getMonth() + 1);
   const [reportYear, setReportYear] = useState(now.getFullYear());
-  const [exportMenuOpen, setExportMenuOpen] = useState(false);
-  const exportMenuRef = useRef<HTMLDivElement>(null);
+  const [showExportModal, setShowExportModal] = useState(false);
+  const [lineCounts, setLineCounts] = useState<Record<string, number>>({});
+  const [formErrors, setFormErrors] = useState<Record<string, string>>({});
+  const [initialForm, setInitialForm] = useState<EmployeeForm | null>(null);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
 
   const userId = workspaceUserId;
   const payrollTabs = resolvePayrollTabsVisibility(useWorkspaceFeatures(userId).features);
@@ -194,15 +214,26 @@ export default function EmployeesPage() {
   const fetchEmployees = useCallback(async () => {
     if (!userId) return;
     setLoading(true);
-    const { data, error } = await supabase
-      .from("employees")
-      .select("*")
-      .eq("user_id", userId)
-      .order("employee_code", { ascending: true });
+    const [{ data, error }, lineResult] = await Promise.all([
+      supabase
+        .from("employees")
+        .select("*")
+        .eq("user_id", userId)
+        .order("employee_code", { ascending: true }),
+      // One query for the whole registry: who has payroll history (cannot be deleted).
+      supabase.from("payroll_line_items").select("employee_id"),
+    ]);
     if (error) {
       toast.error("ไม่สามารถโหลดข้อมูลพนักงานได้");
     } else {
       setEmployees((data ?? []) as Employee[]);
+    }
+    if (!lineResult.error) {
+      const counts: Record<string, number> = {};
+      for (const row of (lineResult.data ?? []) as { employee_id: string }[]) {
+        counts[row.employee_id] = (counts[row.employee_id] ?? 0) + 1;
+      }
+      setLineCounts(counts);
     }
     setLoading(false);
   }, [userId, toast]);
@@ -230,7 +261,8 @@ export default function EmployeesPage() {
       emp.full_name.toLowerCase().includes(q) ||
       emp.employee_code.toLowerCase().includes(q) ||
       emp.position.toLowerCase().includes(q) ||
-      (emp.department ?? "").toLowerCase().includes(q)
+      (emp.department ?? "").toLowerCase().includes(q) ||
+      (emp.tax_id ?? "").includes(q)
     );
   });
 
@@ -245,20 +277,13 @@ export default function EmployeesPage() {
   ).length;
 
   type EmployeeSortKey =
-    | "employee_code"
-    | "full_name"
-    | "start_date"
-    | "tenureDays"
-    | "position"
-    | "salary_type"
-    | "base_salary"
-    | "status";
+    "full_name" | "tenureDays" | "position" | "salary_type" | "base_salary" | "status";
   const rowsWithTenure = filtered.map((emp) => ({
     ...emp,
     tenureDays: daysSinceDate(emp.start_date),
   }));
   const empSort = useTableSort<(typeof rowsWithTenure)[number], EmployeeSortKey>(rowsWithTenure, {
-    key: "employee_code",
+    key: "full_name",
     dir: "asc",
   });
   const sortedEmployees = empSort.sorted;
@@ -291,12 +316,17 @@ export default function EmployeesPage() {
     }
     form.employee_code = `EMP${String(next).padStart(3, "0")}`;
     setModalTab("info");
+    setFormErrors({});
+    setInitialForm(form);
     setModal({ mode: "create", form });
   }
 
   function openEdit(emp: Employee) {
+    const form = employeeToForm(emp);
     setModalTab("info");
-    setModal({ mode: "edit", form: employeeToForm(emp) });
+    setFormErrors({});
+    setInitialForm(form);
+    setModal({ mode: "edit", form });
   }
 
   function ssoAgeTag(emp: Employee): { text: string; warn: boolean } | null {
@@ -320,34 +350,77 @@ export default function EmployeesPage() {
     return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
   }
 
+  function isFormDirty(): boolean {
+    if (!modal || !initialForm) return false;
+    return JSON.stringify(modal.form) !== JSON.stringify(initialForm);
+  }
+
   function closeModal() {
     if (!modal) return;
     if (saving) return;
+    if (isFormDirty()) {
+      setConfirmDiscard(true);
+      return;
+    }
+    forceCloseModal();
+  }
+
+  function forceCloseModal() {
     setModal(null);
+    setInitialForm(null);
+    setConfirmDiscard(false);
+    setFormErrors({});
   }
 
   function updateField<K extends keyof EmployeeForm>(field: K, value: EmployeeForm[K]) {
-    if (!modal) return;
-    setModal({ ...modal, form: { ...modal.form, [field]: value } });
+    updateFields({ [field]: value } as Partial<EmployeeForm>);
   }
 
-  function getValidationErrors(form: EmployeeForm): string[] {
-    const errors: string[] = [];
-    if (!form.employee_code.trim()) errors.push("กรุณากรอกรหัสพนักงาน");
-    if (!form.full_name.trim()) errors.push("กรุณากรอกชื่อ-นามสกุล");
-    if (!form.position.trim()) errors.push("กรุณากรอกตำแหน่ง");
-    if (!form.start_date) errors.push("กรุณาเลือกวันที่เริ่มงาน");
-    if (!form.id && !form.date_of_birth)
-      errors.push("กรุณากรอกวันเกิด (ใช้ตรวจสิทธิประกันสังคมอายุ 60)");
+  function updateFields(patch: Partial<EmployeeForm>) {
+    setModal((prev) => (prev ? { ...prev, form: { ...prev.form, ...patch } } : prev));
+    setFormErrors((prev) => {
+      const keys = Object.keys(patch);
+      if (!keys.some((key) => prev[key])) return prev;
+      const next = { ...prev };
+      for (const key of keys) delete next[key];
+      return next;
+    });
+  }
+
+  const REQUIRED_FIELDS: (keyof EmployeeForm)[] = [
+    "employee_code",
+    "full_name",
+    "position",
+    "start_date",
+    "base_salary",
+  ];
+
+  function getValidationErrors(form: EmployeeForm): Record<string, string> {
+    const errors: Record<string, string> = {};
+    const duplicateCode = employees.some(
+      (emp) =>
+        emp.id !== form.id &&
+        emp.employee_code.trim().toLowerCase() === form.employee_code.trim().toLowerCase(),
+    );
+    if (!form.employee_code.trim()) errors.employee_code = "กรุณากรอกรหัสพนักงาน";
+    else if (duplicateCode) errors.employee_code = "รหัสพนักงานนี้ถูกใช้แล้ว";
+
+    if (!form.full_name.trim()) errors.full_name = "กรุณากรอกชื่อ-นามสกุล";
+    if (!form.position.trim()) errors.position = "กรุณากรอกตำแหน่ง";
+    if (!form.start_date) errors.start_date = "กรุณาเลือกวันที่เริ่มงาน";
+
+    if (!form.id && form.sso_registered && !form.date_of_birth)
+      errors.date_of_birth = "พนักงานที่ขึ้นทะเบียนประกันสังคมต้องมีวันเกิด";
+
     const salary = parseFloat(form.base_salary);
-    if (Number.isNaN(salary) || salary < 0)
-      errors.push("เงินเดือน/อัตรารายวันต้องเป็นตัวเลขที่ไม่ติดลบ");
-    if (form.status === "inactive" && !form.end_date) errors.push("กรุณาเลือกวันที่ลาออก");
-    if (form.status === "inactive" && form.end_date && form.end_date < form.start_date)
-      errors.push("วันที่ลาออกต้องไม่ก่อนวันที่เริ่มงาน");
-    if (form.status === "inactive" && !form.resign_reason) errors.push("กรุณาเลือกเหตุผลการลาออก");
-    if (form.status === "inactive" && form.resign_reason === "other" && !form.resign_note.trim())
-      errors.push("กรุณาระบุรายละเอียดเหตุผลการลาออก");
+    if (form.base_salary.trim() === "" || Number.isNaN(salary))
+      errors.base_salary = "กรุณากรอกจำนวนเงิน";
+    else if (salary <= 0) errors.base_salary = "จำนวนเงินต้องมากกว่า 0";
+
+    const taxId = form.tax_id.trim();
+    if (taxId && !isValidThaiId(taxId))
+      errors.tax_id = "เลขบัตรประชาชนไม่ถูกต้อง (ต้องครบ 13 หลักและผ่านการตรวจสอบ)";
+
     return errors;
   }
 
@@ -355,10 +428,16 @@ export default function EmployeesPage() {
     if (!modal || !userId) return;
     const form = modal.form;
     const errors = getValidationErrors(form);
-    if (errors.length > 0) {
-      toast.error(errors[0]);
+    if (Object.keys(errors).length > 0) {
+      setFormErrors(errors);
+      const first = REQUIRED_FIELDS.find((field) => errors[field]) ?? Object.keys(errors)[0];
+      const infoFields = ["employee_code", "full_name", "position", "date_of_birth", "tax_id"];
+      setModalTab(infoFields.includes(first) ? "info" : "job");
+      window.setTimeout(() => document.getElementById(`employee-${first}`)?.focus(), 0);
+      toast.error("กรุณาตรวจสอบข้อมูลที่จำเป็น");
       return;
     }
+    setFormErrors({});
 
     setSaving(true);
     const payload = {
@@ -422,7 +501,7 @@ export default function EmployeesPage() {
     }
 
     setSaving(false);
-    setModal(null);
+    forceCloseModal();
   }
 
   async function logDetailedChanges(
@@ -639,7 +718,17 @@ export default function EmployeesPage() {
       setOffboardingEmployee(null);
       setOffboardingReason("");
       setOffboardingNote("");
+      // The employee editor may be open underneath — refresh/close it so the
+      // stale "active" status cannot be saved back over the offboarding.
+      if (modal) forceCloseModal();
     }
+  }
+
+  function startOffboard(emp: Employee) {
+    setOffboardingEmployee(emp);
+    setOffboardingDate(new Date().toISOString().split("T")[0]);
+    setOffboardingReason("");
+    setOffboardingNote("");
   }
 
   async function handleDelete() {
@@ -647,11 +736,7 @@ export default function EmployeesPage() {
     const emp = deletingEmployee;
     // History protection: staff with saved payroll lines cannot be deleted
     // (DB RESTRICTs it too) — offboard them so finalized runs stay intact.
-    const { count: lineCount } = await supabase
-      .from("payroll_line_items")
-      .select("id", { count: "exact", head: true })
-      .eq("employee_id", emp.id);
-    if ((lineCount ?? 0) > 0) {
+    if ((lineCounts[emp.id] ?? 0) > 0) {
       toast.error("พนักงานมีประวัติในรอบเงินเดือน — ใช้ จบการจ้างงาน แทนการลบ");
       return;
     }
@@ -687,7 +772,7 @@ export default function EmployeesPage() {
   async function handleExportEmployeeReport() {
     if (employees.length === 0) {
       toast.error("ยังไม่มีพนักงาน");
-      setExportMenuOpen(false);
+      setShowExportModal(false);
       return;
     }
     const built = buildEmployeeReportRows(employees, reportYear, reportMonth);
@@ -702,26 +787,8 @@ export default function EmployeesPage() {
     toast.success(
       `ส่งออกรายงานพนักงาน ${built.all.length} คน (SSO ${built.sso.length} · นอก SSO ${built.nonSso.length} · เข้า ${built.joiners.length} · ออก ${built.leavers.length})`,
     );
-    setExportMenuOpen(false);
+    setShowExportModal(false);
   }
-
-  useEffect(() => {
-    if (!exportMenuOpen) return;
-    function handleClick(e: MouseEvent) {
-      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
-        setExportMenuOpen(false);
-      }
-    }
-    function handleKey(e: KeyboardEvent) {
-      if (e.key === "Escape") setExportMenuOpen(false);
-    }
-    document.addEventListener("mousedown", handleClick);
-    document.addEventListener("keydown", handleKey);
-    return () => {
-      document.removeEventListener("mousedown", handleClick);
-      document.removeEventListener("keydown", handleKey);
-    };
-  }, [exportMenuOpen]);
 
   function maskAccount(account: string): string {
     if (account.length <= 4) return account ? "•••" : "";
@@ -736,7 +803,7 @@ export default function EmployeesPage() {
         : filter === "incomplete"
           ? {
               title: "ข้อมูลครบทุกคน",
-              description: "ดีแล้ว — ไม่มีพนักงานที่ขาดเลขภาษีหรือบัญชีธนาคาร",
+              description: "ดีแล้ว — ไม่มีพนักงานที่ขาดเลขภาษี บัญชีธนาคาร หรือวันเกิดสำหรับ SSO",
             }
           : filter === "sso"
             ? { title: "ไม่มีพนักงานประกันสังคม", description: "ลองเปลี่ยนคำค้นหาหรือล้างตัวกรอง" }
@@ -746,6 +813,66 @@ export default function EmployeesPage() {
                   description: "ลองเปลี่ยนคำค้นหาหรือล้างตัวกรอง",
                 }
               : { title: "ไม่พบพนักงาน", description: "ลองเปลี่ยนคำค้นหาหรือล้างตัวกรอง" };
+
+  function employeeActions(emp: Employee): ActionMenuSection[] {
+    const hasHistory = (lineCounts[emp.id] ?? 0) > 0;
+    return [
+      {
+        key: "actions",
+        items: [
+          {
+            key: "edit",
+            label: "แก้ไขข้อมูล",
+            icon: <Pencil className="h-3.5 w-3.5" />,
+            onSelect: () => openEdit(emp),
+          },
+          ...(emp.status === "active"
+            ? [
+                {
+                  key: "offboard",
+                  label: "จบการจ้างงาน",
+                  icon: <UserRoundX className="h-3.5 w-3.5" />,
+                  onSelect: () => startOffboard(emp),
+                },
+              ]
+            : []),
+          {
+            key: "delete",
+            label: hasHistory ? "ลบพนักงาน — มีประวัติในรอบเงินเดือน" : "ลบพนักงาน",
+            icon: <Trash2 className="h-3.5 w-3.5" />,
+            danger: true,
+            disabled: hasHistory,
+            onSelect: () => setDeletingEmployee(emp),
+          },
+        ],
+      },
+    ];
+  }
+
+  function employeeMeta(emp: Employee): ReactNode {
+    const tag = ssoAgeTag(emp);
+    const bits: ReactNode[] = [];
+    if (emp.department) bits.push(emp.department);
+    if (emp.sso_registered === false) bits.push("ภ.ง.ด.3");
+    if (tag) {
+      bits.push(
+        <span key="age" className={tag.warn ? "font-medium text-warning-text" : undefined}>
+          {tag.text}
+        </span>,
+      );
+    }
+    if (bits.length === 0) return "";
+    return (
+      <>
+        {bits.map((bit, index) => (
+          <span key={index}>
+            {index > 0 ? " · " : ""}
+            {bit}
+          </span>
+        ))}
+      </>
+    );
+  }
 
   // Defense-in-depth: route guard in App.tsx is the first gate; this blocks
   // salary data even if the route check is ever bypassed.
@@ -765,37 +892,16 @@ export default function EmployeesPage() {
       title="พนักงาน"
       action={
         <div className="flex gap-2">
-          <div className="relative" ref={exportMenuRef}>
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() => setExportMenuOpen((open) => !open)}
-              className="!rounded-control"
-              aria-label="ส่งออกรายงาน"
-              aria-expanded={exportMenuOpen}
-              aria-haspopup="menu"
-            >
-              <Download className="w-4 h-4" />
-              <span className="hidden sm:inline">ส่งออก</span>
-              <ChevronDown className="w-3.5 h-3.5" />
-            </Button>
-            {exportMenuOpen && (
-              <div className="absolute right-0 top-full mt-1 w-64 bg-white border border-card-border rounded-control z-30 py-1 shadow-overlay">
-                <div className="px-3 pt-1.5 pb-1 text-label font-medium text-ink-400">
-                  รายงานพนักงาน
-                </div>
-                <button
-                  onClick={handleExportEmployeeReport}
-                  className="w-full text-left px-3 py-2 text-body hover:bg-paper-field flex flex-col gap-0.5"
-                >
-                  <span>ทะเบียนพนักงานประจำเดือน</span>
-                  <span className="text-label text-ink-400">
-                    ข้อมูลพนักงานทั้งหมด พร้อมสถานะประกันสังคมและรายการเข้า-ออก
-                  </span>
-                </button>
-              </div>
-            )}
-          </div>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => setShowExportModal(true)}
+            className="!rounded-control"
+            aria-label="ส่งออกรายงาน"
+          >
+            <Download className="w-4 h-4" />
+            <span className="hidden sm:inline">ส่งออก</span>
+          </Button>
           <Button
             size="sm"
             onClick={openCreate}
@@ -817,7 +923,8 @@ export default function EmployeesPage() {
 
         <SummaryRow
           activePreset={filter}
-          gridClassName="grid-cols-2 sm:grid-cols-3 lg:grid-cols-6"
+          density="compact"
+          gridClassName="grid-cols-3 sm:grid-cols-3 lg:grid-cols-6"
           items={[
             {
               label: "กำลังทำงาน",
@@ -857,7 +964,7 @@ export default function EmployeesPage() {
               count: incompleteCount,
               primary: "count",
               alert: incompleteCount > 0,
-              hint: "ขาดเลขภาษี/บัญชี",
+              hint: "เลขภาษี/บัญชี/วันเกิด",
               preset: "incomplete",
             },
             {
@@ -874,12 +981,33 @@ export default function EmployeesPage() {
           }
         />
 
-        <div className="grid gap-2 sm:grid-cols-2">
-          <SearchInput value={search} onChange={setSearch} placeholder="ค้นหาพนักงาน..." />
+        <Toolbar
+          actions={
+            <div className="flex items-center gap-2 text-label text-ink-500">
+              <span className="tabular-nums">{filtered.length} คน</span>
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={clearEmployeeFilters}
+                  className="font-medium text-primary hover:underline"
+                >
+                  ล้างตัวกรอง
+                </button>
+              )}
+            </div>
+          }
+        >
+          <SearchInput
+            value={search}
+            onChange={setSearch}
+            placeholder="ค้นหาชื่อ รหัส ตำแหน่ง แผนก หรือเลขภาษี..."
+            className="w-full sm:w-72"
+          />
           <Select
             aria-label="กรองตามแผนก"
             value={department}
             onChange={(event) => setDepartment(event.target.value)}
+            containerClassName="w-full sm:w-44"
           >
             <option value="all">ทุกแผนก</option>
             {departments.map((dept) => (
@@ -888,53 +1016,30 @@ export default function EmployeesPage() {
               </option>
             ))}
           </Select>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <div className="text-label text-ink-500">{filtered.length} คน</div>
-          {hasActiveFilters && (
-            <button
-              type="button"
-              onClick={clearEmployeeFilters}
-              className="text-label font-medium text-primary hover:underline"
-            >
-              ล้างตัวกรอง
-            </button>
-          )}
-          <div className="flex-1" />
-          <span className="text-label text-ink-400">รอบรายงาน</span>
-          <Select
-            aria-label="เดือนรายงาน"
-            title="เดือนรายงาน"
-            value={reportMonth}
-            onChange={(e) => setReportMonth(Number(e.target.value))}
-            className="w-[118px]"
-          >
-            {REPORT_MONTHS.map((m) => (
-              <option key={m.value} value={m.value}>
-                {m.label}
-              </option>
-            ))}
-          </Select>
-          <Select
-            aria-label="ปีรายงาน"
-            title="ปีรายงาน (พ.ศ.)"
-            value={reportYear}
-            onChange={(e) => setReportYear(Number(e.target.value))}
-            className="w-[88px]"
-          >
-            {[reportYear - 1, reportYear, reportYear + 1].map((y) => (
-              <option key={y} value={y}>
-                {toEraYear(y, docDate.era)}
-              </option>
-            ))}
-          </Select>
-        </div>
+        </Toolbar>
 
         {loading ? (
-          <div className="flex items-center justify-center py-12">
-            <Spinner />
-          </div>
+          <>
+            <div className="space-y-2 sm:hidden">
+              {Array.from({ length: 4 }).map((_, index) => (
+                <div
+                  key={index}
+                  className="rounded-card border-[0.5px] border-card-border bg-white p-3"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <Skeleton className="h-8 w-8 rounded-full" />
+                    <div className="flex-1 space-y-1.5">
+                      <Skeleton className="h-3.5 w-1/2" />
+                      <Skeleton className="h-3 w-2/3" />
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="hidden sm:block">
+              <SkeletonTable />
+            </div>
+          </>
         ) : filtered.length === 0 ? (
           <EmptyState
             title={emptyCopy.title}
@@ -955,90 +1060,77 @@ export default function EmployeesPage() {
           <>
             <div className="space-y-2 sm:hidden">
               {sortedEmployees.map((emp) => (
-                <button
+                <div
                   key={emp.id}
-                  type="button"
-                  onClick={() => openEdit(emp)}
-                  className={`w-full rounded-card border-[0.5px] border-card-border bg-white p-3 text-left transition-colors active:bg-paper-field ${emp.status === "inactive" ? "opacity-60" : ""}`}
+                  className="rounded-card border-[0.5px] border-card-border bg-white"
                 >
-                  <div className="flex items-center gap-2.5">
-                    <span
-                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-label font-semibold ${emp.status === "inactive" ? "bg-ink-50 text-ink-400" : "bg-primary-soft text-primary-deep"}`}
+                  <div className="flex items-start gap-1.5 p-3">
+                    <button
+                      type="button"
+                      onClick={() => openEdit(emp)}
+                      className="flex min-w-0 flex-1 items-start gap-2.5 rounded-control text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                     >
-                      {initialsOf(emp.full_name || emp.employee_code)}
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-body font-medium text-ink-900">
-                        {emp.full_name || "—"}
+                      <span
+                        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-label font-semibold ${emp.status === "inactive" ? "bg-ink-50 text-ink-400" : "bg-primary-soft text-primary-deep"}`}
+                      >
+                        {initialsOf(emp.full_name || emp.employee_code)}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-body font-medium text-ink-900">
+                          {emp.full_name || "—"}
+                        </div>
+                        <div className="truncate text-label tabular-nums text-ink-500">
+                          {emp.employee_code}
+                          {employeeMeta(emp) ? <> · {employeeMeta(emp)}</> : null}
+                        </div>
                       </div>
-                      <div className="text-label tabular-nums text-ink-500">
-                        {emp.employee_code}
-                        {emp.department ? ` · ${emp.department}` : ""}
-                        {emp.sso_registered === false ? " · ภ.ง.ด.3" : ""}
-                        {(() => {
-                          const tag = ssoAgeTag(emp);
-                          return tag ? ` · ${tag.text}` : "";
-                        })()}
-                      </div>
+                    </button>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <StatusBadge
+                        tone={emp.status === "active" ? "green" : "gray"}
+                        label={emp.status === "active" ? "ทำงาน" : "ลาออก"}
+                      />
+                      <ActionMenu
+                        triggerLabel={`จัดการ ${emp.full_name || emp.employee_code}`}
+                        sections={employeeActions(emp)}
+                        align="right"
+                      />
                     </div>
-                    <StatusBadge
-                      tone={emp.status === "active" ? "green" : "gray"}
-                      label={emp.status === "active" ? "ทำงาน" : "ลาออก"}
+                  </div>
+                  <div className="flex items-center justify-between gap-2 border-t border-line-faint px-3 py-2">
+                    <span className="min-w-0 truncate text-label text-ink-500">
+                      {emp.position || "—"} ·{" "}
+                      {emp.salary_type === "monthly" ? "รายเดือน" : "รายวัน"} ·{" "}
+                      {tenureLabel(emp.tenureDays)}
+                    </span>
+                    <Money
+                      value={emp.base_salary}
+                      className="shrink-0 text-body font-medium text-ink-900"
                     />
                   </div>
-                  <div className="mt-2 flex items-center justify-between gap-2">
-                    <span className="text-label text-ink-500">
-                      {emp.position || "—"} ·{" "}
-                      {emp.salary_type === "monthly" ? "รายเดือน" : "รายวัน"}
-                      {emp.start_date ? ` · เริ่ม ${docDate.numeric(emp.start_date)}` : ""}
-                      {emp.tenureDays !== null && emp.tenureDays !== undefined
-                        ? ` · ${emp.tenureDays.toLocaleString("en-US")} วัน`
-                        : ""}
-                    </span>
-                    <span className="text-body tabular-nums text-ink-900">
-                      ฿{formatCurrency(emp.base_salary)}
-                    </span>
-                  </div>
-                </button>
+                </div>
               ))}
             </div>
-            <div className="hidden sm:block bg-white border border-card-border rounded-card">
-              <div className="overflow-x-auto">
-                <table className={`${TABLE.table} min-w-[880px]`} aria-label="ทะเบียนพนักงาน">
-                  <thead>
+            <div className="hidden rounded-card border border-card-border bg-white sm:block">
+              <div className="max-h-[70vh] overflow-auto">
+                <table className={`${TABLE.table} min-w-[760px]`} aria-label="ทะเบียนพนักงาน">
+                  <thead className="sticky top-0 z-10 bg-paper-field">
                     <tr className={TABLE.theadTr}>
-                      <th className={`${TABLE.thStatic} tabular-nums`}>#</th>
                       <SortableTh
-                        label="รหัส"
-                        align="left"
-                        active={empSort.sort.key === "employee_code"}
-                        dir={empSort.sort.dir}
-                        onClick={() => empSort.handleSort("employee_code")}
-                        className={`${TABLE.thSortable} whitespace-nowrap`}
-                      />
-                      <SortableTh
-                        label="ชื่อ-นามสกุล"
+                        label="พนักงาน"
                         align="left"
                         active={empSort.sort.key === "full_name"}
                         dir={empSort.sort.dir}
                         onClick={() => empSort.handleSort("full_name")}
-                        className={`${TABLE.thSortable} whitespace-nowrap`}
+                        className={`${TABLE.thSortable} ${TABLE.thSticky} whitespace-nowrap`}
                       />
                       <SortableTh
-                        label="เริ่มงาน"
+                        label="อายุงาน"
                         align="left"
-                        active={empSort.sort.key === "start_date"}
-                        dir={empSort.sort.dir}
-                        onClick={() => empSort.handleSort("start_date")}
-                        className={`${TABLE.thSortable} whitespace-nowrap`}
-                      />
-                      <SortableTh
-                        label="จำนวนวัน"
-                        align="right"
                         active={empSort.sort.key === "tenureDays"}
                         dir={empSort.sort.dir}
                         onClick={() => empSort.handleSort("tenureDays")}
-                        className={TABLE.thSortable}
+                        className={`${TABLE.thSortable} whitespace-nowrap`}
                       />
                       <SortableTh
                         label="ตำแหน่ง"
@@ -1076,7 +1168,7 @@ export default function EmployeesPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {sortedEmployees.map((emp, index) => (
+                    {sortedEmployees.map((emp) => (
                       <tr
                         key={emp.id}
                         onClick={() => openEdit(emp)}
@@ -1090,90 +1182,49 @@ export default function EmployeesPage() {
                         }}
                         tabIndex={0}
                         aria-label={`แก้ไขพนักงาน ${emp.full_name || emp.employee_code}`}
-                        className={`${TABLE.tbodyTr} cursor-pointer group hover:bg-paper-field/50 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40 ${emp.status === "inactive" ? "opacity-60" : ""}`}
+                        className={`${TABLE.tbodyTr} group cursor-pointer transition-colors hover:bg-paper-field/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40`}
                       >
-                        <td className="px-3 py-2">
-                          <span className="text-ink-400 tabular-nums text-label">{index + 1}</span>
-                        </td>
-                        <td className="px-3 py-2">
-                          <span className="text-ink-900 font-mono text-label">
-                            {emp.employee_code}
-                          </span>
-                        </td>
-                        <td className="px-3 py-2 min-w-[180px]">
+                        <td className={`${TABLE.tdSticky} min-w-[200px] px-3 py-2`}>
                           <div className="flex items-center gap-2.5">
                             <span
                               className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-label font-semibold ${emp.status === "inactive" ? "bg-ink-50 text-ink-400" : "bg-primary-soft text-primary-deep"}`}
                             >
                               {initialsOf(emp.full_name || emp.employee_code)}
                             </span>
-                            <div className="flex flex-col min-w-0">
-                              <span className="text-ink-900 font-medium truncate">
+                            <div className="flex min-w-0 flex-col">
+                              <span className="truncate font-medium text-ink-900">
                                 {emp.full_name || "—"}
                               </span>
-                              <span className="text-ink-400 text-label">
-                                {(() => {
-                                  const tag = ssoAgeTag(emp);
-                                  const bits: ReactNode[] = [];
-                                  if (emp.department) bits.push(emp.department);
-                                  if (emp.sso_registered === false) {
-                                    bits.push(
-                                      <span key="pnd3" className="font-medium text-warning-text">
-                                        ภ.ง.ด.3
-                                      </span>,
-                                    );
-                                  }
-                                  if (tag) {
-                                    bits.push(
-                                      <span
-                                        key="age"
-                                        className={
-                                          tag.warn ? "font-medium text-warning-text" : undefined
-                                        }
-                                      >
-                                        {tag.text}
-                                      </span>,
-                                    );
-                                  }
-                                  return bits.length > 0
-                                    ? bits.map((bit, i) => (
-                                        <Fragment key={i}>
-                                          {i > 0 ? " · " : ""}
-                                          {bit}
-                                        </Fragment>
-                                      ))
-                                    : "";
-                                })()}
+                              <span className="truncate text-label text-ink-500">
+                                <span className="tabular-nums">{emp.employee_code}</span>
+                                {employeeMeta(emp) ? (
+                                  <>
+                                    <span className="text-ink-300"> · </span>
+                                    {employeeMeta(emp)}
+                                  </>
+                                ) : null}
                               </span>
                             </div>
                           </div>
                         </td>
-                        <td className="px-3 py-2 whitespace-nowrap">
-                          <span className="text-ink-700 tabular-nums">
-                            {emp.start_date ? docDate.numeric(emp.start_date) : "—"}
-                          </span>
+                        <td className="whitespace-nowrap px-3 py-2">
+                          <div className="text-ink-700">{tenureLabel(emp.tenureDays)}</div>
+                          <div className="text-label tabular-nums text-ink-400">
+                            เริ่ม {emp.start_date ? docDate.numeric(emp.start_date) : "—"}
+                          </div>
                         </td>
-                        <td className="px-3 py-2 text-right whitespace-nowrap">
-                          <span className="text-ink-700 tabular-nums">
-                            {emp.tenureDays === null
-                              ? "—"
-                              : `${emp.tenureDays.toLocaleString("en-US")} วัน`}
-                          </span>
-                        </td>
-                        <td className="px-3 py-2 min-w-[120px]">
+                        <td className="min-w-[120px] px-3 py-2">
                           <span className="text-ink-500">{emp.position || "—"}</span>
                         </td>
                         <td className="px-3 py-2">
                           <span
-                            className={`inline-flex px-2 py-0.5 rounded-control text-label font-medium ${emp.salary_type === "monthly" ? "bg-primary-soft text-primary-deep" : "bg-warning-soft text-warning-text"}`}
+                            className={`inline-flex rounded-control px-2 py-0.5 text-label font-medium ${emp.salary_type === "monthly" ? "bg-primary-soft text-primary-deep" : "bg-warning-soft text-warning-text"}`}
                           >
                             {emp.salary_type === "monthly" ? "รายเดือน" : "รายวัน"}
                           </span>
                         </td>
                         <td className="px-3 py-2 text-right">
-                          <span className="text-ink-900 tabular-nums font-medium">
-                            {formatCurrency(emp.base_salary)}
-                          </span>
+                          <Money value={emp.base_salary} className="font-medium text-ink-900" />
                         </td>
                         <td className="px-3 py-2">
                           <StatusBadge
@@ -1182,45 +1233,15 @@ export default function EmployeesPage() {
                           />
                         </td>
                         <td className="px-3 py-2 text-right">
-                          <div className="flex items-center justify-end gap-1">
-                            {emp.status === "active" && (
-                              <button
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setOffboardingEmployee(emp);
-                                  setOffboardingDate(new Date().toISOString().split("T")[0]);
-                                  setOffboardingReason("");
-                                  setOffboardingNote("");
-                                }}
-                                className="flex h-11 w-11 items-center justify-center rounded-control hover:bg-warning-soft text-ink-300 hover:text-warning-text transition-colors md:h-7 md:w-7"
-                                title="จบการจ้างงาน"
-                                aria-label={`จบการจ้างงาน ${emp.full_name || emp.employee_code}`}
-                              >
-                                <UserRoundX className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                openEdit(emp);
-                              }}
-                              className="flex h-11 w-11 items-center justify-center rounded-control hover:bg-paper-field text-ink-400 hover:text-ink-700 transition-colors md:h-7 md:w-7"
-                              title="แก้ไข"
-                              aria-label={`แก้ไข ${emp.full_name || emp.employee_code}`}
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setDeletingEmployee(emp);
-                              }}
-                              className="flex h-11 w-11 items-center justify-center rounded-control hover:bg-danger-soft text-ink-300 hover:text-danger transition-colors md:h-7 md:w-7"
-                              title="ลบ"
-                              aria-label={`ลบ ${emp.full_name || emp.employee_code}`}
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                          <div
+                            className="flex justify-end"
+                            onClick={(event) => event.stopPropagation()}
+                          >
+                            <ActionMenu
+                              triggerLabel={`จัดการ ${emp.full_name || emp.employee_code}`}
+                              sections={employeeActions(emp)}
+                              align="right"
+                            />
                           </div>
                         </td>
                       </tr>
@@ -1236,68 +1257,52 @@ export default function EmployeesPage() {
       <Modal open={modal !== null} onClose={closeModal} title={title} size="xl">
         {modal && (
           <div className="space-y-4">
-            <div className="inline-flex rounded-control border border-card-border bg-paper-field p-0.5 max-w-full overflow-x-auto">
-              {(
+            <TabList
+              ariaLabel="ข้อมูลพนักงาน"
+              idPrefix="employee-modal"
+              value={modalTab}
+              onChange={setModalTab}
+              tabs={
                 [
-                  ["info", "ข้อมูลทั่วไป"],
-                  ["job", "การจ้างงาน"],
-                  ["documents", "เอกสาร"],
-                  ["recurring", "รายการประจำ"],
-                  ["history", "ประวัติ"],
+                  { value: "info", label: "ข้อมูลทั่วไป" },
+                  { value: "job", label: "การจ้างงาน" },
+                  { value: "documents", label: "เอกสาร", disabled: modal.mode === "create" },
+                  { value: "recurring", label: "รายการประจำ", disabled: modal.mode === "create" },
+                  { value: "history", label: "ประวัติ", disabled: modal.mode === "create" },
                 ] as const
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setModalTab(key)}
-                  className={`whitespace-nowrap px-3 py-1.5 text-label font-medium rounded-control transition-colors ${modalTab === key ? "bg-white text-ink-900 " : "text-ink-500 hover:text-ink-700"}`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
+              }
+            />
+            {modal.mode === "create" && (
+              <p className="-mt-2 text-label text-ink-400">
+                บันทึกพนักงานก่อน แล้วจึงเพิ่มเอกสาร รายการประจำ และดูประวัติได้
+              </p>
+            )}
 
             {modalTab === "info" && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <Input
-                  label="รหัสพนักงาน"
+                  id="employee-employee_code"
+                  label="รหัสพนักงาน *"
                   value={modal.form.employee_code}
                   onChange={(e) => updateField("employee_code", e.target.value)}
                   placeholder="EMP001"
+                  error={formErrors.employee_code}
                 />
                 <Input
-                  label="ชื่อ-นามสกุล"
+                  id="employee-full_name"
+                  label="ชื่อ-นามสกุล *"
                   value={modal.form.full_name}
                   onChange={(e) => updateField("full_name", e.target.value)}
                   placeholder="ชื่อ นามสกุล"
+                  error={formErrors.full_name}
                 />
-                <div>
-                  <Input
-                    label="เลขบัตรประชาชน / เลขผู้เสียภาษี"
-                    value={modal.form.tax_id}
-                    onChange={(e) => updateField("tax_id", e.target.value)}
-                    placeholder="0000000000000"
-                    maxLength={13}
-                  />
-                  <p className="mt-1 text-label text-ink-400">
-                    เว้นว่างได้ — พนักงานที่ไม่มีเลขฯ จะถูกข้ามเมื่อซิงก์ภาษีหัก ณ ที่จ่าย
-                  </p>
-                </div>
-                <div>
-                  <DateInput
-                    label="วันเกิด"
-                    value={modal.form.date_of_birth}
-                    onChange={(e) => updateField("date_of_birth", e.target.value)}
-                  />
-                  <p className="mt-1 text-label text-ink-400">
-                    ใช้ตรวจสิทธิประกันสังคม (เข้างานตอนอายุ 60 ขึ้นไปไม่ต้องนำส่ง)
-                  </p>
-                </div>
                 <Input
-                  label="ตำแหน่ง"
+                  id="employee-position"
+                  label="ตำแหน่ง *"
                   value={modal.form.position}
                   onChange={(e) => updateField("position", e.target.value)}
                   placeholder="เช่น พนักงานขาย"
+                  error={formErrors.position}
                 />
                 <Input
                   label="แผนก"
@@ -1305,6 +1310,48 @@ export default function EmployeesPage() {
                   onChange={(e) => updateField("department", e.target.value)}
                   placeholder="เช่น บัญชี, ขาย"
                 />
+                <div>
+                  <DateInput
+                    id="employee-date_of_birth"
+                    label={
+                      modal.mode === "create" && modal.form.sso_registered ? "วันเกิด *" : "วันเกิด"
+                    }
+                    value={modal.form.date_of_birth}
+                    onChange={(e) => updateField("date_of_birth", e.target.value)}
+                    error={formErrors.date_of_birth}
+                  />
+                  <p
+                    className={`mt-1 text-label ${
+                      modal.mode === "edit" &&
+                      modal.form.sso_registered &&
+                      !modal.form.date_of_birth
+                        ? "text-warning-text"
+                        : "text-ink-400"
+                    }`}
+                  >
+                    ใช้ตรวจสิทธิประกันสังคม (เข้างานตอนอายุ 60 ขึ้นไปไม่ต้องนำส่ง)
+                    {modal.mode === "create" && modal.form.sso_registered
+                      ? " — ต้องกรอกเมื่อขึ้นทะเบียน SSO"
+                      : modal.form.sso_registered && !modal.form.date_of_birth
+                        ? " — ยังไม่มีวันเกิด ระบบจะไม่ตรวจอายุ 60"
+                        : ""}
+                  </p>
+                </div>
+                <div>
+                  <Input
+                    id="employee-tax_id"
+                    label="เลขบัตรประชาชน / เลขผู้เสียภาษี"
+                    value={modal.form.tax_id}
+                    onChange={(e) => updateField("tax_id", e.target.value)}
+                    placeholder="0000000000000"
+                    maxLength={13}
+                    inputMode="numeric"
+                    error={formErrors.tax_id}
+                  />
+                  <p className="mt-1 text-label text-ink-400">
+                    ไม่บังคับ — ต้องมีเมื่อซิงก์ภาษีหัก ณ ที่จ่ายหรือยื่นประกันสังคม
+                  </p>
+                </div>
                 <div className="sm:col-span-2">
                   <Input
                     label="ที่อยู่"
@@ -1313,7 +1360,7 @@ export default function EmployeesPage() {
                     placeholder="บ้านเลขที่ ถนน ตำบล/แขวง อำเภอ/เขต จังหวัด รหัสไปรษณีย์"
                   />
                   <p className="mt-1 text-label text-ink-400">
-                    ใช้เป็นที่อยู่ผู้รับเงินบนใบรับรองหักภาษี ณ ที่จ่าย
+                    ไม่บังคับ — ใช้เป็นที่อยู่ผู้รับเงินบนใบรับรองหักภาษี ณ ที่จ่าย
                   </p>
                 </div>
                 <Input
@@ -1322,21 +1369,25 @@ export default function EmployeesPage() {
                   onChange={(e) => updateField("bank_name", e.target.value)}
                   placeholder="เช่น กสิกรไทย"
                 />
-                <div className="sm:col-span-2">
+                <div>
                   <Input
                     label="เลขบัญชีธนาคาร"
                     value={modal.form.bank_account}
                     onChange={(e) => updateField("bank_account", e.target.value)}
                     placeholder="000-0-00000-0"
+                    inputMode="numeric"
                   />
+                  <p className="mt-1 text-label text-ink-400">
+                    ไม่บังคับ — ต้องมีเมื่อจ่ายเงินผ่านไฟล์โอนธนาคาร
+                  </p>
                 </div>
               </div>
             )}
 
             {modalTab === "job" && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <Select
-                  label="ประเภทเงินเดือน"
+                  label="ประเภทเงินเดือน *"
                   value={modal.form.salary_type}
                   onChange={(e) =>
                     updateField("salary_type", e.target.value as "monthly" | "daily")
@@ -1346,27 +1397,26 @@ export default function EmployeesPage() {
                   <option value="daily">รายวัน</option>
                 </Select>
                 <Input
+                  id="employee-base_salary"
                   label={
-                    modal.form.salary_type === "monthly" ? "เงินเดือน (บาท)" : "อัตรารายวัน (บาท)"
+                    modal.form.salary_type === "monthly"
+                      ? "เงินเดือน (บาท) *"
+                      : "อัตรารายวัน (บาท) *"
                   }
                   type="number"
+                  min="0"
                   value={modal.form.base_salary}
                   onChange={(e) => updateField("base_salary", e.target.value)}
                   placeholder="0"
+                  error={formErrors.base_salary}
                 />
                 <DateInput
-                  label="วันที่เริ่มงาน"
+                  id="employee-start_date"
+                  label="วันที่เริ่มงาน *"
                   value={modal.form.start_date}
                   onChange={(e) => updateField("start_date", e.target.value)}
+                  error={formErrors.start_date}
                 />
-                <Select
-                  label="สถานะ"
-                  value={modal.form.status}
-                  onChange={(e) => updateField("status", e.target.value as "active" | "inactive")}
-                >
-                  <option value="active">ทำงาน</option>
-                  <option value="inactive">ลาออก</option>
-                </Select>
                 <div>
                   <Select
                     label="ประกันสังคม"
@@ -1380,39 +1430,66 @@ export default function EmployeesPage() {
                     ปิด = ฟรีแลนซ์/สัญญาจ้าง — ไม่มี SSO, ภาษี 3% ทุกงวด, ไม่รวมยอดรายเดือน
                   </p>
                 </div>
-                {modal.form.status === "inactive" && (
-                  <DateInput
-                    label="วันที่ลาออก"
-                    value={modal.form.end_date}
-                    onChange={(e) => updateField("end_date", e.target.value)}
-                  />
-                )}
-                {modal.form.status === "inactive" && (
-                  <Select
-                    label="เหตุผลการลาออก"
-                    value={modal.form.resign_reason}
-                    onChange={(e) => updateField("resign_reason", e.target.value)}
-                  >
-                    <option value="">เลือกเหตุผล</option>
-                    {RESIGN_REASONS.map((reason) => (
-                      <option key={reason.value} value={reason.value}>
-                        {reason.label}
-                      </option>
-                    ))}
-                  </Select>
-                )}
-                {modal.form.status === "inactive" && (
-                  <div className="sm:col-span-2">
-                    <Input
-                      label={
-                        modal.form.resign_reason === "other"
-                          ? "รายละเอียดเหตุผล (บังคับ)"
-                          : "หมายเหตุการลาออก"
-                      }
-                      value={modal.form.resign_note}
-                      onChange={(e) => updateField("resign_note", e.target.value)}
-                      placeholder="รายละเอียดเพิ่มเติม"
-                    />
+
+                {modal.mode === "edit" && (
+                  <div className="rounded-control border border-card-border bg-paper-field/60 p-3 sm:col-span-2">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-label font-medium text-ink-600">สถานะการจ้างงาน</div>
+                        {modal.form.status === "active" ? (
+                          <p className="mt-0.5 text-body text-ink-900">ทำงานอยู่</p>
+                        ) : (
+                          <>
+                            <p className="mt-0.5 text-body text-ink-900">
+                              ลาออกเมื่อ{" "}
+                              {modal.form.end_date
+                                ? docDate.numeric(modal.form.end_date)
+                                : "ไม่ระบุวันที่"}
+                              {modal.form.resign_reason
+                                ? ` · ${resignReasonLabel(modal.form.resign_reason)}`
+                                : ""}
+                            </p>
+                            {modal.form.resign_note && (
+                              <p className="mt-0.5 text-label text-ink-500">
+                                {modal.form.resign_note}
+                              </p>
+                            )}
+                          </>
+                        )}
+                      </div>
+                      {modal.form.status === "active" ? (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => {
+                            const emp = employees.find((item) => item.id === modal.form.id);
+                            if (emp) startOffboard(emp);
+                          }}
+                        >
+                          <UserRoundX className="h-3.5 w-3.5" /> จบการจ้างงาน
+                        </Button>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() =>
+                            updateFields({
+                              status: "active",
+                              end_date: "",
+                              resign_reason: "",
+                              resign_note: "",
+                            })
+                          }
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" /> เปิดใช้งานอีกครั้ง
+                        </Button>
+                      )}
+                    </div>
+                    {modal.form.status === "inactive" && (
+                      <p className="mt-2 text-label text-ink-400">
+                        กดบันทึกเพื่อยืนยันการเปิดใช้งาน — พนักงานจะกลับเข้าสู่รอบเงินเดือนถัดไป
+                      </p>
+                    )}
                   </div>
                 )}
               </div>
@@ -1552,6 +1629,77 @@ export default function EmployeesPage() {
           </div>
         )}
       </Modal>
+
+      <Modal
+        open={showExportModal}
+        onClose={() => setShowExportModal(false)}
+        title="ส่งออกรายงานพนักงาน"
+      >
+        <div className="space-y-4">
+          <p className="text-body text-ink-600">
+            ทะเบียนพนักงานประจำเดือน พร้อมสถานะประกันสังคมและรายการเข้า–ออก ดาวน์โหลดเป็นไฟล์ Excel
+            (.xlsx)
+          </p>
+          <div className="grid grid-cols-2 gap-3">
+            <Select
+              label="เดือนรายงาน"
+              value={reportMonth}
+              onChange={(event) => setReportMonth(Number(event.target.value))}
+            >
+              {REPORT_MONTHS.map((m) => (
+                <option key={m.value} value={m.value}>
+                  {m.label}
+                </option>
+              ))}
+            </Select>
+            <Select
+              label="ปีรายงาน"
+              value={reportYear}
+              onChange={(event) => setReportYear(Number(event.target.value))}
+            >
+              {Array.from(new Set([reportYear - 2, reportYear - 1, reportYear, reportYear + 1]))
+                .sort((a, b) => b - a)
+                .map((y) => (
+                  <option key={y} value={y}>
+                    {toEraYear(y, docDate.era)}
+                  </option>
+                ))}
+            </Select>
+          </div>
+          <div className="rounded-control border border-card-border bg-paper-field px-3 py-2 text-label text-ink-500">
+            พนักงานทั้งหมด {employees.length} คน · กำลังทำงาน {activeCount} คน · ข้อมูลไม่ครบ{" "}
+            {incompleteCount} คน
+          </div>
+          <div className="flex gap-2 pt-1">
+            <Button
+              variant="secondary"
+              onClick={() => setShowExportModal(false)}
+              className="flex-1"
+            >
+              ยกเลิก
+            </Button>
+            <Button onClick={handleExportEmployeeReport} className="flex-1">
+              <Download className="h-4 w-4" /> ดาวน์โหลด Excel
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      <Modal open={confirmDiscard} onClose={() => setConfirmDiscard(false)} title="ทิ้งการแก้ไข?">
+        <div className="space-y-4">
+          <p className="text-body text-ink-600">
+            มีข้อมูลที่ยังไม่ได้บันทึกในฟอร์มนี้ หากปิดตอนนี้ การแก้ไขจะหายไป
+          </p>
+          <div className="flex gap-2 pt-1">
+            <Button variant="secondary" onClick={() => setConfirmDiscard(false)} className="flex-1">
+              แก้ไขต่อ
+            </Button>
+            <Button variant="danger" onClick={forceCloseModal} className="flex-1">
+              ทิ้งการแก้ไข
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </AppShell>
   );
 }
@@ -1659,6 +1807,9 @@ function RecurringPanel({ employeeId }: RecurringPanelProps) {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [schemaMissing, setSchemaMissing] = useState(false);
+  // Text fields are committed on blur: typing must never fire a PATCH per key
+  // (or race the busy guard and silently drop characters).
+  const [drafts, setDrafts] = useState<Record<string, { label?: string; amount?: string }>>({});
 
   useEffect(() => {
     let cancelled = false;
@@ -1710,12 +1861,19 @@ function RecurringPanel({ employeeId }: RecurringPanelProps) {
   }
 
   async function patchItem(id: string, patch: Partial<RecurringTemplate>) {
-    if (!workspaceUserId || busy) return;
-    setBusy(true);
+    if (!workspaceUserId) return;
     setItems((prev) => prev.map((i) => (i.id === id ? { ...i, ...patch } : i)));
     const { error } = await supabase.from("payroll_recurring_items").update(patch).eq("id", id);
     if (error) toast.error("บันทึกไม่สำเร็จ");
-    setBusy(false);
+  }
+
+  function clearDraft(id: string, field: "label" | "amount") {
+    setDrafts((prev) => {
+      const current = prev[id];
+      if (!current || current[field] === undefined) return prev;
+      const next = { ...prev, [id]: { ...current, [field]: undefined } };
+      return next;
+    });
   }
 
   async function removeItem(id: string) {
@@ -1782,26 +1940,43 @@ function RecurringPanel({ employeeId }: RecurringPanelProps) {
                   patchItem(item.id, { direction: e.target.value as "addition" | "deduction" })
                 }
                 className="!h-8 !text-label"
-                disabled={busy}
               >
                 <option value="addition">เงินเพิ่ม</option>
                 <option value="deduction">เงินหัก</option>
               </Select>
               <Input
-                value={item.label}
-                onChange={(e) => patchItem(item.id, { label: e.target.value })}
+                value={drafts[item.id]?.label ?? item.label}
+                onChange={(e) =>
+                  setDrafts((prev) => ({
+                    ...prev,
+                    [item.id]: { ...prev[item.id], label: e.target.value },
+                  }))
+                }
+                onBlur={(e) => {
+                  const value = e.target.value;
+                  if (value !== item.label) patchItem(item.id, { label: value });
+                  clearDraft(item.id, "label");
+                }}
                 placeholder="เช่น เงินกู้ยืมสหกรณ์"
                 className="!h-8 !text-label"
-                disabled={busy}
               />
               <Input
                 type="number"
                 min="0"
-                value={item.amount ?? ""}
-                onChange={(e) => patchItem(item.id, { amount: parseFloat(e.target.value) || 0 })}
+                value={drafts[item.id]?.amount ?? item.amount ?? ""}
+                onChange={(e) =>
+                  setDrafts((prev) => ({
+                    ...prev,
+                    [item.id]: { ...prev[item.id], amount: e.target.value },
+                  }))
+                }
+                onBlur={(e) => {
+                  const amount = parseFloat(e.target.value) || 0;
+                  if (amount !== item.amount) patchItem(item.id, { amount });
+                  clearDraft(item.id, "amount");
+                }}
                 placeholder="฿"
                 className="!h-8 !text-label text-right"
-                disabled={busy}
               />
               <button
                 onClick={() => patchItem(item.id, { active: !item.active })}

@@ -62,7 +62,7 @@ export function TabList<T extends string>({
     <div
       role="tablist"
       aria-label={ariaLabel}
-      className={`flex gap-1 rounded-card bg-ink-50 p-1 ${className}`}
+      className={`flex gap-1 overflow-x-auto rounded-card bg-ink-50 p-1 ${className}`}
     >
       {tabs.map((tab, index) => {
         const isActive = tab.value === value;
@@ -81,7 +81,7 @@ export function TabList<T extends string>({
             tabIndex={isActive ? 0 : -1}
             onClick={() => onChange(tab.value)}
             onKeyDown={(event) => handleKeyDown(index, event)}
-            className={`flex min-h-11 flex-1 items-center justify-center rounded-control px-2 py-2 text-label transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 disabled:cursor-not-allowed disabled:opacity-50 md:min-h-0 ${
+            className={`flex min-h-11 flex-1 items-center justify-center whitespace-nowrap rounded-control px-2 py-2 text-label transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 disabled:cursor-not-allowed disabled:opacity-50 md:min-h-0 ${
               isActive
                 ? "bg-white font-medium text-ink-900"
                 : "font-medium text-ink-500 hover:text-ink-700"

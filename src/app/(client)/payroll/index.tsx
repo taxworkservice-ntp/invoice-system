@@ -4,7 +4,6 @@ import {
   Printer,
   Plus,
   Receipt,
-  Copy,
   Check,
   AlertCircle,
   CheckCircle2,
@@ -1884,7 +1883,6 @@ export default function PayrollPage() {
           showRuns={payrollTabs.showRuns}
           showEmployees={payrollTabs.showEmployees}
           runsCount={runs.length}
-          employeesCount={employees.length}
         />
         <Card className={`p-4 ${isOtRun ? "!border-warning-border !bg-warning-soft/40" : ""}`}>
           <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -2175,7 +2173,10 @@ export default function PayrollPage() {
                   </div>
                 )}
 
-                <div className="flex flex-wrap items-center gap-2 rounded-card border border-card-border bg-white p-2.5">
+                <div
+                  aria-busy={copyingPrevious}
+                  className="flex flex-wrap items-center gap-2 rounded-card border border-card-border bg-white p-2.5"
+                >
                   <SearchInput
                     value={search}
                     onChange={setSearch}
@@ -2218,18 +2219,6 @@ export default function PayrollPage() {
                       className="!rounded-control"
                     >
                       <CalendarClock className="h-3.5 w-3.5" /> นำเข้าเวลา
-                    </Button>
-                  )}
-                  {run.status === "draft" && employees.length > 0 && (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onClick={handlePreviewCopyFromPrevious}
-                      disabled={copyingPrevious}
-                      className="!rounded-control"
-                    >
-                      <Copy className="h-3.5 w-3.5" />
-                      {copyingPrevious ? "กำลังตรวจสอบ..." : "คัดลอก"}
                     </Button>
                   )}
                   {run.status === "draft" && (
