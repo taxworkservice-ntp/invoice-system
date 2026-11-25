@@ -46,6 +46,8 @@ interface BuilderDoc {
   doc_number: string | null;
   doc_type: string;
   issue_date: string | null;
+  /** Customer code/name feed the export filename (code first, name fallback). */
+  customer?: { code?: string | null; name?: string | null } | null;
 }
 
 type ConfirmAction =
@@ -389,7 +391,6 @@ export default function DownloadCenterPage() {
     await docsJob.run(async ({ signal, onProgress }) => {
       const results = await fetchDocumentPdfs(docs, {
         copyTypes,
-        companyName: clientProfile.company_name_th ?? null,
         signal,
         onProgress,
       });
@@ -463,7 +464,7 @@ export default function DownloadCenterPage() {
     if (!preset) return;
     let query = supabase
       .from("documents")
-      .select("id, doc_number, issue_date, doc_type")
+      .select("id, doc_number, issue_date, doc_type, customer:customer_id(code, name)")
       .eq("user_id", userId)
       .eq("doc_type", preset.docType)
       .in("status", NON_DRAFT_STATUSES)
@@ -492,7 +493,7 @@ export default function DownloadCenterPage() {
     const { data: docs, error } = await applyBuilderFilters(
       supabase
         .from("documents")
-        .select("id, doc_number, issue_date, doc_type")
+        .select("id, doc_number, issue_date, doc_type, customer:customer_id(code, name)")
         .order("issue_date", { ascending: false }),
     );
     if (error) {

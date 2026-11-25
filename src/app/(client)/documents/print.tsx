@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Loader2, AlertTriangle } from "lucide-react";
-import { localTodayString } from "../../../lib/devDate";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Button } from "../../../components/ui/Button";
 import { Spinner } from "../../../components/ui/Spinner";
@@ -23,6 +22,11 @@ import { isDnMarkerLine } from "../../../lib/print";
 import { buildDnBlocks, buildDnSectionPlan, buildDnSoHeaderPlan, dnHeaderLabel, getDnSoHeaderText, planDnRows } from "../../../lib/dnGroups";
 import { apiFetchBlob } from "../../../lib/api";
 import { buildZipBlob, safeZipSegment } from "../../../lib/download/zip";
+import {
+  documentPdfFilename,
+  documentZipFilename,
+  type DocumentCopyVariant,
+} from "../../../lib/download/filename";
 import { warmPdfCache } from "../../../lib/pdfWarm";
 import { useToast } from "../../../hooks/useToast";
 import { CLASSIC_V2_TYPE_GLOBAL_KEY, DOCUMENT_FONT_SCALE_DEFAULT, CLASSIC_V2_CHEQUE_STRIP_RESERVE_MM, CLASSIC_V2_META_ROW_RESERVE_MM, CLASSIC_V2_HIDE_EN_META_ROW_MM, CLASSIC_V2_HIDE_EN_THEAD_MM, CLASSIC_V2_HIDE_EN_SIG_MM, CLASSIC_V2_COMPACT_SIG_MM, CLASSIC_V2_COMPACT_DN_BONUS_MM, CLASSIC_V2_SIG_STRIP_MM, PRINT_LAYOUT_VERSION, PRINT_SHEET_HEIGHT_PX, getClassicV2FontScaleMult, getClassicV2EffectiveFontScaleMult, getClassicV2EffectiveSectionScaleMult } from "../../../constants";
@@ -624,27 +628,17 @@ export default function DocumentPrintPreviewPage() {
     }
   }
 
-  function pdfBaseName(data: PrintDocumentData) {
-    const safeName = (data.clientProfile?.company_name_th || "")
-      .replace(/\s+/g, "-")
-      .replace(/[^a-zA-Z0-9\u0E00-\u0E7F\-_]/g, "")
-      .replace(/-+/g, "-")
-      .replace(/^-|-$/g, "")
-      .slice(0, 50);
-    const docNumber = data.document.doc_number || "doc";
-    const datePart = data.document.issue_date
-      ? data.document.issue_date.slice(0, 10)
-      : localTodayString();
-    const parts = [docNumber];
-    if (safeName) parts.push(safeName);
-    parts.push(datePart);
-    return parts.join("_");
-  }
-
-  function pdfFilename(data: PrintDocumentData, suffix?: string) {
-    const parts = [pdfBaseName(data)];
-    if (suffix) parts.push(suffix);
-    return `${parts.join("_")}.pdf`;
+  // One naming contract for every output: <doc>_<customer>_<date>[_variant].
+  // The shared helper also owns sanitization, so a slash-formatted document
+  // number stays readable instead of being rewritten by the browser.
+  function pdfNameInput(data: PrintDocumentData, variant: DocumentCopyVariant) {
+    return {
+      docNumber: data.document.doc_number,
+      customerCode: data.customer?.code,
+      customerName: data.customer?.name,
+      issueDate: data.document.issue_date,
+      variant,
+    };
   }
 
   async function getServerPdfBlob(copyTypes: Array<"original" | "copy">, signal?: AbortSignal) {
@@ -686,7 +680,7 @@ export default function DocumentPrintPreviewPage() {
     }
 
     printWindow.document.write(
-      `<!doctype html><html lang="th"><head><meta charset="utf-8"><title>${pdfFilename(doc, "2ฉบับ")}</title></head>` +
+      `<!doctype html><html lang="th"><head><meta charset="utf-8"><title>${documentPdfFilename(pdfNameInput(doc, "both"))}</title></head>` +
         `<body style="font-family:sans-serif;padding:24px;color:#444">กำลังเตรียมเอกสารสำหรับพิมพ์…</body></html>`,
     );
     printWindow.document.close();
@@ -790,10 +784,10 @@ export default function DocumentPrintPreviewPage() {
     const doc = data;
     if (!doc || savingPdf) return;
     setLastFailedCopyType(copyType);
-    const suffix = copyType === "copy" ? "สำเนา" : undefined;
+    const variant: DocumentCopyVariant = copyType === "copy" ? "copy" : "original";
     await runDownload("single", 1, async ({ signal }) => {
       const blob = await getServerPdfBlob([copyType], signal);
-      await triggerDownload(blob, pdfFilename(doc, suffix));
+      await triggerDownload(blob, documentPdfFilename(pdfNameInput(doc, variant)));
     });
   }
 
@@ -805,7 +799,7 @@ export default function DocumentPrintPreviewPage() {
       : ["original", "copy"];
     await runDownload("combined", 1, async ({ signal }) => {
       const blob = await getServerPdfBlob(copyTypes, signal);
-      await triggerDownload(blob, pdfFilename(doc, "2ฉบับ"));
+      await triggerDownload(blob, documentPdfFilename(pdfNameInput(doc, "both")));
     });
   }
 
@@ -825,20 +819,19 @@ export default function DocumentPrintPreviewPage() {
           return blob;
         }),
       ]);
-      const base = pdfBaseName(doc);
       const entries = copyOrder === "copy-first"
         ? [
-            { path: `${base}_สำเนา.pdf`, blob: copyBlob },
-            { path: `${base}_ต้นฉบับ.pdf`, blob: originalBlob },
+            { path: documentPdfFilename(pdfNameInput(doc, "copy")), blob: copyBlob },
+            { path: documentPdfFilename(pdfNameInput(doc, "original")), blob: originalBlob },
           ]
         : [
-            { path: `${base}_ต้นฉบับ.pdf`, blob: originalBlob },
-            { path: `${base}_สำเนา.pdf`, blob: copyBlob },
+            { path: documentPdfFilename(pdfNameInput(doc, "original")), blob: originalBlob },
+            { path: documentPdfFilename(pdfNameInput(doc, "copy")), blob: copyBlob },
           ];
       const zip = await buildZipBlob(
         entries.map((entry) => ({ path: safeZipSegment(entry.path), blob: entry.blob })),
       );
-      await triggerDownload(zip, `${base}_ต้นฉบับ+สำเนา.zip`);
+      await triggerDownload(zip, documentZipFilename(pdfNameInput(doc, "both")));
     });
   }
 

@@ -1,6 +1,6 @@
 import { PRINT_LAYOUT_VERSION } from "../../constants";
 import { ApiRequestError, apiFetchBlob } from "../api";
-import { documentPdfFilename } from "./download";
+import { documentPdfFilename, type DocumentCopyVariant } from "./filename";
 
 export type PdfCopyType = "original" | "copy";
 
@@ -8,6 +8,7 @@ export interface PdfSource {
   id: string;
   doc_number?: string | null;
   issue_date?: string | null;
+  customer?: { code?: string | null; name?: string | null } | null;
 }
 
 export interface PdfBatchResult {
@@ -20,7 +21,6 @@ export interface PdfBatchResult {
 
 export interface PdfBatchOptions {
   copyTypes?: PdfCopyType[];
-  companyName?: string | null;
   /** Parallel server renders. Kept low so a big batch doesn't stampede the API. */
   concurrency?: number;
   signal?: AbortSignal;
@@ -72,9 +72,13 @@ export async function fetchDocumentPdfs(
   sources: readonly PdfSource[],
   options: PdfBatchOptions = {},
 ): Promise<PdfBatchResult[]> {
-  const { copyTypes = ["original"], companyName, concurrency = 2, signal, onProgress } = options;
+  const { copyTypes = ["original"], concurrency = 2, signal, onProgress } = options;
   const total = sources.length;
   const results: PdfBatchResult[] = new Array(total);
+  // "Both copies in one render" is a distinct output, so its name says so —
+  // the same suffix the print preview writes.
+  const variant: DocumentCopyVariant =
+    copyTypes.length > 1 ? "both" : copyTypes[0] === "copy" ? "copy" : "original";
   let nextIndex = 0;
   let completed = 0;
 
@@ -85,7 +89,13 @@ export async function fetchDocumentPdfs(
       if (index >= total) return;
 
       const source = sources[index];
-      const filename = documentPdfFilename(source.doc_number ?? null, companyName, source.issue_date);
+      const filename = documentPdfFilename({
+        docNumber: source.doc_number,
+        customerCode: source.customer?.code,
+        customerName: source.customer?.name,
+        issueDate: source.issue_date,
+        variant,
+      });
       try {
         const blob = await fetchPdfWithRetry(source, copyTypes, signal);
         results[index] = { id: source.id, filename, ok: true, blob };

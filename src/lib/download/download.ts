@@ -2,7 +2,12 @@
  * Shared helpers for every file download in the app (Download Center,
  * Documents bulk export, reports). Keeping blob/CSV/filename logic here means
  * one implementation instead of the copies that used to live in each page.
+ *
+ * Document PDF/ZIP names live in `./filename` — that helper is shared with the
+ * server so the download and the `Content-Disposition` header never drift.
  */
+
+import { localTodayString } from "../devDate";
 
 /** Trigger a browser download for an in-memory blob. */
 export function downloadBlob(blob: Blob, filename: string): void {
@@ -46,23 +51,10 @@ export function sanitizeFilenamePart(name: string): string {
 }
 
 /**
- * Mirror of the server's PDF filename so batch zips have meaningful names
- * even though the client builds them (the API returns only bytes).
+ * `prefix_YYYY-MM-DD.ext`, the naming used across exports. The date is always
+ * Bangkok's, matching the document dates — a UTC `toISOString()` slice would
+ * label an early-morning export with yesterday's date.
  */
-export function documentPdfFilename(
-  docNumber: string | null | undefined,
-  companyName?: string | null,
-  issueDate?: string | null,
-): string {
-  const parts = [docNumber || "doc"];
-  const safeName = sanitizeFilenamePart(companyName || "");
-  if (safeName) parts.push(safeName);
-  parts.push((issueDate ? String(issueDate) : new Date().toISOString()).slice(0, 10));
-  return `${parts.join("_")}.pdf`;
-}
-
-/** `prefix_YYYY-MM-DD.ext`, the naming used across exports. */
 export function datedFilename(prefix: string, extension: string, date: Date = new Date()): string {
-  const stamp = date.toISOString().slice(0, 10);
-  return `${prefix}_${stamp}.${extension.replace(/^\./, "")}`;
+  return `${prefix}_${localTodayString(date)}.${extension.replace(/^\./, "")}`;
 }

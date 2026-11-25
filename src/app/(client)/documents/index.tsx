@@ -54,6 +54,7 @@ import {
 } from "../../../lib/savedDocumentViews";
 import { businessTodayString } from "../../../lib/devDate";
 import { buildCsvBlob, datedFilename, downloadBlob } from "../../../lib/download/download";
+import { documentPdfFilename } from "../../../lib/download/filename";
 import { DOC_TYPE_LABELS, STATUS_LABELS } from "../../../constants";
 import { formatCurrency } from "../../../lib/format";
 import {
@@ -713,27 +714,37 @@ export default function DocumentsPage() {
       const JSZip = (await import("jszip")).default;
       const { getPrintableDocumentDataBase, generatePDFBlob, isHtmlPrintTemplate } =
         await import("../../../lib/print");
-      const generateBlob = async (docId: string) => {
+      const generateFile = async (docId: string) => {
         const data = await getPrintableDocumentDataBase(docId);
         const template = isHtmlPrintTemplate(clientProfile.pdf_template)
           ? clientProfile.pdf_template
           : "modern";
-        return generatePDFBlob({ ...data, template } as Parameters<typeof generatePDFBlob>[0]);
+        const blob = await generatePDFBlob({
+          ...data,
+          template,
+        } as Parameters<typeof generatePDFBlob>[0]);
+        const filename = documentPdfFilename({
+          docNumber: data.document.doc_number,
+          customerCode: data.customer?.code,
+          customerName: data.customer?.name,
+          issueDate: data.document.issue_date,
+        });
+        return { blob, filename };
       };
 
       const zip = new JSZip();
       for (let i = 0; i < ids.length; i++) {
         setBulkProgress({ current: i + 1, total: ids.length });
-        const blob = await generateBlob(ids[i]);
+        const { blob, filename } = await generateFile(ids[i]);
         if (!blob) continue;
-        zip.file(`${ids[i].slice(0, 8)}.pdf`, blob, { binary: true });
+        zip.file(filename, blob, { binary: true });
       }
 
       const zipBlob = await zip.generateAsync({ type: "blob" });
       const url = URL.createObjectURL(zipBlob);
       const anchor = document.createElement("a");
       anchor.href = url;
-      anchor.download = `documents_${new Date().toISOString().slice(0, 10)}.zip`;
+      anchor.download = datedFilename("documents", "zip");
       document.body.appendChild(anchor);
       anchor.click();
       document.body.removeChild(anchor);

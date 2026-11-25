@@ -5,6 +5,7 @@ import { getR2ObjectBytes, putR2Object } from "../../_lib/r2.js";
 import { supabaseAdmin } from "../../_lib/supabase.js";
 import { printSignature } from "../../_lib/printSignature.js";
 import { getEnv } from "../../_lib/env.js";
+import { documentPdfFilename } from "../../_lib/filename.js";
 
 function documentId(req) {
   const id = req.query.id;
@@ -63,27 +64,6 @@ function renderSession(token, user) {
     refresh_token: "server-pdf-render",
     user,
   };
-}
-
-function sanitizeFilenamePart(name) {
-  return name
-    .replace(/\s+/g, "-")
-    .replace(/[^a-zA-Z0-9\u0E00-\u0E7F\-_]/g, "")
-    .replace(/-+/g, "-")
-    .replace(/^-|-$/g, "")
-    .slice(0, 50);
-}
-
-function filenameFor(document, companyName) {
-  const docNumber = document.doc_number || "doc";
-  const datePart = document.issue_date
-    ? String(document.issue_date).slice(0, 10)
-    : new Date().toISOString().slice(0, 10);
-  const safeName = sanitizeFilenamePart(companyName || "");
-  const parts = [docNumber];
-  if (safeName) parts.push(safeName);
-  parts.push(datePart);
-  return `${parts.join("_")}.pdf`;
 }
 
 function sendPdf(res, buffer, filename) {
@@ -384,7 +364,7 @@ export default async function handler(req, res) {
 
     const { data: document, error: documentError } = await supabaseAdmin
       .from("documents")
-      .select("id, user_id, doc_type, doc_number, issue_date, updated_at, render_updated_at")
+      .select("id, user_id, doc_type, doc_number, issue_date, customer_id, updated_at, render_updated_at")
       .eq("id", id)
       .single();
 
@@ -397,13 +377,27 @@ export default async function handler(req, res) {
       throw new ApiError(403, "Forbidden");
     }
 
-    const { data: docOwner } = await supabaseAdmin
-      .from("client_profiles")
-      .select("company_name_th")
-      .eq("user_id", document.user_id)
-      .single();
+    const { data: customer } = document.customer_id
+      ? await supabaseAdmin
+          .from("customers")
+          .select("code, name")
+          .eq("id", document.customer_id)
+          .maybeSingle()
+      : { data: null };
 
-    const filename = filenameFor(document, docOwner?.company_name_th);
+    const nameVariant =
+      normalizedCopyTypes.length > 1
+        ? "both"
+        : normalizedCopyTypes[0] === "copy"
+          ? "copy"
+          : "original";
+    const filename = documentPdfFilename({
+      docNumber: document.doc_number,
+      issueDate: document.issue_date,
+      customerCode: customer?.code,
+      customerName: customer?.name,
+      variant: nameVariant,
+    });
     const variant = pdfVariant(normalizedCopyTypes, interleave);
     const cacheKey = pdfCacheKey(document.user_id, document.id, variant, signature);
 
