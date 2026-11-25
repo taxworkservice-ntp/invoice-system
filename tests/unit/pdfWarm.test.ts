@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { apiFetch } from "../../src/lib/api";
 import { warmPdfCache } from "../../src/lib/pdfWarm";
+import { PRINT_LAYOUT_VERSION } from "../../src/constants";
 
 vi.mock("../../src/lib/api", () => ({ apiFetch: vi.fn() }));
 
@@ -35,7 +36,11 @@ describe("warmPdfCache", () => {
       expect.objectContaining({ method: "POST" }),
     );
     const body = JSON.parse((mockApiFetch.mock.calls[0][1] as RequestInit).body as string);
-    expect(body).toEqual({ copyTypes: ["original"], warm: true });
+    expect(body).toEqual({
+      copyTypes: ["original"],
+      layoutVersion: PRINT_LAYOUT_VERSION,
+      warm: true,
+    });
   });
 
   it("dedupes concurrent calls for the same document", async () => {
