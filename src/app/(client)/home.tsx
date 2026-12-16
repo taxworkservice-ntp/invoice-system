@@ -227,20 +227,6 @@ function getAmountDocument(documents: DealDoc[]) {
   return pickAmountDocument(documents);
 }
 
-function getDealWhtAmount(documents: DealDoc[]) {
-  const nonVoided = documents.filter((doc) => doc.status !== "voided");
-  const receipts = nonVoided.filter(
-    (doc) => doc.doc_type === "receipt" && ["generated", "issued", "paid"].includes(doc.status),
-  );
-
-  // Each receipt represents one payment, so summing receipts handles partial payments correctly.
-  if (receipts.length > 0) {
-    return receipts.reduce((sum, receipt) => sum + (receipt.wht_amount || 0), 0);
-  }
-
-  return 0;
-}
-
 function getItemPreview(documents: DealDoc[]) {
   const nonVoided = documents.filter((doc) => doc.status !== "voided");
   const withItems = sortDocuments(nonVoided).filter((doc) => (doc.line_items || []).length > 0);
@@ -318,26 +304,6 @@ function isDealDone(documents: DealDoc[], billingHeldIds?: Set<string>) {
   );
 }
 
-function getDealReceivedAmount(documents: DealDoc[]) {
-  const nonVoided = documents.filter((doc) => doc.status !== "voided");
-  const receipts = nonVoided.filter(
-    (doc) => doc.doc_type === "receipt" && ["generated", "issued", "paid"].includes(doc.status),
-  );
-  const receiptReceived = receipts.reduce((sum, doc) => sum + (doc.amount_received || 0), 0);
-  const billingReceived = nonVoided
-    .filter(
-      (doc) => doc.doc_type === "billing_note" && ["paid", "partially_paid"].includes(doc.status),
-    )
-    .reduce((sum, doc) => sum + (doc.amount_received || 0), 0);
-  const invoiceReceived = nonVoided
-    .filter((doc) => doc.doc_type === "invoice" && ["paid", "partially_paid"].includes(doc.status))
-    .reduce((sum, doc) => sum + (doc.amount_received || 0), 0);
-
-  // Receipts and source documents can be populated by different workflows;
-  // use the highest authoritative cumulative total without double-counting them.
-  return Math.max(receiptReceived, billingReceived, invoiceReceived);
-}
-
 // Unique non-voided document types in pipeline order — rendered as badges
 // in the done-deals table (replaces the redundant status checkmark).
 const DONE_BADGE_ORDER = [
@@ -393,14 +359,19 @@ function getNextActionLabel(doc: DealDoc | null) {
   return "";
 }
 
-function deriveDashboardDeal(deal: DealWithRelations, billingHeldIds?: Set<string>): DashboardDeal {
-  const latestDocument = getMostUrgentDocument(deal.documents || []);
-  const amountDocument = getAmountDocument(deal.documents || []);
-  const paidAt = getCompletedAt(deal.documents || []);
-  const isDone = isDealDone(deal.documents || [], billingHeldIds);
+function deriveDashboardDeal(
+  deal: DealWithRelations,
+  billingHeldIds?: Set<string>,
+  invoiceIdsInBillingNote?: ReadonlySet<string>,
+): DashboardDeal {
+  const documents = deal.documents || [];
+  const latestDocument = getMostUrgentDocument(documents);
+  const amountDocument = getAmountDocument(documents);
+  const paidAt = getCompletedAt(documents);
+  const isDone = isDealDone(documents, billingHeldIds);
   const isOverdue = isOverdueDocument(latestDocument);
   const stageInfo = deriveDealStage({
-    documents: deal.documents || [],
+    documents,
     latestDocument,
     isDone,
     isOverdue,
@@ -410,27 +381,29 @@ function deriveDashboardDeal(deal: DealWithRelations, billingHeldIds?: Set<strin
   const latestNote = (deal.notes || []).length > 0 ? deal.notes![0].content : "";
   const latestNoteRole = (deal.notes || []).length > 0 ? deal.notes![0].author_role : "";
 
-  const amountReceived = getDealReceivedAmount(deal.documents || []);
-  const grossAmount = amountDocument?.total_amount ?? amountDocument?.net_payable ?? 0;
-  const netPayable = amountDocument?.net_payable ?? amountDocument?.total_amount ?? 0;
-  const expectedWhtAmount = amountDocument?.wht_amount ?? 0;
-  // Adjustment notes reconcile on their NET amounts (gross incl. VAT minus the
-  // WHT they release), same basis as the invoice — shared with the deal page.
-  const adjustmentSummary = computeDealFinancialSummary(
-    deal.documents || [],
-    amountDocument ?? null,
-  );
-  const outstandingAmount = adjustmentSummary.outstanding;
-  const customerCredit = adjustmentSummary.customerCredit;
-  const receiptCount = getReceiptDocuments(deal.documents || []).length;
+  // One shared money calculation for every deal surface (deal card, home rows
+  // and queue totals, summary sheet, customer page): aggregate all active
+  // collection documents, reconcile receipts vs source amounts, net
+  // adjustments on their net basis.
+  const financialSummary = computeDealFinancialSummary(documents, amountDocument ?? null, {
+    invoiceIdsInBillingNote,
+  });
+  const amountReceived = financialSummary.amountReceived;
+  const grossAmount = financialSummary.grossAmount;
+  const netPayable = financialSummary.netPayable;
+  const expectedWhtAmount = financialSummary.expectedWhtAmount;
+  const whtAmount = financialSummary.whtAmount;
+  const outstandingAmount = financialSummary.outstanding;
+  const customerCredit = financialSummary.customerCredit;
+  const receiptCount = getReceiptDocuments(documents).length;
   const partialReceived = amountReceived;
-  const isPartiallyPaid = (deal.documents || []).some((d) => d.status === "partially_paid");
+  const isPartiallyPaid = documents.some((d) => d.status === "partially_paid");
 
-  const taxDoc = (deal.documents || []).find((d) => d.doc_type === "invoice") || null;
+  const taxDoc = documents.find((d) => d.doc_type === "invoice") || null;
   const taxDocNumber = taxDoc?.doc_number || null;
 
   const isAllVoided =
-    (deal.documents || []).length > 0 && (deal.documents || []).every((d) => d.status === "voided");
+    documents.length > 0 && documents.every((d) => d.status === "voided");
 
   return {
     dealId: deal.id,
@@ -453,7 +426,7 @@ function deriveDashboardDeal(deal: DealWithRelations, billingHeldIds?: Set<strin
     amountReceived,
     outstandingAmount,
     customerCredit,
-    whtAmount: getDealWhtAmount(deal.documents || []),
+    whtAmount,
     expectedWhtAmount,
     receiptCount,
     status: isOverdue ? "overdue" : latestDocument?.status || "draft",
@@ -470,11 +443,11 @@ function deriveDashboardDeal(deal: DealWithRelations, billingHeldIds?: Set<strin
     dueDate: latestDocument?.due_date || null,
     paidAt,
     latestDocument,
-    completedDocNumber: getCompletionDoc(deal.documents || [])?.doc_number || null,
-    documents: deal.documents || [],
+    completedDocNumber: getCompletionDoc(documents)?.doc_number || null,
+    documents,
     isDone,
     isOverdue,
-    isEmpty: isDone && (deal.documents || []).filter((d) => d.status !== "voided").length === 0,
+    isEmpty: isDone && documents.filter((d) => d.status !== "voided").length === 0,
     nextActionLabel: getNextActionLabel(latestDocument),
     internalNote: latestNote,
     noteAuthorRole: latestNoteRole,
@@ -582,8 +555,16 @@ export default function HomePage() {
     billingRefs: Map<string, BillingRef>,
   ): DashboardDeal[] {
     const heldDocIds = new Set<string>();
+    const invoiceIdsInBillingNote = new Set<string>();
     for (const [docId, ref] of billingRefs) {
-      if (ref.kind === "billing_note") heldDocIds.add(docId);
+      if (ref.kind === "billing_note") {
+        heldDocIds.add(docId);
+        // Only an active billing note takes over its invoice; a draft note is
+        // not a collection document, so its invoice stays counted directly.
+        if (ref.invoiceStatus !== "draft" && ref.invoiceStatus !== "voided") {
+          invoiceIdsInBillingNote.add(docId);
+        }
+      }
     }
 
     const dashboardDeals = dealsWithRelations
@@ -594,7 +575,7 @@ export default function HomePage() {
           line_items: lineItemsByDoc.get(doc.id) || [],
         })),
       }))
-      .map((deal) => deriveDashboardDeal(deal, heldDocIds));
+      .map((deal) => deriveDashboardDeal(deal, heldDocIds, invoiceIdsInBillingNote));
 
     const docIdToSource = new Map<string, { dealId: string; dealNumber: string | null }>();
     for (const deal of dealsWithRelations) {

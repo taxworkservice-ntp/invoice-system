@@ -45,7 +45,10 @@ import { getDocNumberErrorMessage, resolveDocNumber } from "../../../lib/docNumb
 import { businessTodayString } from "../../../lib/devDate";
 import { useDocDate } from "../../../components/YearEraProvider";
 import { formatCurrency } from "../../../lib/format";
-import { computeDealFinancialSummary } from "../../../lib/dealFinancials";
+import {
+  computeDealCompletionStats,
+  computeDealFinancialSummary,
+} from "../../../lib/dealFinancials";
 import { FinancialSummaryCard } from "../../../components/deal/FinancialSummaryCard";
 import { DealSummarySheet } from "../../../components/deal/DealSummarySheet";
 import { confirmDraftReceipt } from "../../../lib/receiptConfirm";
@@ -1741,57 +1744,19 @@ export default function DealDetailPage() {
     return options;
   })();
 
-  const summaryStats = useMemo(() => {
-    const best = nonVoidedDocs
-      .filter((item) => {
-        const doc = item.document;
-        if (["quotation", "delivery_note", "credit_note"].includes(doc.doc_type)) return false;
-        return doc.status === "paid" || doc.status === "generated" || doc.status === "issued";
-      })
-      .sort((a, b) => {
-        const priority = (d: any) =>
-          d.doc_type === "billing_note"
-            ? 1
-            : d.doc_type === "invoice"
-              ? 3
-              : d.doc_type === "receipt"
-                ? 4
-                : 5;
-        const pa = priority(a.document);
-        const pb = priority(b.document);
-        if (pa !== pb) return pa - pb;
-        const da = a.document.paid_at || a.document.issue_date;
-        const db = b.document.paid_at || b.document.issue_date;
-        return db.localeCompare(da);
-      });
-    const top = best[0] || null;
-    return {
-      totalCollected: top ? top.document.amount_received || top.document.net_payable || 0 : 0,
-      lastPaid: top,
-      docCount: nonVoidedDocs.length,
-    };
-  }, [nonVoidedDocs]);
-
-  const financialSummary = useMemo(
-    () =>
-      computeDealFinancialSummary(
-        nonVoidedDocs.map((item) => item.document),
-        amountDoc?.document ?? null,
-      ),
-    [amountDoc, nonVoidedDocs],
-  );
-
   // Billing cross-references (best-effort): this deal's documents billed in
   // another deal's invoice (source deals), or other deals' documents combined
   // into this deal's invoice (billing-run deals).
   const [billingRefs, setBillingRefs] = useState<{
     billedIn: BillingRef | null;
     sourceDeals: Array<{ dealId: string; dealNumber: string | null; invoiceNumber: string | null }>;
-  }>({ billedIn: null, sourceDeals: [] });
+    /** Invoices on this deal held by an active billing note (counted through the note). */
+    heldInvoiceIds: string[];
+  }>({ billedIn: null, sourceDeals: [], heldInvoiceIds: [] });
 
   useEffect(() => {
     if (!userId || !deal || nonVoidedDocs.length === 0) {
-      setBillingRefs({ billedIn: null, sourceDeals: [] });
+      setBillingRefs({ billedIn: null, sourceDeals: [], heldInvoiceIds: [] });
       return;
     }
     let cancelled = false;
@@ -1800,11 +1765,19 @@ export default function DealDetailPage() {
         const refs = await fetchWorkspaceBillingRefs(userId);
         if (cancelled) return;
         let billedIn: BillingRef | null = null;
+        const heldInvoiceIds = new Set<string>();
         for (const item of nonVoidedDocs) {
           const ref = refs.get(item.document.id);
-          if (ref && ref.dealId !== deal.id) {
+          if (!ref) continue;
+          if (
+            ref.kind === "billing_note" &&
+            ref.invoiceStatus !== "draft" &&
+            ref.invoiceStatus !== "voided"
+          ) {
+            heldInvoiceIds.add(item.document.id);
+          }
+          if (!billedIn && ref.dealId !== deal.id) {
             billedIn = ref;
-            break;
           }
         }
         const myInvoiceIds = nonVoidedDocs
@@ -1814,15 +1787,56 @@ export default function DealDetailPage() {
           ? await fetchSourceDealsForInvoices(userId, myInvoiceIds, deal.id)
           : [];
         if (cancelled) return;
-        setBillingRefs({ billedIn, sourceDeals });
+        setBillingRefs({ billedIn, sourceDeals, heldInvoiceIds: [...heldInvoiceIds] });
       } catch {
-        if (!cancelled) setBillingRefs({ billedIn: null, sourceDeals: [] });
+        if (!cancelled) setBillingRefs({ billedIn: null, sourceDeals: [], heldInvoiceIds: [] });
       }
     })();
     return () => {
       cancelled = true;
     };
   }, [userId, deal, nonVoidedDocs]);
+
+  // Active billing notes hold their linked invoices. Count those invoices
+  // through the note (never alongside it); cross-deal holds arrive through the
+  // workspace billing-ref map. Unlinked sent invoices stay counted.
+  const billingCoveredInvoiceIds = useMemo(() => {
+    const ids = new Set<string>(billingRefs.heldInvoiceIds);
+    for (const item of docsWithMeta) {
+      const note = item.document;
+      if (note.doc_type !== "billing_note") continue;
+      if (note.status === "draft" || note.status === "voided") continue;
+      for (const link of item.billing_invoices) {
+        if (link.invoice_id) ids.add(link.invoice_id);
+      }
+    }
+    return ids;
+  }, [docsWithMeta, billingRefs.heldInvoiceIds]);
+
+  const financialSummary = useMemo(
+    () =>
+      computeDealFinancialSummary(
+        nonVoidedDocs.map((item) => item.document),
+        amountDoc?.document ?? null,
+        { invoiceIdsInBillingNote: billingCoveredInvoiceIds },
+      ),
+    [amountDoc, nonVoidedDocs, billingCoveredInvoiceIds],
+  );
+
+  const summaryStats = useMemo(() => {
+    const stats = computeDealCompletionStats(
+      nonVoidedDocs.map((item) => item.document),
+      financialSummary,
+    );
+    const lastPaid = stats.lastPaid
+      ? (nonVoidedDocs.find((item) => item.document.id === stats.lastPaid!.id) ?? null)
+      : null;
+    return {
+      totalCollected: stats.totalCollected,
+      lastPaid,
+      docCount: stats.docCount,
+    };
+  }, [nonVoidedDocs, financialSummary]);
 
   const billedInBranchOption: NextStepOption | null = billingRefs.billedIn
     ? {
@@ -2665,6 +2679,8 @@ export default function DealDetailPage() {
         customerName={customer?.name}
         documents={docsWithMeta.map((item) => item.document)}
         activities={activities}
+        fallbackSource={amountDoc?.document ?? null}
+        invoiceIdsInBillingNote={billingCoveredInvoiceIds}
       />
       <Modal
         open={revertConfirmOpen}

@@ -8,6 +8,7 @@ import { formatCurrency } from "../../lib/format";
 import { useDocDate } from "../YearEraProvider";
 import type { Document, DealActivity } from "../../types";
 import { computeDealFinancialSummary, type DealFinancialSummary } from "../../lib/dealFinancials";
+import { pickAmountDocument } from "../../lib/dealStatus";
 
 const STATUS_LABELS: Record<string, string> = {
   draft: "ร่าง",
@@ -52,6 +53,10 @@ interface Props {
   customerName?: string;
   documents: Document[];
   activities: DealActivity[];
+  /** Display-amount fallback when no active collection document exists. */
+  fallbackSource?: Document | null;
+  /** Invoices held by an active billing note (excluded from the aggregation). */
+  invoiceIdsInBillingNote?: ReadonlySet<string>;
 }
 
 /**
@@ -66,12 +71,17 @@ export function DealSummarySheet({
   customerName,
   documents,
   activities,
+  fallbackSource,
+  invoiceIdsInBillingNote,
 }: Props) {
   const docDate = useDocDate();
-  const summary: DealFinancialSummary = useMemo(
-    () => computeDealFinancialSummary(documents),
-    [documents],
-  );
+  const summary: DealFinancialSummary = useMemo(() => {
+    // Same fallback selection as the deal page card so quotation / DN-only
+    // deals show reference amounts instead of all zeros.
+    const fallback =
+      fallbackSource !== undefined ? fallbackSource : pickAmountDocument(documents);
+    return computeDealFinancialSummary(documents, fallback, { invoiceIdsInBillingNote });
+  }, [documents, fallbackSource, invoiceIdsInBillingNote]);
 
   const ledgerDocs = useMemo(() => sortLedger(documents), [documents]);
   const receipts = useMemo(
