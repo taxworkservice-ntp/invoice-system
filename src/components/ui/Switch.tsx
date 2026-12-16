@@ -6,18 +6,30 @@ interface SwitchProps {
   label?: React.ReactNode;
   disabled?: boolean;
   id?: string;
+  /** Accessible name when the Switch is not rendered beside a visible label. */
+  ariaLabel?: string;
+  className?: string;
 }
 
 /** Small CSS-only toggle switch for on/off settings. */
-export function Switch({ checked, onChange, label, disabled, id }: SwitchProps) {
+export function Switch({
+  checked,
+  onChange,
+  label,
+  disabled,
+  id,
+  ariaLabel,
+  className = "",
+}: SwitchProps) {
   return (
     <label
-      className={`inline-flex items-center gap-2 ${disabled ? "opacity-60" : "cursor-pointer"}`}
+      className={`inline-flex items-center gap-2 ${disabled ? "opacity-60" : "cursor-pointer"} ${className}`}
     >
       <span className="relative inline-block align-middle">
         <input
           id={id}
           type="checkbox"
+          aria-label={ariaLabel}
           className="peer sr-only"
           checked={checked}
           disabled={disabled}
