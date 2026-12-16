@@ -24,6 +24,14 @@
 --          (non-voided, non-draft) invoice quantities per source line
 --          compared with the source line quantity. Sources stay `sent`
 --          until every line is fully billed, then become `converted`.
+--          Detail quantity sums are clamped non-negative
+--          (`GREATEST(quantity, 0)`) so a stray negative line cannot
+--          reduce reported coverage; the client only produces positive
+--          detail quantities and the audit uses the same non-negative sum.
+--        • A source with no source lines (or only zero-quantity lines)
+--          has no unbilled quantity: the line-to-line NOT EXISTS check is
+--          vacuously full, so create converts it and revert treats it as
+--          covered (stays/sets `converted`). Audit/repair do not flag it.
 --        • Any positive reference row requires the explicit client
 --          attestation `p_document->>'reference_full_coverage' = 'true'`.
 --          Without it the RPC rejects with a clear Thai error:
@@ -48,8 +56,8 @@
 --          means fully covered; otherwise line-to-line detail quantities
 --          are summed per DN line. Fully covered DNs are kept/set
 --          `converted`; partially or un-covered DNs are restored to `sent`.
---          A zero-line DN with no active reference row is restored to
---          `sent`.
+--          A zero-line DN has no unbilled quantity and is vacuously full
+--          (kept/set `converted`), matching create.
 --        • Recomputes each affected quotation: an active positive
 --          reference row means full coverage; otherwise full line-to-line
 --          detail coverage, or all of the quotation's DNs being
@@ -57,6 +65,11 @@
 --          quotations stay/set `converted`; otherwise they restore to
 --          `sent`. DNs are updated before quotations so a DN restored to
 --          `sent` breaks the cascade.
+--        • Locks all affected source documents in ascending id order
+--          before releasing links/recomputing. create_invoice_from_sources
+--          also locks its source documents in ascending id order, so
+--          concurrent create/revert cannot overwrite each other's source
+--          status from a stale snapshot and lock ordering matches.
 --
 -- LIMIT / KNOWN CONSTRAINT
 --   A reference-mode row is one summary line with no per-line
@@ -152,8 +165,12 @@ begin
     raise exception 'Customer not found';
   end if;
 
-  -- Lock every source document and validate state.
-  foreach v_source_id in array p_source_ids loop
+  -- Lock every source document in deterministic ascending id order (the
+  -- same order revert_invoice_sources uses) and validate state. Sorted
+  -- locking prevents deadlocks between concurrent billing/revert calls.
+  for v_source_id in
+    select src.id from unnest(p_source_ids) as src(id) order by src.id
+  loop
     select * into v_source
     from public.documents
     where id = v_source_id
@@ -256,7 +273,8 @@ begin
       raise exception 'Source line % not found', v_line->>'source_line_item_id';
     end if;
 
-    select coalesce(sum(li.quantity), 0)
+    -- Non-negative detail sum (matches client/audit coverage math).
+    select coalesce(sum(greatest(coalesce(li.quantity, 0), 0)), 0)
       into v_billed
     from public.document_line_items li
     join public.documents d on d.id = li.document_id
@@ -421,7 +439,7 @@ begin
         from public.document_line_items src
         where src.document_id = v_source_id
           and (
-            select coalesce(sum(li.quantity), 0)
+            select coalesce(sum(greatest(coalesce(li.quantity, 0), 0)), 0)
             from public.document_line_items li
             join public.documents d on d.id = li.document_id
             where li.source_document_id = v_source_id
@@ -539,6 +557,21 @@ begin
     return;
   end if;
 
+  -- Lock every affected source document in deterministic ascending id order
+  -- BEFORE releasing links or reading coverage. create_invoice_from_sources
+  -- locks its source documents in the same order, so a concurrent create
+  -- cannot commit a new source status between our coverage read and update.
+  for v_sid in
+    select d.id
+    from public.documents d
+    where d.id = any(v_source_ids)
+      and d.user_id = p_user_id
+    order by d.id
+    for update
+  loop
+    perform 1;
+  end loop;
+
   -- Release this invoice's delivery-note links.
   update public.invoice_delivery_notes
   set released_at = now()
@@ -547,9 +580,10 @@ begin
 
   -- Delivery notes: recompute actual coverage across remaining ACTIVE
   -- invoices. An active positive reference row covers the whole DN;
-  -- otherwise sum line-to-line detail quantities per DN line. Converted
-  -- DNs still fully covered stay/set converted; under-covered ones restore
-  -- to sent. A zero-line DN with no active reference row restores to sent.
+  -- otherwise sum non-negative line-to-line detail quantities per DN line.
+  -- Converted DNs still fully covered stay/set converted; under-covered ones
+  -- restore to sent. A zero-line DN has no unbilled quantity: NOT EXISTS over
+  -- an empty line set is vacuously full coverage, matching create.
   for v_sid in
     select unnest(v_source_ids) as id
   loop
@@ -572,16 +606,13 @@ begin
         and d.status not in ('voided', 'draft')
     ) then
       v_dn_covered := true;
-    elsif exists (
-      select 1 from public.document_line_items src
-      where src.document_id = v_sid
-    ) then
+    else
       select not exists (
         select 1
         from public.document_line_items src
         where src.document_id = v_sid
           and (
-            select coalesce(sum(li.quantity), 0)
+            select coalesce(sum(greatest(coalesce(li.quantity, 0), 0)), 0)
             from public.document_line_items li
             join public.documents d on d.id = li.document_id
             where li.source_document_id = v_sid
@@ -590,8 +621,6 @@ begin
               and d.status not in ('voided', 'draft')
           ) < coalesce(src.quantity, 0) - 0.000000001
       ) into v_dn_covered;
-    else
-      v_dn_covered := false;
     end if;
 
     update public.documents
@@ -603,10 +632,11 @@ begin
   end loop;
 
   -- Quotations: directly billed via active positive reference row or full
-  -- line-to-line detail coverage, or fully covered by the all-DNs-converted
-  -- cascade. DNs were updated above, so a DN restored to sent breaks the
-  -- cascade. A zero-line quotation with no active reference row and no
-  -- all-converted DNs restores to sent.
+  -- non-negative line-to-line detail coverage, or fully covered by the
+  -- all-DNs-converted cascade. DNs were updated above, so a DN restored to
+  -- sent breaks the cascade. A zero-line quotation has no unbilled quantity
+  -- and is vacuously full, matching create (unless an active reference row
+  -- or cascade already covers it).
   v_qt_ids := '{}'::uuid[];
   for v_qt_id in
     select distinct d.converted_from_id
@@ -647,18 +677,15 @@ begin
       v_qt_covered := true;
     end if;
 
-    -- Detail line-to-line coverage for the quotation's own lines.
-    if not v_qt_covered
-       and exists (
-         select 1 from public.document_line_items src
-         where src.document_id = v_qt_id
-       ) then
+    -- Detail line-to-line coverage for the quotation's own lines (vacuously
+    -- full for a zero-line quotation, matching create).
+    if not v_qt_covered then
       select not exists (
         select 1
         from public.document_line_items src
         where src.document_id = v_qt_id
           and (
-            select coalesce(sum(li.quantity), 0)
+            select coalesce(sum(greatest(coalesce(li.quantity, 0), 0)), 0)
             from public.document_line_items li
             join public.documents d on d.id = li.document_id
             where li.source_document_id = v_qt_id

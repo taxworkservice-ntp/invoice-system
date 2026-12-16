@@ -131,6 +131,30 @@ describe("computeSourceCoverage", () => {
     expect(result.hasBillable).toBe(true);
   });
 
+  it("treats a zero-line / all-zero-quantity source as having no billable remaining qty", () => {
+    const empty = computeSourceCoverage("empty-src", [], [], new Set(["inv-1"]));
+    expect(empty.referenceCovered).toBe(false);
+    expect(empty.hasBillable).toBe(false);
+    expect(empty.byLineId.size).toBe(0);
+
+    const zeroQty = computeSourceCoverage(
+      "zero-src",
+      [{ id: "line-zero", quantity: 0 }],
+      [
+        {
+          document_id: "inv-1",
+          source_document_id: "zero-src",
+          source_line_item_id: null,
+          quantity: 0,
+        },
+      ],
+      new Set(["inv-1"]),
+    );
+    expect(zeroQty.referenceCovered).toBe(false);
+    expect(zeroQty.hasBillable).toBe(false);
+    expect(zeroQty.byLineId.get("line-zero")).toMatchObject({ billedQty: 0, remaining: 0 });
+  });
+
   it("clamps remaining at zero when detail billing exceeds the source quantity", () => {
     const result = computeSourceCoverage(
       "dn-1",

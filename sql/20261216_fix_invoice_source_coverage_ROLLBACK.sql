@@ -8,6 +8,12 @@
 --     from supabase/migrations/20260830144000_revert_invoice_sources_rpc.sql:47-187
 -- including the authenticated execute grants.
 --
+-- This also rolls back the forward follow-up hardening (deterministic
+-- sorted source locks, non-negative detail-quantity sums, vacuous zero-line
+-- coverage alignment) because those live inside the same two function
+-- bodies; the audit/repair SQL files are read-only/owner-approved separate
+-- scripts and are not function definitions.
+--
 -- APPLY ORDER / NOTES
 --   1. Run this whole file manually in the Supabase SQL editor.
 --   2. This intentionally restores the pre-fix behaviour (the partial

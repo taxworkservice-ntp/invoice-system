@@ -1350,6 +1350,101 @@ describe("transactional workflow RPCs", () => {
       expect((await getDocumentAdmin(qt.id)).status).toBe("converted");
     });
 
+    it("keeps a delivery note converted when an active reference invoice remains after voiding a detail invoice", async () => {
+      const cust = await createCustomer();
+      const deal = await createDeal(cust.id);
+      const dn = await createDocument({
+        id: uid(),
+        deal_id: deal.id,
+        customer_id: cust.id,
+        doc_type: "delivery_note",
+        doc_number: docNum("DN"),
+        status: "converted",
+        issue_date: today(),
+      });
+      await createLineItems([
+        {
+          document_id: dn.id,
+          user_id: getTestUserId(),
+          item_name: "Widget",
+          item_type: "product",
+          unit: "piece",
+          unit_price: 100,
+          quantity: 10,
+          line_total: 1000,
+          sort_order: 0,
+        },
+      ]);
+      const dnLine = (await getLineItems(dn.id))[0];
+
+      // Active reference-mode invoice (legacy/direct row without a link) —
+      // a positive summary row for the whole DN.
+      const activeRef = await createDocument({
+        id: uid(),
+        deal_id: deal.id,
+        customer_id: cust.id,
+        doc_type: "invoice",
+        doc_number: docNum("INV"),
+        status: "sent",
+        issue_date: today(),
+      });
+      await createLineItems([
+        {
+          document_id: activeRef.id,
+          user_id: getTestUserId(),
+          item_name: `ใบส่งของ ${dn.doc_number}`,
+          item_type: "service",
+          unit: "",
+          unit_price: 1000,
+          quantity: 1,
+          line_total: 1000,
+          sort_order: 0,
+          source_document_id: dn.id,
+          source_line_item_id: null,
+        },
+      ]);
+
+      // Another legacy/direct partial detail invoice on the same DN.
+      const legacyDetail = await createDocument({
+        id: uid(),
+        deal_id: deal.id,
+        customer_id: cust.id,
+        doc_type: "invoice",
+        doc_number: docNum("INV"),
+        status: "sent",
+        issue_date: today(),
+      });
+      await createLineItems([
+        {
+          document_id: legacyDetail.id,
+          user_id: getTestUserId(),
+          item_name: "Widget",
+          item_type: "product",
+          unit: "piece",
+          unit_price: 100,
+          quantity: 5,
+          line_total: 500,
+          sort_order: 0,
+          source_document_id: dn.id,
+          source_line_item_id: dnLine.id,
+        },
+      ]);
+
+      const { error: voidError } = await client
+        .from("documents")
+        .update({ status: "voided" })
+        .eq("id", legacyDetail.id);
+      expect(voidError).toBeNull();
+      const { error: revertError } = await client.rpc("revert_invoice_sources", {
+        p_invoice_id: legacyDetail.id,
+        p_user_id: getTestUserId(),
+      });
+      expect(revertError).toBeNull();
+
+      // The active positive reference row still covers the whole DN.
+      expect((await getDocumentAdmin(dn.id)).status).toBe("converted");
+    });
+
     it("restores a quotation converted only through the DN cascade when its DN is no longer fully billed", async () => {
       const cust = await createCustomer();
       const deal = await createDeal(cust.id);

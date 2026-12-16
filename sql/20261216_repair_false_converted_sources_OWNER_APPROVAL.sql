@@ -14,12 +14,29 @@
 --   1. Creates (if needed) `public.document_status_backup_20261216` and
 --      records every status it changes (old/new status + deficit snapshot).
 --   2. Restores delivery notes / quotations currently `converted` but not
---      covered by an active positive reference row, not cascade-covered,
---      and still having under-billed lines, back to `sent`.
+--      covered by an active positive reference row, not genuinely
+--      cascade-covered, and still having under-billed source lines, back
+--      to `sent`. Cascade coverage counts only DNs that are themselves
+--      truly covered (active positive reference row or full line-to-line
+--      detail coverage), so cascade-only quotations depending on falsely
+--      converted DNs are restored too.
 --   3. Restores quotations that were `converted` only via the
 --      all-DNs-converted cascade after those DNs were restored above, and
 --      that are not otherwise covered by active reference or full detail
 --      invoice lines, back to `sent`.
+--
+-- IMPORTANT SCOPE / HISTORICAL REFERENCE-MODE LIMIT
+--   This repair auto-restores ONLY provable detail-underbilled cases and
+--   the quotations cascaded from them. Converted sources covered by an
+--   active positive REFERENCE-MODE row are intentionally NOT auto-restored:
+--   a reference row is a single summary line with no per-line quantities,
+--   and pre-fix reference-mode invoices built from edited/reduced lines
+--   cannot be distinguished from legitimate full reference billing (price
+--   or discount edits can also change totals). Review SECTION B of
+--   `sql/20261216_audit_false_converted_sources.sql` manually and handle
+--   those cases with owner approval using the manual template at the
+--   bottom of this file. Zero-line / all-zero sources are treated as
+--   vacuously covered, matching create/revert, and are not restored.
 --
 -- ROLLBACK (manual, after the fact):
 --   begin;
@@ -73,6 +90,31 @@ reference_covered as (
     and li.source_line_item_id is null
     and coalesce(li.quantity, 0) > 0
 ),
+covered_delivery_notes as (
+  select d.id as source_document_id
+  from public.documents d
+  where d.doc_type = 'delivery_note'
+    and d.status = 'converted'
+    and (
+      exists (
+        select 1
+        from reference_covered rc
+        where rc.source_document_id = d.id
+      )
+      or not exists (
+        select 1
+        from public.document_line_items src
+        where src.document_id = d.id
+          and (
+            select coalesce(sum(greatest(coalesce(li.quantity, 0), 0)), 0)
+            from public.document_line_items li
+            join active_invoices inv on inv.id = li.document_id
+            where li.source_document_id = d.id
+              and li.source_line_item_id = src.id
+          ) < coalesce(src.quantity, 0) - 0.000000001
+      )
+    )
+),
 cascade_covered as (
   select q.id as source_document_id
   from public.documents q
@@ -88,7 +130,10 @@ cascade_covered as (
       where dn.user_id = q.user_id
         and dn.doc_type = 'delivery_note'
         and dn.converted_from_id = q.id
-        and dn.status <> 'converted'
+        and dn.id not in (
+          select cdn.source_document_id
+          from covered_delivery_notes cdn
+        )
     )
 ),
 line_deficit as (
@@ -263,3 +308,51 @@ where q.id = t.source_document_id
   and q.status = 'converted'::public.document_status;
 
 commit;
+
+-- ============================================================
+-- MANUAL RESTORE TEMPLATE — historical reference-mode partial cases
+-- (NOT executed; owner approval required after reviewing AUDIT SECTION B)
+--
+-- The repair above deliberately does NOT auto-restore these, because a
+-- positive reference summary row cannot prove full vs partial coverage.
+--
+-- Pick a source from AUDIT SECTION B only after manual verification that
+-- its reference-row invoice billed less than the full source. Restoring a
+-- source to `sent` while a partial reference invoice is still active is
+-- not enough to continue billing: the fixed create_invoice_from_sources
+-- rejects billing a sent source that still has an active positive
+-- reference row. In practice either void/reissue the partial reference
+-- invoice (normal void revert will also release its source), or decide on
+-- a manual correction with the owner before changing statuses.
+--
+-- Template (replace the ids, review the audit totals, run inside a
+-- transaction, and keep the backup row for rollback):
+--
+-- begin;
+--   insert into public.document_status_backup_20261216 (
+--     source_document_id, doc_type, doc_number, old_status, new_status,
+--     reason, remaining_qty, estimated_unbilled_amount
+--   )
+--   select d.id, d.doc_type, d.doc_number, d.status,
+--          'sent'::public.document_status,
+--          'manual review: historical partial reference-mode conversion',
+--          <total_remaining_qty>, <estimated_unbilled_amount>
+--   from public.documents d
+--   where d.id = '<source_document_id>'::uuid
+--     and d.status = 'converted'
+--   on conflict (source_document_id) do nothing;
+--
+--   update public.documents
+--   set status = 'sent'::public.document_status
+--   where id = '<source_document_id>'::uuid
+--     and status = 'converted'::public.document_status;
+--
+--   -- If a quotation was converted only through the restored DN's
+--   -- cascade (and is not directly covered), restore it too after review:
+--   -- update public.documents
+--   -- set status = 'sent'::public.document_status
+--   -- where id = '<quotation_id>'::uuid
+--   --   and doc_type = 'quotation'
+--   --   and status = 'converted'::public.document_status;
+-- commit;
+-- ============================================================
