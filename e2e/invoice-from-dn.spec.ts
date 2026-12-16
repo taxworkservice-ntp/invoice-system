@@ -178,6 +178,49 @@ test.describe.serial("invoice from delivery notes — both modes + guard", () =>
     await dialog.getByRole("button", { name: "ย้อนกลับไปแก้ไข" }).click();
   });
 
+  test("reference mode is disabled with a Thai reason when quantities are reduced", async ({ page }) => {
+    const userId = await getUserId();
+    const partialDn = await createDocument({
+      id: uid(),
+      deal_id: dealId,
+      customer_id: customerId,
+      doc_type: "delivery_note",
+      doc_number: `DN-E2E-PART-${Date.now()}`,
+      status: "sent",
+      issue_date: today(),
+    });
+    await createLineItems([
+      {
+        document_id: partialDn.id,
+        user_id: userId,
+        item_name: "Partial Goods",
+        item_type: "product",
+        unit: "ชิ้น",
+        unit_price: 100,
+        quantity: 5,
+        base_quantity: 5,
+        line_total: 500,
+        sort_order: 0,
+      },
+    ]);
+
+    await page.goto(`/documents/new?type=invoice_from_delivery_notes&dnId=${partialDn.id}`);
+    const qty = page.locator('input[inputmode="decimal"]').first();
+    await qty.fill("3");
+    await qty.blur();
+    await page.getByRole("button", { name: "ตรวจสอบและสร้างใบแจ้งหนี้" }).click();
+
+    const dialog = page.getByRole("dialog", { name: "ยืนยันสร้างใบแจ้งหนี้" });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole("radio", { name: /รายละเอียดสินค้า/ })).toBeChecked();
+    await expect(dialog.getByRole("radio", { name: /อ้างอิงใบส่งของ/ })).toBeDisabled();
+    await expect(
+      dialog.getByText(/ใช้ได้เฉพาะเมื่อออกบิลเต็มจำนวนเอกสารต้นทาง/).first(),
+    ).toBeVisible();
+    await dialog.getByRole("button", { name: "ย้อนกลับไปแก้ไข" }).click();
+    await expect(dialog).toBeHidden();
+  });
+
   test("over-billing is prevented by qty clamp", async ({ page }) => {
     const { data: dn } = await (
       await api()

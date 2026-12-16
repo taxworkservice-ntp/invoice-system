@@ -43,11 +43,16 @@ import { deductStockOnDocumentSent, restoreStockOnVoid } from "../../lib/stock";
 import {
   buildInvoiceLineRecords,
   buildInvoicePreview,
+  checkReferenceModeEligibility,
   invoiceLineNet,
   type InvoiceInputLine,
   type InvoicePresentationMode,
   type InvoiceSource,
 } from "../../lib/invoiceFromSources";
+import {
+  computeSourceCoverage,
+  type SourceCoverageInvoiceLine,
+} from "../../lib/sourceCoverage";
 import { WHT_RATE_OPTIONS, VAT_DEFAULT } from "../../constants";
 import type { Customer, Document, DocumentLineItem, DocumentStatus, WhtRate } from "../../types";
 import { EditableDocNumber } from "./EditableDocNumber";
@@ -311,31 +316,28 @@ export function InvoiceFromQuotationForm() {
         linesByDoc.set(line.document_id, current);
       });
 
-      // Billed quantity = sum of invoice line items that reference each quotation
-      // line, excluding voided/draft invoices.
-      const refPairs = ((lineItems || []) as DocumentLineItem[])
-        .filter((l) => l.id)
-        .map((l) => ({ qtId: l.document_id, lineId: l.id }));
-      const qtLineIds = refPairs.map((p) => p.lineId);
-      const qtIds = refPairs.map((p) => p.qtId);
-
-      const billedByLine = new Map<string, number>();
-      if (qtLineIds.length) {
+      // Billed quantity = sum of active invoice detail line items that
+      // reference each quotation line, excluding voided/draft invoices. A
+      // source with an active positive reference-mode row (null
+      // source_line_item_id, qty > 0) is fully covered; zero-qty detail group
+      // markers are ignored.
+      const sourceDocIds = docIds;
+      let activeInvoiceIds = new Set<string>();
+      let coverageInvoiceLines: SourceCoverageInvoiceLine[] = [];
+      if (sourceDocIds.length) {
         const { data: invLines } = await supabase
           .from("document_line_items")
-          .select("source_document_id, source_line_item_id, quantity, document_id")
-          .in("source_line_item_id", qtLineIds)
-          .in("source_document_id", qtIds);
+          .select("document_id, source_document_id, source_line_item_id, quantity")
+          .in("source_document_id", sourceDocIds);
         const invIds = Array.from(
           new Set(((invLines || []) as any[]).map((r) => r.document_id).filter(Boolean)),
         );
-        let validInvIds = new Set<string>();
         if (invIds.length) {
           const { data: invDocs } = await supabase
             .from("documents")
             .select("id, doc_type, status")
             .in("id", invIds);
-          validInvIds = new Set(
+          activeInvoiceIds = new Set(
             ((invDocs || []) as { id: string; doc_type: string; status: string }[])
               .filter(
                 (d) => d.doc_type === "invoice" && d.status !== "voided" && d.status !== "draft",
@@ -343,26 +345,36 @@ export function InvoiceFromQuotationForm() {
               .map((d) => d.id),
           );
         }
-        ((invLines || []) as any[]).forEach((r) => {
-          if (!validInvIds.has(r.document_id)) return;
-          const key = `${r.source_document_id}::${r.source_line_item_id}`;
-          billedByLine.set(key, (billedByLine.get(key) || 0) + Number(r.quantity || 0));
-        });
+        coverageInvoiceLines = ((invLines || []) as any[]).map((r) => ({
+          document_id: r.document_id,
+          source_document_id: r.source_document_id,
+          source_line_item_id: r.source_line_item_id,
+          quantity: Number(r.quantity || 0),
+        }));
       }
 
       const options = docList
         .map((doc) => {
-          const lines = (linesByDoc.get(doc.id) || []).map((line) => ({
-            ...line,
-            quotedQty: Number(line.quantity) || 0,
-            billedQty: billedByLine.get(`${doc.id}::${line.id}`) || 0,
-            remaining:
-              (Number(line.quantity) || 0) - (billedByLine.get(`${doc.id}::${line.id}`) || 0),
-          }));
+          const sourceLines = linesByDoc.get(doc.id) || [];
+          const coverage = computeSourceCoverage(
+            doc.id,
+            sourceLines,
+            coverageInvoiceLines,
+            activeInvoiceIds,
+          );
+          const lines = sourceLines.map((line) => {
+            const covered = coverage.byLineId.get(line.id);
+            return {
+              ...line,
+              quotedQty: Number(line.quantity) || 0,
+              billedQty: covered?.billedQty ?? 0,
+              remaining: covered?.remaining ?? Math.max(0, Number(line.quantity) || 0),
+            };
+          });
           return {
             ...doc,
             line_items: lines,
-            hasBillable: lines.some((l) => l.remaining > EPS),
+            hasBillable: coverage.hasBillable,
           } as QuotationOption;
         })
         .filter((doc) => doc.hasBillable);
@@ -547,6 +559,38 @@ export function InvoiceFromQuotationForm() {
     [selectedQuotations, invoiceLines, docDate],
   );
 
+  const referenceEligibility = useMemo(() => {
+    const editedQtyByKey = new Map<string, number>();
+    for (const line of invoiceLines) {
+      if (!line.source_document_id || !line.source_line_item_id) continue;
+      const key = `${line.source_document_id}::${line.source_line_item_id}`;
+      editedQtyByKey.set(key, (editedQtyByKey.get(key) || 0) + (Number(line.quantity) || 0));
+    }
+    return checkReferenceModeEligibility(
+      selectedQuotations.map((qt) => ({
+        id: qt.id,
+        label: qt.doc_number || qt.id.slice(0, 8),
+        lines: qt.line_items.map((line) => ({
+          source_line_item_id: line.id,
+          source_quantity: line.quotedQty,
+          already_billed_quantity: line.billedQty,
+          invoice_quantity: editedQtyByKey.get(`${qt.id}::${line.id}`) || 0,
+        })),
+      })),
+    );
+  }, [selectedQuotations, invoiceLines]);
+
+  useEffect(() => {
+    if (!referenceEligibility.allowed && pendingMode === "reference") {
+      setPendingMode("detail");
+    }
+  }, [referenceEligibility.allowed, pendingMode]);
+
+  const handleModeChange = (mode: InvoicePresentationMode) => {
+    if (mode === "reference" && !referenceEligibility.allowed) return;
+    setPendingMode(mode);
+  };
+
   const manualInvoiceLines = useMemo<InvoiceInputLine[]>(
     () =>
       invoiceLines
@@ -665,6 +709,13 @@ export function InvoiceFromQuotationForm() {
       setError("ยังไม่มีรายการที่จะออกบิล (ระบุจำนวนที่มากกว่า 0)");
       return;
     }
+    if (mode === "reference" && !referenceEligibility.allowed) {
+      setError(
+        referenceEligibility.reason ||
+          "โหมดอ้างอิงใช้ได้เฉพาะเมื่อออกบิลเต็มจำนวนเอกสารต้นทาง",
+      );
+      return;
+    }
 
     // Guardrail: never bill more than the remaining (quoted - already billed) qty.
     for (const l of billableLines) {
@@ -709,6 +760,10 @@ export function InvoiceFromQuotationForm() {
             task_name: taskName.trim() || null,
             show_dn_variance: mode === "detail" && showVariance,
             converted_from_id: selectedQuotations[0]?.id || null,
+            // Explicit attestation required by the server for any positive
+            // reference-mode row (only reachable when referenceEligibility
+            // confirms every selected source is billed in full).
+            ...(mode === "reference" ? { reference_full_coverage: true } : {}),
             title: selectedCustomer.name,
             // Print-only tax-invoice title preset; null when not VAT-registered.
             print_title_variant: taxSnapshot.vatRegistered ? printTitleVariant || null : null,
@@ -1408,7 +1463,9 @@ export function InvoiceFromQuotationForm() {
         open={confirmOpen}
         sourceLabel="ใบเสนอราคา"
         mode={pendingMode}
-        onModeChange={setPendingMode}
+        onModeChange={handleModeChange}
+        referenceModeAllowed={referenceEligibility.allowed}
+        referenceModeUnavailableReason={referenceEligibility.reason}
         summary={{
           customerName: selectedCustomer?.name || "",
           issueDateLabel: docDate.date(issueDate),
@@ -1444,6 +1501,10 @@ export function InvoiceFromQuotationForm() {
           if (!saving) setConfirmOpen(false);
         }}
         onConfirm={() => {
+          if (pendingMode === "reference" && !referenceEligibility.allowed) {
+            setPendingMode("detail");
+            return;
+          }
           void handleSave(pendingMode);
         }}
       />

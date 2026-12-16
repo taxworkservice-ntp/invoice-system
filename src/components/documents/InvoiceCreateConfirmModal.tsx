@@ -44,6 +44,10 @@ interface InvoiceCreateConfirmModalProps {
   sourceLabel: string;
   mode: InvoicePresentationMode;
   onModeChange: (mode: InvoicePresentationMode) => void;
+  /** Reference mode is only allowed for full-document billing. */
+  referenceModeAllowed?: boolean;
+  /** Thai explanation shown when the reference card is disabled. */
+  referenceModeUnavailableReason?: string | null;
   summary: InvoiceConfirmSummary;
   detailPreview: InvoicePreview;
   referencePreview: InvoicePreview;
@@ -96,6 +100,8 @@ function ModeCard({
   badge,
   description,
   meta,
+  disabled = false,
+  disabledReason,
 }: {
   selected: boolean;
   onSelect: () => void;
@@ -104,32 +110,42 @@ function ModeCard({
   badge?: string;
   description: string;
   meta: string;
+  disabled?: boolean;
+  disabledReason?: string | null;
 }) {
   return (
     <label
-      className={`group relative flex cursor-pointer flex-col gap-2.5 rounded-card border p-3.5 text-left transition-colors focus-within:ring-2 focus-within:ring-primary/30 ${
-        selected
-          ? "border-primary bg-primary-soft/40 ring-1 ring-primary"
-          : "border-card-border bg-white hover:border-primary/40"
+      aria-disabled={disabled}
+      className={`group relative flex flex-col gap-2.5 rounded-card border p-3.5 text-left transition-colors focus-within:ring-2 focus-within:ring-primary/30 ${
+        disabled
+          ? "cursor-not-allowed border-card-border bg-paper-soft opacity-70"
+          : selected
+            ? "cursor-pointer border-primary bg-primary-soft/40 ring-1 ring-primary"
+            : "cursor-pointer border-card-border bg-white hover:border-primary/40"
       }`}
     >
       <input
         type="radio"
         name="invoice-presentation-mode"
         checked={selected}
-        onChange={onSelect}
+        onChange={() => {
+          if (!disabled) onSelect();
+        }}
+        disabled={disabled}
         autoFocus={selected}
         className="sr-only"
       />
       <div className="flex items-start justify-between gap-2">
         <span
           className={`flex h-8 w-8 items-center justify-center rounded-control ${
-            selected ? "bg-primary-soft text-primary-deep" : "bg-paper-field text-ink-500"
+            selected && !disabled
+              ? "bg-primary-soft text-primary-deep"
+              : "bg-paper-field text-ink-500"
           }`}
         >
           {icon}
         </span>
-        {selected ? <CheckCircle2 className="h-4 w-4 shrink-0 text-primary" /> : null}
+        {selected && !disabled ? <CheckCircle2 className="h-4 w-4 shrink-0 text-primary" /> : null}
       </div>
       <div className="min-w-0">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -142,6 +158,12 @@ function ModeCard({
         </div>
         <p className="mt-1 text-label leading-5 text-ink-500">{description}</p>
         <p className="mt-1 text-label font-medium text-ink-600">{meta}</p>
+        {disabled && disabledReason ? (
+          <p className="mt-1 flex items-start gap-1 text-label leading-5 text-warning-text">
+            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>{disabledReason}</span>
+          </p>
+        ) : null}
       </div>
     </label>
   );
@@ -302,6 +324,8 @@ export function InvoiceCreateConfirmModal({
   sourceLabel,
   mode,
   onModeChange,
+  referenceModeAllowed = true,
+  referenceModeUnavailableReason = null,
   summary,
   detailPreview,
   referencePreview,
@@ -313,7 +337,9 @@ export function InvoiceCreateConfirmModal({
   onCancel,
   onConfirm,
 }: InvoiceCreateConfirmModalProps) {
-  const preview = mode === "detail" ? detailPreview : referencePreview;
+  const effectiveMode: InvoicePresentationMode =
+    mode === "reference" && !referenceModeAllowed ? "detail" : mode;
+  const preview = effectiveMode === "detail" ? detailPreview : referencePreview;
 
   return (
     <Modal
@@ -403,7 +429,7 @@ export function InvoiceCreateConfirmModal({
           </div>
           <div role="radiogroup" aria-label="รูปแบบเอกสาร" className="grid gap-2.5 sm:grid-cols-2">
             <ModeCard
-              selected={mode === "detail"}
+              selected={effectiveMode === "detail"}
               onSelect={() => onModeChange("detail")}
               icon={<ListTree className="h-4 w-4" />}
               title="รายละเอียดสินค้า"
@@ -412,8 +438,12 @@ export function InvoiceCreateConfirmModal({
               meta={`${detailPreview.rowCount} รายการในเอกสาร`}
             />
             <ModeCard
-              selected={mode === "reference"}
-              onSelect={() => onModeChange("reference")}
+              selected={effectiveMode === "reference"}
+              onSelect={() => {
+                if (referenceModeAllowed) onModeChange("reference");
+              }}
+              disabled={!referenceModeAllowed}
+              disabledReason={referenceModeUnavailableReason}
               icon={<FileStack className="h-4 w-4" />}
               title={`อ้างอิง${sourceLabel}`}
               description={`PDF แสดง 1 บรรทัดต่อ${sourceLabel} (เหมือนใบวางบิล)`}
@@ -435,18 +465,18 @@ export function InvoiceCreateConfirmModal({
               ตัวอย่างรายการในเอกสาร
             </h3>
             <span className="text-label text-ink-400">
-              {mode === "reference"
+              {effectiveMode === "reference"
                 ? `${referencePreview.rowCount} บรรทัด`
                 : `${detailPreview.rowCount} รายการ`}
             </span>
           </div>
-          <PreviewTable preview={preview} mode={mode} />
+          <PreviewTable preview={preview} mode={effectiveMode} />
           <p className="mt-1.5 text-label leading-5 text-ink-400">
             ตัวอย่างนี้สร้างจากรายการเดียวกับที่จะบันทึกจริง — ตรวจสอบจำนวนและยอดก่อนยืนยัน
           </p>
         </section>
 
-        {mode === "detail" && variance ? (
+        {effectiveMode === "detail" && variance ? (
           <label className="flex cursor-pointer items-start gap-2.5 rounded-control border border-card-border bg-white px-3 py-2.5">
             <input
               type="checkbox"
