@@ -25,7 +25,7 @@ import { useToast } from "../../../hooks/useToast";
 import { useDocDate } from "../../../components/YearEraProvider";
 import { formatCurrency } from "../../../lib/format";
 import { businessTodayString, addDaysString, monthStartString } from "../../../lib/devDate";
-import { dealOutstanding } from "../../../lib/receivable";
+import { computeDealFinancialSummary } from "../../../lib/dealFinancials";
 import { TABLE } from "../../../lib/tableStyles";
 import type { Customer, Deal, Document, DocumentLineItem } from "../../../types";
 import { getWorkspaceExperience, getWorkspacePermissions } from "../../../lib/permissions";
@@ -178,27 +178,15 @@ function hasSalesJobDocument(deal: DealWithDocs) {
   );
 }
 
-function getDealReceived(docs: Document[]) {
-  const nonVoided = docs.filter((doc) => doc.status !== "voided");
-  const billingNotes = nonVoided.filter(
-    (doc) => doc.doc_type === "billing_note" && ["paid", "partially_paid"].includes(doc.status),
-  );
-  if (billingNotes.length > 0) {
-    return billingNotes.reduce((sum, doc) => sum + (doc.amount_received || 0), 0);
-  }
-
-  const invoices = nonVoided.filter(
-    (doc) => doc.doc_type === "invoice" && ["paid", "partially_paid"].includes(doc.status),
-  );
-  if (invoices.length > 0) {
-    return invoices.reduce((sum, doc) => sum + (doc.amount_received || 0), 0);
-  }
-
-  return 0;
+function getDealReceived(docs: Document[], invoiceIdsInBillingNote?: ReadonlySet<string>) {
+  return computeDealFinancialSummary(docs, null, { invoiceIdsInBillingNote }).amountReceived;
 }
 
-function getDealOutstanding(docs: Document[]) {
-  return dealOutstanding(docs);
+function getDealOutstanding(docs: Document[], invoiceIdsInBillingNote?: ReadonlySet<string>) {
+  const summary = computeDealFinancialSummary(docs, null, { invoiceIdsInBillingNote });
+  // Reference-only deals (quotation / delivery note, or only draft collection
+  // docs) are not receivables; real collection docs use the shared summary.
+  return summary.hasCollectionDoc ? summary.outstanding : 0;
 }
 
 function getDealHistoryItem(deal: DealWithDocs): DealHistoryItem {
@@ -254,6 +242,7 @@ export default function CustomerDetailPage() {
 
   const [customer, setCustomer] = useState<Customer | null>(null);
   const [deals, setDeals] = useState<DealWithDocs[]>([]);
+  const [invoiceIdsInBillingNote, setInvoiceIdsInBillingNote] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -330,6 +319,40 @@ export default function CustomerDetailPage() {
       if (dealsRes.data) {
         const dealsData = dealsRes.data as unknown as DealWithDocs[];
         setDeals(dealsData);
+
+        const invoiceIds = dealsData.flatMap((d) =>
+          (d.documents || []).filter((doc) => doc.doc_type === "invoice").map((doc) => doc.id),
+        );
+        const heldInvoiceIds = new Set<string>();
+        if (invoiceIds.length > 0) {
+          const { data: links } = await supabase
+            .from("billing_note_invoices")
+            .select("billing_note_id, invoice_id")
+            .in("invoice_id", invoiceIds)
+            .is("released_at", null);
+          const noteIds = Array.from(
+            new Set(((links || []) as Array<{ billing_note_id: string }>).map((l) => l.billing_note_id)),
+          );
+          if (noteIds.length > 0) {
+            const { data: notes } = await supabase
+              .from("documents")
+              .select("id, status")
+              .in("id", noteIds)
+              .neq("status", "voided");
+            const activeNoteIds = new Set(
+              ((notes || []) as Array<{ id: string; status: string }>)
+                .filter((note) => note.status !== "draft" && note.status !== "voided")
+                .map((note) => note.id),
+            );
+            for (const link of (links || []) as Array<{
+              billing_note_id: string;
+              invoice_id: string;
+            }>) {
+              if (activeNoteIds.has(link.billing_note_id)) heldInvoiceIds.add(link.invoice_id);
+            }
+          }
+        }
+        setInvoiceIdsInBillingNote(heldInvoiceIds);
 
         const allDocIds = dealsData.flatMap((d) => (d.documents || []).map((doc) => doc.id));
         if (allDocIds.length > 0) {
@@ -563,12 +586,14 @@ export default function CustomerDetailPage() {
   });
 
   const totalReceived = periodFilteredDealItems.reduce(
-    (sum, item) => sum + getDealReceived(item.deal.documents || []),
+    (sum, item) =>
+      sum + getDealReceived(item.deal.documents || [], invoiceIdsInBillingNote),
     0,
   );
 
   const unpaid = periodFilteredDealItems.reduce(
-    (sum, item) => sum + getDealOutstanding(item.deal.documents || []),
+    (sum, item) =>
+      sum + getDealOutstanding(item.deal.documents || [], invoiceIdsInBillingNote),
     0,
   );
 
