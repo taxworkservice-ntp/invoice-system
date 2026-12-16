@@ -878,8 +878,8 @@ export function InvoiceFromQuotationForm() {
             <div>
               <p className="font-medium">โปรดยืนยันเวลาการออกใบกำกับภาษีกับบัญชีของคุณ</p>
               <p className="mt-0.5 text-label leading-5">
-                ระบบรองรับการรวมใบเสนอราคาหลายใบเพื่อออกใบกำกับภาษีภายหลัง แต่กิจการ VAT
-                ควรตรวจสอบจุดรับรู้ภาษีให้ถูกต้อง
+                ระบบรองรับการรวมใบเสนอราคาหลายใบในงานขายเดียวกันเพื่อออกใบกำกับภาษีภายหลัง
+                แต่กิจการ VAT ควรตรวจสอบจุดรับรู้ภาษีให้ถูกต้อง
               </p>
             </div>
           </div>
@@ -901,10 +901,10 @@ export function InvoiceFromQuotationForm() {
           <div className="mb-4 flex items-start gap-3 rounded-control border border-primary-border bg-primary-soft p-3 text-body text-primary-deep">
             <FileStack className="mt-0.5 h-4 w-4 shrink-0" />
             <div>
-              <p className="font-medium">ใบเสนอราคาที่เลือกมาจากหลายงานขาย</p>
+              <p className="font-medium">ไม่สามารถรวมใบเสนอราคาจากหลายงานขายได้</p>
               <p className="mt-0.5 text-label leading-5">
-                ระบบจะรวมใบเสนอราคาทั้งหมดไว้ในงานขายเดียวกับใบแจ้งหนี้
-                เพื่อให้มองเห็นขั้นตอนเอกสารต่อเนื่องบนหน้าหลัก
+                กรุณาเลือกใบเสนอราคาจากงานขายเดียวกันเท่านั้น
+                หากต้องการออกบิลหลายงานขาย กรุณาแยกออกใบแจ้งหนี้ตามงานขาย
               </p>
             </div>
           </div>

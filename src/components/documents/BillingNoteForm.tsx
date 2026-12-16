@@ -28,6 +28,11 @@ import { supabase } from "../../lib/supabase";
 import { warmPdfCache } from "../../lib/pdfWarm";
 import { useDocDate } from "../YearEraProvider";
 import { assertDocNumberAvailable, resolveDocNumber } from "../../lib/docNumber";
+import {
+  diffBillingNoteSelection,
+  planBillingNoteInvoiceChanges,
+  resolveBillingNoteDealId,
+} from "../../lib/billingNote";
 import { addDaysString, businessTodayString } from "../../lib/devDate";
 import { deleteDraftDocument } from "../../lib/documentDelete";
 import { WHT_RATE_OPTIONS } from "../../constants";
@@ -554,46 +559,34 @@ export function BillingNoteForm({ dealId, documentId, initialCustomerId }: Billi
     }) => {
       if (!userId || !selectedCustomerId) return null;
       if (!validate()) return null;
+      // Only drafts are editable. A paid/finalized note is read-only: never
+      // regress its status or rewrite its links from stale form state.
+      if (existingDocument && existingDocument.status !== "draft") return null;
 
-      const previouslySavedIds = [...savedInvoiceIds];
-      const currentlySelectedIds = [...selectedInvoiceIds];
-      const deselectedIds = previouslySavedIds.filter((id) => !selectedInvoiceIds.has(id));
       const selectedInvoicesNow = invoiceOptions.filter((invoice) =>
         selectedInvoiceIds.has(invoice.id),
       );
       if (!selectedInvoicesNow.length) return null;
+      const selectedIds = selectedInvoicesNow.map((invoice) => invoice.id);
+      const selection = diffBillingNoteSelection(savedInvoiceIds, selectedIds);
 
-      let resolvedDealId = dealId || currentDeal?.id || null;
-      if (!resolvedDealId) {
-        const { data: createdDeal, error: dealError } = await supabase
-          .from("deals")
-          .insert({
-            user_id: userId,
-            customer_id: selectedCustomerId,
-            title: null,
-          })
-          .select("id, title")
-          .single();
+      // Deal resolution mirrors the server rule: explicit dealId (entry deal
+      // or the existing note's deal) → all selected invoices' single shared
+      // deal → a new deal created by the RPC for this billing run. Invoices are
+      // never re-parented; only deal-less ones may adopt the note's deal.
+      const explicitDealId =
+        dealId || existingDocument?.deal_id || currentDeal?.id || null;
+      const dealResolution = resolveBillingNoteDealId({
+        explicitDealId,
+        invoiceDealIds: selectedInvoicesNow.map((invoice) => invoice.deal_id),
+      });
+      const requestedDealId = dealResolution.dealId;
 
-        if (dealError || !createdDeal) {
-          const message = dealError?.message || "ไม่สามารถสร้างงานขายสำหรับใบวางบิลได้";
-          setErrors((prev) => ({ ...prev, general: message }));
-          toast.error(message);
-          return null;
-        }
-
-        resolvedDealId = createdDeal.id;
-        setCurrentDeal({ id: createdDeal.id, title: createdDeal.title });
-      }
-
-      const payload: Partial<Document> = {
-        id: currentDocumentId,
-        user_id: userId,
-        deal_id: resolvedDealId,
+      let docNumber = docNumberOverride.trim() || existingDocument?.doc_number || null;
+      const documentPayload: Record<string, unknown> = {
         customer_id: selectedCustomerId,
-        doc_type: "billing_note",
-        doc_number: docNumberOverride || existingDocument?.doc_number || null,
-        status: existingDocument?.status === "paid" ? "paid" : "draft",
+        deal_id: requestedDealId,
+        doc_number: docNumber,
         issue_date: issueDate,
         due_date: dueDate,
         vat_registered: selectedInvoicesNow.some((invoice) => invoice.vat_registered),
@@ -609,95 +602,107 @@ export function BillingNoteForm({ dealId, documentId, initialCustomerId }: Billi
         task_name: taskName.trim() || null,
       };
 
-      if (docNumberOverride.trim()) {
-        await assertDocNumberAvailable(userId, docNumberOverride.trim(), currentDocumentId);
-        payload.doc_number = docNumberOverride.trim();
-      }
-
-      if (options?.assignDocNumber && !payload.doc_number) {
-        payload.doc_number = await resolveDocNumber(userId, "billing_note", issueDate);
-      }
-
       try {
-        const { data: savedDoc, error: docError } = payload.id
-          ? await supabase
-              .from("documents")
-              .update(payload)
-              .eq("id", payload.id)
-              .select("*")
-              .single()
-          : await supabase.from("documents").insert(payload).select("*").single();
-
-        if (docError || !savedDoc) throw docError || new Error("ไม่สามารถบันทึกใบวางบิลได้");
-
-        await supabase.from("billing_note_invoices").delete().eq("billing_note_id", savedDoc.id);
-
-        const linkRows = selectedInvoicesNow.map((invoice) => ({
-          billing_note_id: savedDoc.id,
-          invoice_id: invoice.id,
-          user_id: userId,
-          invoice_number: invoice.doc_number || "",
-          issue_date: invoice.issue_date || null,
-          subtotal: invoice.subtotal,
-          vat_amount: invoice.vat_amount,
-          total_amount: invoice.total_amount,
-        }));
-
-        const { error: linkError } = await supabase.from("billing_note_invoices").insert(linkRows);
-        if (linkError) {
-          // Roll back the orphaned billing-note document if its links were
-          // rejected (e.g. the DB guard blocked a duplicate active link).
-          await supabase.from("documents").delete().eq("id", savedDoc.id);
-          throw linkError;
+        if (docNumberOverride.trim()) {
+          await assertDocNumberAvailable(userId, docNumberOverride.trim(), currentDocumentId);
+          docNumber = docNumberOverride.trim();
+          documentPayload.doc_number = docNumber;
         }
 
-        if (currentlySelectedIds.length > 0) {
-          const { error: selectedStatusError } = await supabase
-            .from("documents")
-            .update({ status: "in_billing" as DocumentStatus })
-            .in("id", currentlySelectedIds);
-          if (selectedStatusError) throw selectedStatusError;
-
-          const { error: moveError } = await supabase
-            .from("documents")
-            .update({ deal_id: resolvedDealId })
-            .in("id", currentlySelectedIds);
-          if (moveError) throw moveError;
+        if (options?.assignDocNumber && !docNumber) {
+          docNumber = await resolveDocNumber(userId, "billing_note", issueDate);
+          documentPayload.doc_number = docNumber;
         }
 
-        const restorableDeselectedIds = deselectedIds.filter((id) => {
-          const invoice = invoiceOptions.find((option) => option.id === id);
-          return invoice?.status === "in_billing";
+        // One transactional RPC writes the note, its links and the invoice
+        // status/adoption updates atomically: create for a new note, update
+        // for an existing draft (link add/remove included).
+        const rpcName = currentDocumentId
+          ? "update_billing_note_with_links"
+          : "create_billing_note_with_links";
+        const rpcDocument = currentDocumentId
+          ? { ...documentPayload, id: currentDocumentId }
+          : // Preserve the draft "no number yet" state: the form assigns a
+            // number on preview or on an explicit override, not on plain save.
+            { ...documentPayload, auto_doc_number: false };
+        const { data: rpcData, error: rpcError } = await supabase.rpc(rpcName, {
+          p_user_id: userId,
+          p_document: rpcDocument,
+          p_invoice_ids: selectedIds,
         });
+        if (rpcError) throw rpcError;
 
-        if (restorableDeselectedIds.length > 0) {
-          const { error: deselectError } = await supabase
-            .from("documents")
-            .update({ status: "sent" as DocumentStatus })
-            .in("id", restorableDeselectedIds);
-          if (deselectError) throw deselectError;
-        }
+        const rpcRecord = (Array.isArray(rpcData) ? rpcData[0] : rpcData) as
+          | { deal_id?: string | null; document_id?: string | null }
+          | null
+          | undefined;
+        if (!rpcRecord?.document_id) throw new Error("ไม่สามารถบันทึกใบวางบิลได้");
+        const savedId = rpcRecord.document_id;
+        const savedDealId =
+          rpcRecord.deal_id || requestedDealId || existingDocument?.deal_id || null;
 
-        setExistingDocument(savedDoc as Document);
+        const { data: savedDocRow } = await supabase
+          .from("documents")
+          .select("*")
+          .eq("id", savedId)
+          .single();
+        const savedDoc = {
+          ...(existingDocument ?? {}),
+          ...documentPayload,
+          ...((savedDocRow as Record<string, unknown> | null) ?? {}),
+          id: savedId,
+          user_id: userId,
+          customer_id: selectedCustomerId,
+          deal_id: savedDealId,
+          doc_type: "billing_note",
+          status: "draft",
+          doc_number: docNumber,
+        } as unknown as Document;
+
+        // Reflect the same invoice transitions locally (the RPC already
+        // committed them). Existing deals are never overwritten.
+        const invoicePlan = planBillingNoteInvoiceChanges({
+          invoices: invoiceOptions.map((invoice) => ({
+            id: invoice.id,
+            status: invoice.status,
+            deal_id: invoice.deal_id,
+          })),
+          selection,
+          targetDealId: savedDealId,
+        });
+        const planById = new Map(invoicePlan.map((change) => [change.id, change]));
+        setInvoiceOptions((prev) =>
+          prev.map((invoice) => {
+            const change = planById.get(invoice.id);
+            if (!change) return invoice;
+            return {
+              ...invoice,
+              status: change.nextStatus ?? invoice.status,
+              deal_id: change.nextDealId ?? invoice.deal_id,
+            };
+          }),
+        );
+
+        setExistingDocument(savedDoc);
         setCurrentDocumentId(savedDoc.id);
-        setSavedInvoiceIds(new Set(currentlySelectedIds));
+        setSavedInvoiceIds(new Set(selectedIds));
         setErrors({});
         setIsDirty(false);
         // Finalized billing notes are download-likely — pre-warm the cache.
         // Drafts stay lazy (they churn and are rarely downloaded).
-        if ((savedDoc as Document).status !== "draft") warmPdfCache(savedDoc.id);
+        if (savedDoc.status !== "draft") warmPdfCache(savedDoc.id);
 
         if (options?.showToast) {
           toast.success(options.navigateToDetail ? "บันทึกใบวางบิลแล้ว" : "บันทึกร่างแล้ว");
         }
 
         if (options?.navigateToDetail) {
-          const targetDealId = savedDoc.deal_id || resolvedDealId;
+          const targetDealId = savedDoc.deal_id || savedDealId;
           if (targetDealId) navigate(`/deals/${targetDealId}`);
           else navigate(`/documents/${savedDoc.id}`);
         }
 
-        return savedDoc as Document;
+        return savedDoc;
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : "บันทึกใบวางบิลไม่สำเร็จ";
         toast.error(message);
@@ -709,9 +714,11 @@ export function BillingNoteForm({ dealId, documentId, initialCustomerId }: Billi
       clientProfile?.vat_rate,
       currentDeal?.id,
       currentDocumentId,
+      customerPo,
+      dealId,
+      docNumberOverride,
       dueDate,
-      existingDocument?.doc_number,
-      existingDocument?.status,
+      existingDocument,
       invoiceOptions,
       issueDate,
       navigate,
@@ -719,6 +726,7 @@ export function BillingNoteForm({ dealId, documentId, initialCustomerId }: Billi
       savedInvoiceIds,
       selectedCustomerId,
       selectedInvoiceIds,
+      taskName,
       toast,
       totals.netPayable,
       totals.subtotal,
@@ -728,7 +736,6 @@ export function BillingNoteForm({ dealId, documentId, initialCustomerId }: Billi
       userId,
       validate,
       whtRate,
-      dealId,
     ],
   );
 

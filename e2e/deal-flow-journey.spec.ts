@@ -395,7 +395,9 @@ test.describe.serial("deal flow journey · delivery note → invoice → paid", 
 
     // Saving a draft keeps the form open — sync on the insert completing.
     const saved = page.waitForResponse(
-      (r) => r.url().includes("/rest/v1/documents") && r.request().method() === "POST",
+      (r) =>
+        r.url().includes("/rest/v1/rpc/create_billing_note_with_links") &&
+        r.request().method() === "POST",
     );
     await page.getByRole("button", { name: "บันทึกร่าง" }).click();
     await saved;
@@ -585,7 +587,9 @@ test.describe.serial("deal flow journey · quotation → invoice → paid", () =
     await page.getByRole("button", { name: /^ออกใบวางบิล/ }).click();
 
     const saved = page.waitForResponse(
-      (r) => r.url().includes("/rest/v1/documents") && r.request().method() === "POST",
+      (r) =>
+        r.url().includes("/rest/v1/rpc/create_billing_note_with_links") &&
+        r.request().method() === "POST",
     );
     await page.getByRole("button", { name: "บันทึกร่าง" }).click();
     await saved;
