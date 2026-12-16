@@ -35,6 +35,94 @@ export interface InvoiceInputLine {
   source_unit_price?: number;
 }
 
+export interface ReferenceModeLineCheck {
+  /** Source document line id. */
+  source_line_item_id: string;
+  /** Delivered / quoted quantity on the source document line. */
+  source_quantity: number;
+  /** Quantity already billed by other active invoices. */
+  already_billed_quantity: number;
+  /** Quantity currently selected for this invoice for the source line. */
+  invoice_quantity: number;
+}
+
+export interface ReferenceModeSourceCheck {
+  id: string;
+  /** Optional source document number shown in the Thai rejection reason. */
+  label?: string | null;
+  lines: ReferenceModeLineCheck[];
+}
+
+export interface ReferenceModeEligibility {
+  allowed: boolean;
+  /** Clear Thai reason when reference mode is unavailable. */
+  reason: string | null;
+}
+
+/**
+ * Reference mode prints ONE summary line per source document, so the server
+ * treats the reference row as billing the WHOLE source. It is only safe when
+ * every selected source is completely unbilled and this invoice keeps every
+ * positive-quantity source line at its full quantity.
+ *
+ * Manual extra lines are allowed — they do not reduce source coverage.
+ * Zero-quantity source lines are ignored (they never need billing).
+ */
+export function checkReferenceModeEligibility(
+  sources: ReferenceModeSourceCheck[],
+): ReferenceModeEligibility {
+  if (sources.length === 0) {
+    return { allowed: false, reason: "ไม่มีเอกสารต้นทางที่เลือก" };
+  }
+
+  for (const source of sources) {
+    const label = source.label || "เอกสารต้นทาง";
+    const positiveLines = source.lines.filter(
+      (line) => Number(line.source_quantity) > EPS,
+    );
+    if (positiveLines.length === 0) {
+      return {
+        allowed: false,
+        reason: `เอกสารต้นทาง ${label} ไม่มีรายการที่ต้องออกบิล`,
+      };
+    }
+
+    for (const line of source.lines) {
+      const sourceQty = Math.max(0, Number(line.source_quantity) || 0);
+      const alreadyBilled = Math.max(0, Number(line.already_billed_quantity) || 0);
+      if (alreadyBilled > EPS) {
+        return {
+          allowed: false,
+          reason: `เอกสารต้นทาง ${label} ถูกออกบิลไปแล้วบางส่วน ใช้โหมดอ้างอิงไม่ได้ กรุณาใช้โหมดรายละเอียดเพื่อออกบิลส่วนที่เหลือ`,
+        };
+      }
+      if (sourceQty <= EPS) continue;
+
+      const invoiceQty = Math.max(0, Number(line.invoice_quantity) || 0);
+      if (invoiceQty <= EPS) {
+        return {
+          allowed: false,
+          reason: `เอกสารต้นทาง ${label} มีรายการที่ยังไม่ได้ออกบิลหรือถูกปรับจำนวนเป็น 0 โหมดอ้างอิงใช้ได้เฉพาะเมื่อออกบิลเต็มจำนวนเอกสารต้นทาง`,
+        };
+      }
+      if (invoiceQty < sourceQty - EPS) {
+        return {
+          allowed: false,
+          reason: `เอกสารต้นทาง ${label} มีการลดจำนวนจากเอกสารต้นทาง โหมดอ้างอิงใช้ได้เฉพาะเมื่อออกบิลเต็มจำนวนเอกสารต้นทาง`,
+        };
+      }
+      if (invoiceQty > sourceQty + EPS) {
+        return {
+          allowed: false,
+          reason: `เอกสารต้นทาง ${label} มีจำนวนที่จะออกบิลมากกว่าจำนวนในเอกสารต้นทาง`,
+        };
+      }
+    }
+  }
+
+  return { allowed: true, reason: null };
+}
+
 export interface InvoiceSource {
   id: string;
   /** Name shown in reference mode (one printed line per source). */
