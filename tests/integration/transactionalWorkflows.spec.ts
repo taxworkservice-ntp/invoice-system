@@ -572,6 +572,153 @@ describe("transactional workflow RPCs", () => {
       expect((await getDocumentAdmin(qt.id)).status).toBe("converted");
     });
 
+    it("scales qty_carton for partial carton billing with warning and movement", async () => {
+      const item = await createItem(25, "Carton warning item");
+      const upd = await client
+        .from("items")
+        .update({
+          carton_unit: "ลัง",
+          qty_per_carton: 10,
+          avg_cost: 5,
+          stock_value: 125,
+        })
+        .eq("id", item.id);
+      expect(upd.error).toBeNull();
+      const cust = await createCustomer();
+      const deal = await createDeal(cust.id);
+      const { doc: qt, lines } = await setupSourceDoc({
+        docType: "quotation",
+        customerId: cust.id,
+        dealId: deal.id,
+        lines: [
+          {
+            item_id: item.id,
+            item_name: "Carton warning item",
+            item_type: "product",
+            unit: "ลัง",
+            carton_unit: "ลัง",
+            qty_carton: 10,
+            unit_price: 120,
+            quantity: 10,
+            base_quantity: 100,
+            line_total: 1200,
+          },
+        ],
+      });
+      const qtLine = lines[0];
+
+      // Source is 10 cartons = 100 base units. The form builder sends the
+      // unscaled source base_quantity/qty_carton with the partial qty 4.
+      const detailRows = buildPayload({
+        mode: "detail",
+        sources: [productSourceLine(qt, qtLine, 4)],
+      });
+      const created = await client.rpc("create_invoice_from_sources", {
+        p_user_id: getTestUserId(),
+        p_document: invoiceDocument(cust, deal, {
+          subtotal: 480,
+          total_amount: 480,
+          net_payable: 480,
+        }),
+        p_lines: detailRows,
+        p_source_ids: [qt.id],
+      });
+      expect(created.error).toBeNull();
+      const record = Array.isArray(created.data) ? created.data[0] : created.data;
+
+      const storedLine = (await getLineItems(record.document_id)).find(
+        (line) => line.source_line_item_id === qtLine.id,
+      );
+      expect(storedLine.item_id).toBe(item.id);
+      expect(storedLine.item_type).toBe("product");
+      expect(Number(storedLine.quantity)).toBe(4);
+      expect(Number(storedLine.base_quantity)).toBe(40);
+      expect(Number(storedLine.qty_carton)).toBe(4);
+      expect(storedLine.carton_unit).toBe("ลัง");
+
+      // Insufficient stock (25 base = 2.5 cartons) clamps to 0 and reports
+      // the scaled carton request, not the original 10 cartons.
+      expect((await getItem(item.id)).stock_count).toBe(0);
+      const warnings = Array.isArray(record.warnings)
+        ? record.warnings
+        : [record.warnings].filter(Boolean);
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toMatchObject({
+        itemName: "Carton warning item",
+        requested: 4,
+        available: 2.5,
+        unit: "ลัง",
+      });
+
+      const movements = await getStockMovements(record.document_id, "auto_out");
+      expect(movements).toHaveLength(1);
+      expect(Number(movements[0].qty_base)).toBe(-40);
+      expect(Number(movements[0].qty_carton)).toBe(-4);
+      expect(movements[0].carton_unit).toBe("ลัง");
+      expect(Number(movements[0].balance_after)).toBe(0);
+      expect(Number(movements[0].unit_cost)).toBe(5);
+      expect(Number(movements[0].movement_value)).toBe(200);
+    });
+
+    it("derives item_type from the source line for detail billing (ignores crafted service payload)", async () => {
+      const item = await createItem(100, "Type item");
+      const cust = await createCustomer();
+      const deal = await createDeal(cust.id);
+      const { doc: qt, lines } = await setupSourceDoc({
+        docType: "quotation",
+        customerId: cust.id,
+        dealId: deal.id,
+        lines: [
+          {
+            item_id: item.id,
+            item_name: "Type item",
+            item_type: "product",
+            unit: "piece",
+            unit_price: 10,
+            quantity: 2,
+            base_quantity: 2,
+            line_total: 20,
+          },
+        ],
+      });
+      const qtLine = lines[0];
+
+      // Crafted payload marks the catalog product row as a service line.
+      const craftedSource = buildSource(qt, [
+        {
+          id: qtLine.id,
+          item_name: qtLine.item_name,
+          item_type: "service",
+          unit: qtLine.unit,
+          unit_price: 10,
+          quantity: 2,
+          base_quantity: 2,
+          source_quantity: 2,
+        },
+      ]);
+      const detailRows = buildPayload({ mode: "detail", sources: [craftedSource] });
+      const productRow = detailRows.find((line) => line.source_line_item_id === qtLine.id);
+      expect(productRow.item_type).toBe("service");
+
+      const created = await client.rpc("create_invoice_from_sources", {
+        p_user_id: getTestUserId(),
+        p_document: invoiceDocument(cust, deal),
+        p_lines: detailRows,
+        p_source_ids: [qt.id],
+      });
+      expect(created.error).toBeNull();
+      const record = Array.isArray(created.data) ? created.data[0] : created.data;
+      const storedLine = (await getLineItems(record.document_id)).find(
+        (line) => line.source_line_item_id === qtLine.id,
+      );
+      expect(storedLine.item_id).toBe(item.id);
+      expect(storedLine.item_type).toBe("product");
+      expect((await getItem(item.id)).stock_count).toBe(98);
+      const movements = await getStockMovements(record.document_id, "auto_out");
+      expect(movements).toHaveLength(1);
+      expect(Number(movements[0].qty_base)).toBe(-2);
+    });
+
     it("deducts multiple catalogue items on a detail invoice built from a delivery note", async () => {
       const itemA = await createItem(100, "Item A");
       const itemB = await createItem(50, "Item B");

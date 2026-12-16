@@ -36,6 +36,9 @@
 --          `item_id`) stays null.
 --        • Manual rows (no `source_line_item_id`) keep the client item id
 --          only when it belongs to the workspace.
+--        • For a detail source row, `item_type` is derived from the
+--          referenced source line (preserving product/service truth; manual
+--          rows keep the payload default).
 --        • For a detail source row, `base_quantity` is derived from the
 --          source line: with a meaningful positive source `base_quantity`
 --          and quantity, full quantity copies it exactly and a partial
@@ -44,6 +47,14 @@
 --          3)`. When the source has no meaningful base conversion (null/zero
 --          base quantity or zero quantity), the billed quantity is stored.
 --          Manual rows keep the payload value.
+--        • For a detail source row, `qty_carton` and `carton_unit` are
+--          derived from the source line: meaningful positive source
+--          `qty_carton` on a carton line (positive source quantity and a
+--          carton unit) is copied exactly at full quantity and scaled
+--          proportionally (`round(source.qty_carton * billed_qty /
+--          source.quantity, 3)`) when partial; non-carton / zero / null
+--          source carton fields fall back to null instead of trusting the
+--          payload. Manual rows keep the payload values.
 --   2. `deduct_stock_for_document` — same signature / return shape / ACL:
 --        • Trigger gate and per-document `auto_out` idempotency unchanged.
 --        • Document must belong to `p_user_id`; every `items` select/update
@@ -608,7 +619,12 @@ begin
     coalesce(line->>'item_name', ''),
     nullif(line->>'line_note', ''),
     nullif(line->>'item_sku', ''),
-    coalesce(nullif(line->>'item_type', '')::public.item_type, 'product'::public.item_type),
+    -- Detail source rows preserve the source line's product/service truth
+    -- (server-authoritative); manual rows keep the payload/default.
+    case
+      when src_line.id is not null then src_line.item_type
+      else coalesce(nullif(line->>'item_type', '')::public.item_type, 'product'::public.item_type)
+    end,
     coalesce(nullif(line->>'unit', ''), 'ชิ้น'),
     coalesce((line->>'unit_price')::numeric, 0),
     coalesce((line->>'quantity')::numeric, 0),
@@ -638,8 +654,36 @@ begin
     end,
     coalesce((line->>'discount_percent')::numeric, 0),
     coalesce((line->>'discount_amount')::numeric, 0),
-    (line->>'qty_carton')::numeric,
-    nullif(line->>'carton_unit', ''),
+    -- Detail source rows derive the carton count from the source line:
+    -- full quantity copies source.qty_carton exactly; partial quantity scales
+    -- it proportionally. Non-carton / null / zero source carton data falls
+    -- back to null rather than trusting the payload. Manual rows keep the
+    -- payload value.
+    case
+      when src_line.id is not null then
+        case
+          when src_line.qty_carton is not null
+               and src_line.qty_carton > 0
+               and coalesce(src_line.quantity, 0) > 0
+               and nullif(btrim(coalesce(src_line.carton_unit, '')), '') is not null then
+            case
+              when coalesce((line->>'quantity')::numeric, 0) = src_line.quantity
+                then src_line.qty_carton
+              else round(
+                src_line.qty_carton
+                  * coalesce((line->>'quantity')::numeric, 0)
+                  / src_line.quantity,
+                3
+              )
+            end
+          else null
+        end
+      else (line->>'qty_carton')::numeric
+    end,
+    case
+      when src_line.id is not null then src_line.carton_unit
+      else nullif(line->>'carton_unit', '')
+    end,
     coalesce((line->>'line_total')::numeric, 0),
     nullif(line->>'source_document_id', '')::uuid,
     nullif(line->>'source_line_item_id', '')::uuid,
