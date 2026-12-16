@@ -64,12 +64,12 @@ export function SaveBar({
             <button
               type="button"
               onClick={onDiscard}
-              className="text-label text-ink-500 hover:text-ink-700 underline underline-offset-2"
+              className="inline-flex min-h-11 items-center rounded-control text-label text-ink-500 underline underline-offset-2 hover:text-ink-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 md:min-h-0"
             >
               {discardLabel}
             </button>
           ) : null}
-          <Button onClick={onSave} disabled={saving || disabled} className="shrink-0">
+          <Button type="button" onClick={onSave} disabled={saving || disabled} className="shrink-0">
             {saving ? savingLabel : saveLabel}
           </Button>
         </div>

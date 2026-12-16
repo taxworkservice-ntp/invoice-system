@@ -10,6 +10,8 @@ test("numbering changes require confirmation, reason, and are audited", async ({
   const reason = `e2e numbering ${Date.now()}`;
 
   await page.goto("/settings/numbering");
+  // The page loads locked; unlock before touching the prefix input.
+  await page.getByRole("button", { name: "ปลดล็อกเพื่อแก้ไข" }).click();
   const row = page.locator("tr", { hasText: "ใบกำกับภาษี" }).first();
   const prefix = row.locator("input").first();
   const original = await prefix.inputValue();
@@ -35,6 +37,8 @@ test("numbering changes require confirmation, reason, and are audited", async ({
     // Cancel must not write anything.
     await dialog.getByRole("button", { name: "ยกเลิก" }).click();
     await page.reload();
+    await expect(page.getByRole("button", { name: "ปลดล็อกเพื่อแก้ไข" })).toBeVisible();
+    await page.getByRole("button", { name: "ปลดล็อกเพื่อแก้ไข" }).click();
     await expect(
       page.locator("tr", { hasText: "ใบกำกับภาษี" }).first().locator("input").first(),
     ).toHaveValue(original);
@@ -61,6 +65,7 @@ test("numbering changes require confirmation, reason, and are audited", async ({
   } finally {
     // Restore the original prefix through the same confirmed flow.
     await page.goto("/settings/numbering");
+    await page.getByRole("button", { name: "ปลดล็อกเพื่อแก้ไข" }).click();
     const restoreRow = page.locator("tr", { hasText: "ใบกำกับภาษี" }).first();
     const restoreInput = restoreRow.locator("input").first();
     if ((await restoreInput.inputValue()) !== original) {

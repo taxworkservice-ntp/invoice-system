@@ -79,7 +79,7 @@ export function buildNumberingDiff(
     if (beforePrefix !== afterPrefix) {
       fields.push({
         field: "prefix",
-        label: "Prefix",
+        label: "คำนำหน้า",
         before: beforePrefix || "—",
         after: afterPrefix || "—",
       });
@@ -87,7 +87,7 @@ export function buildNumberingDiff(
     if (before.start_sequence !== after.start_sequence) {
       fields.push({
         field: "start_sequence",
-        label: "Start at",
+        label: "ลำดับเริ่มต้น",
         before: String(before.start_sequence),
         after: String(after.start_sequence),
       });

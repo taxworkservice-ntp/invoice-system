@@ -69,9 +69,10 @@ export function Modal({ open, onClose, title, children, className = "", size = "
           <div className="flex items-center justify-between mb-4">
             <h2 className="text-title font-semibold text-ink-900">{title}</h2>
             <button
+              type="button"
               onClick={onClose}
               aria-label="ปิด"
-              className="flex h-11 w-11 items-center justify-center rounded-full text-title leading-none text-ink-400 transition-colors hover:bg-ink-50 hover:text-ink-600 md:h-8 md:w-8"
+              className="flex h-11 w-11 items-center justify-center rounded-full text-title leading-none text-ink-400 transition-colors hover:bg-ink-50 hover:text-ink-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 md:h-8 md:w-8"
             >
               &times;
             </button>

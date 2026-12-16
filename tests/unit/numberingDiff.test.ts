@@ -30,14 +30,11 @@ describe("buildNumberingDiff", () => {
   });
 
   it("reports a prefix change with old and new values", () => {
-    const diff = buildNumberingDiff(
-      { invoice: draft() },
-      { invoice: draft({ prefix: "INV2" }) },
-    );
+    const diff = buildNumberingDiff({ invoice: draft() }, { invoice: draft({ prefix: "INV2" }) });
     expect(diff).toHaveLength(1);
     expect(diff[0].label).toBe("ใบแจ้งหนี้");
     expect(diff[0].changes).toEqual([
-      { field: "prefix", label: "Prefix", before: "INV", after: "INV2" },
+      { field: "prefix", label: "คำนำหน้า", before: "INV", after: "INV2" },
     ]);
   });
 
@@ -47,7 +44,7 @@ describe("buildNumberingDiff", () => {
       { invoice: draft({ start_sequence: 25 }) },
     );
     expect(diff[0].changes).toEqual([
-      { field: "start_sequence", label: "Start at", before: "1", after: "25" },
+      { field: "start_sequence", label: "ลำดับเริ่มต้น", before: "1", after: "25" },
     ]);
   });
 
@@ -84,8 +81,8 @@ describe("buildAdminNumberingDiff", () => {
   });
 
   it("returns nothing when the admin format is unchanged", () => {
-    expect(
-      buildAdminNumberingDiff({ invoice: adminDraft() }, { invoice: adminDraft() }),
-    ).toEqual([]);
+    expect(buildAdminNumberingDiff({ invoice: adminDraft() }, { invoice: adminDraft() })).toEqual(
+      [],
+    );
   });
 });
