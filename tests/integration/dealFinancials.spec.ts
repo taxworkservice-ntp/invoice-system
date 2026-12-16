@@ -364,11 +364,36 @@ describe("computeDealFinancialSummary — multi-document deals", () => {
     expect(onlyDrafts.netPayable).toBe(0);
     expect(onlyDrafts.outstanding).toBe(0);
 
-    const draftFallback = invoice({ status: "draft", total_amount: 5000, net_payable: 5000 });
-    const ignoredFallback = computeDealFinancialSummary([draftFallback], draftFallback);
-    expect(ignoredFallback.hasCollectionDoc).toBe(false);
-    expect(ignoredFallback.sourceDocType).toBeNull();
-    expect(ignoredFallback.grossAmount).toBe(0);
+    const draftFallback = invoice({
+      status: "draft",
+      total_amount: 5000,
+      wht_amount: 100,
+      net_payable: 4900,
+    });
+    const draftFallbackSummary = computeDealFinancialSummary([draftFallback], draftFallback);
+    expect(draftFallbackSummary.hasCollectionDoc).toBe(false);
+    expect(draftFallbackSummary.sourceDocType).toBe("invoice");
+    expect(draftFallbackSummary.grossAmount).toBe(5000);
+    expect(draftFallbackSummary.netPayable).toBe(4900);
+    expect(draftFallbackSummary.expectedWhtAmount).toBe(100);
+    expect(draftFallbackSummary.outstanding).toBe(0);
+
+    const draftNoteFallback = billingNote({
+      status: "draft",
+      total_amount: 2500,
+      net_payable: 2500,
+    });
+    const draftNoteSummary = computeDealFinancialSummary([draftNoteFallback], draftNoteFallback);
+    expect(draftNoteSummary.hasCollectionDoc).toBe(false);
+    expect(draftNoteSummary.sourceDocType).toBe("billing_note");
+    expect(draftNoteSummary.grossAmount).toBe(2500);
+    expect(draftNoteSummary.outstanding).toBe(0);
+
+    const voidedFallback = invoice({ status: "voided", total_amount: 5000, net_payable: 5000 });
+    const voidedFallbackSummary = computeDealFinancialSummary([voidedFallback], voidedFallback);
+    expect(voidedFallbackSummary.hasCollectionDoc).toBe(false);
+    expect(voidedFallbackSummary.sourceDocType).toBeNull();
+    expect(voidedFallbackSummary.grossAmount).toBe(0);
   });
 
   it("uses the display fallback for quotation + delivery note deals", () => {
@@ -394,6 +419,7 @@ describe("computeDealFinancialSummary — multi-document deals", () => {
     expect(summary.grossAmount).toBe(695500);
     expect(summary.netPayable).toBe(676000);
     expect(summary.expectedWhtAmount).toBe(19500);
+    expect(summary.outstanding).toBe(0);
   });
 
   it("counts a billing note instead of its covered invoice, but keeps an unlinked sent invoice", () => {

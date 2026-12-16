@@ -92,8 +92,11 @@ function moneySum(docs: FinancialsDocLike[], pick: (doc: FinancialsDocLike) => n
  *                          issued against a fully-paid invoice)
  *
  * All active collection documents of the deal are aggregated: voided and
- * draft rows are ignored, and an invoice held by an active billing note is
- * counted through that note instead of twice. Receipts and source-document
+ * draft collection rows are ignored, and an invoice held by an active billing
+ * note is counted through that note instead of twice. A non-voided fallback
+ * document (including a draft invoice / billing note) still supplies reference
+ * amounts when no active collection document exists, but never sets
+ * `hasCollectionDoc` or produces outstanding. Receipts and source-document
  * `amount_received` values are reconciled per coherent source (max, not sum)
  * so mirrored data is not double-counted while mixed payment paths still add
  * up.
@@ -169,10 +172,7 @@ export function computeDealFinancialSummary(
   const debitNet = moneySum(debitNoteDocs, (d) => d.net_payable || 0);
   const debitWht = moneySum(debitNoteDocs, (d) => d.wht_amount || 0);
 
-  const fallback =
-    fallbackSource && !NON_COLLECTION_STATUSES.includes(fallbackSource.status)
-      ? fallbackSource
-      : null;
+  const fallback = fallbackSource && fallbackSource.status !== "voided" ? fallbackSource : null;
   const amountDocs = collectionDocs.length > 0 ? collectionDocs : fallback ? [fallback] : [];
 
   const grossAmount = moneySum(amountDocs, (d) => d.total_amount || 0);
@@ -249,7 +249,11 @@ export function computeDealFinancialSummary(
   // minus the WHT they release), matching the invoice's net basis:
   //   a CN of gross 139,100 with WHT 3,900 reduces the due by 135,200.
   const afterAdjustment = round2(netPayable + debitNet - creditNet);
-  const dueAfterAdjustment = Math.max(0, afterAdjustment);
+  const hasCollectionDoc = collectionDocs.length > 0;
+  // Reference-only amounts (fallback quotation / draft document) are display
+  // figures, not a receivable: nothing is outstanding until a collection
+  // document is active.
+  const dueAfterAdjustment = hasCollectionDoc ? Math.max(0, afterAdjustment) : 0;
   const outstanding = Math.max(0, round2(dueAfterAdjustment - amountReceived));
   const customerCredit = Math.max(0, round2(amountReceived - dueAfterAdjustment));
 
@@ -271,7 +275,7 @@ export function computeDealFinancialSummary(
     whtAmount,
     expectedWhtAmount,
     sourceDocType,
-    hasCollectionDoc: collectionDocs.length > 0,
+    hasCollectionDoc,
     receiptCount: receipts.length,
   };
 }
