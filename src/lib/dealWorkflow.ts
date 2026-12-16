@@ -79,7 +79,7 @@ function getBillingWaitingForPayment(documents: WorkflowDoc[]) {
   );
 }
 
-function getQuotationDeliveryProgress(documents: WorkflowDoc[]) {
+export function getQuotationDeliveryProgress(documents: WorkflowDoc[]) {
   const nonVoided = documents.filter((doc) => doc.status !== "voided");
   const quote = [...nonVoided].reverse().find((doc) => doc.doc_type === "quotation");
   if (!quote?.line_items?.length) return null;
@@ -203,16 +203,6 @@ function deriveBaseStage(input: DealStageInput): DealStageInfo {
       isManual: false,
     };
   }
-  if (billingWaiting.length > 0) {
-    return {
-      stageLabel: "รอรับเงิน",
-      stageHint: "ใบวางบิลส่งแล้ว",
-      queue: "wait_collect",
-      phase: "collect",
-      skipped,
-      isManual: false,
-    };
-  }
   const draftReceipt = documents.find(
     (doc) => doc.doc_type === "receipt" && doc.status === "draft",
   );
@@ -220,6 +210,16 @@ function deriveBaseStage(input: DealStageInput): DealStageInfo {
     return {
       stageLabel: "รอยืนยันการรับเงิน",
       stageHint: "ใบเสร็จร่าง",
+      queue: "wait_collect",
+      phase: "collect",
+      skipped,
+      isManual: false,
+    };
+  }
+  if (billingWaiting.length > 0) {
+    return {
+      stageLabel: "รอรับเงิน",
+      stageHint: "ใบวางบิลส่งแล้ว",
       queue: "wait_collect",
       phase: "collect",
       skipped,
