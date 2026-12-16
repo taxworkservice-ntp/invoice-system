@@ -1,15 +1,22 @@
 import { useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 import { SETTINGS_TABS } from "../../../../constants";
-import { useWorkspaceRole } from "../../../../hooks/useAuth";
+import { useWorkspaceFeatures, useWorkspaceRole } from "../../../../hooks/useAuth";
 
 export function SettingsTabs({ activePath }: { activePath: string }) {
-  // ทีมงาน (team management) is owner-only — don't even link it otherwise.
-  const { workspaceRole } = useWorkspaceRole();
+  // ทีมงาน (team management) and เลขที่เอกสาร (numbering) are owner-only —
+  // don't even link them otherwise. Payroll settings follow the payroll feature.
+  const { workspaceRole, workspaceUserId } = useWorkspaceRole();
+  const workspaceFeatures = useWorkspaceFeatures(workspaceUserId);
+  const showPayrollTab = workspaceFeatures.loading || workspaceFeatures.hasFeature("payroll");
   const activeRef = useRef<HTMLAnchorElement>(null);
-  const visibleTabs = SETTINGS_TABS.filter(
-    (tab) => tab.path !== "/settings/team" || workspaceRole === "owner",
-  );
+  const visibleTabs = SETTINGS_TABS.filter((tab) => {
+    if (tab.path === "/settings/team" || tab.path === "/settings/numbering") {
+      return workspaceRole === "owner";
+    }
+    if (tab.path === "/settings/payroll") return showPayrollTab;
+    return true;
+  });
 
   // On mobile the row is a horizontal scroller; bring the active tab into view
   // so later tabs (account, payroll, team) aren't off-screen on arrival.

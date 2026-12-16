@@ -51,10 +51,21 @@ interface AuditEntry {
 
 type EditableDraft = Record<WorkspacePermissionKey, boolean>;
 
+type PendingMemberAction =
+  | { kind: "select"; member: TeamMember }
+  | { kind: "role"; member: TeamMember; value: string }
+  | { kind: "clear" };
+
 function emptyDraft(): EditableDraft {
   const draft = {} as EditableDraft;
   for (const key of EDITABLE_PERMISSION_KEYS) draft[key] = false;
   return draft;
+}
+
+function baseRoleLabel(role: ClientMemberRole): string {
+  if (role === "owner") return "เจ้าของ (Owner)";
+  if (role === "manager") return "ผู้จัดการ (Manager)";
+  return "พนักงาน (Officer)";
 }
 
 const ROLE_TEMPLATES: { key: string; label: string; permissions: Partial<EditableDraft> }[] = [
@@ -220,17 +231,31 @@ export default function SettingsTeamPage() {
   const [members, setMembers] = useState<TeamMember[]>([]);
   const [roles, setRoles] = useState<WorkspaceRole[]>([]);
   const [audit, setAudit] = useState<AuditEntry[]>([]);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditLoaded, setAuditLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
   const [selectedMemberId, setSelectedMemberId] = useState<string | null>(null);
   const [memberDraft, setMemberDraft] = useState<EditableDraft | null>(null);
+  const [pendingAction, setPendingAction] = useState<PendingMemberAction | null>(null);
 
   const [roleModalOpen, setRoleModalOpen] = useState(false);
   const [editingRoleId, setEditingRoleId] = useState<string | null>(null);
   const [roleNameDraft, setRoleNameDraft] = useState("");
   const [rolePermissionDraft, setRolePermissionDraft] = useState<EditableDraft>(emptyDraft());
   const [deleteRoleTarget, setDeleteRoleTarget] = useState<WorkspaceRole | null>(null);
+
+  const selectedMember = useMemo(
+    () => members.find((member) => member.id === selectedMemberId) || null,
+    [members, selectedMemberId],
+  );
+  const savedMemberDraft = selectedMember ? draftFor(selectedMember, roles) : null;
+  const isMemberDirty = Boolean(
+    memberDraft &&
+      savedMemberDraft &&
+      EDITABLE_PERMISSION_KEYS.some((key) => memberDraft[key] !== savedMemberDraft[key]),
+  );
 
   useEffect(() => {
     void loadAll();
@@ -257,11 +282,15 @@ export default function SettingsTeamPage() {
   }
 
   async function loadAudit() {
+    setAuditLoading(true);
     try {
       const result = await apiFetch<{ entries: AuditEntry[] }>("/api/client/audit");
       setAudit(result.entries);
+      setAuditLoaded(true);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "โหลดประวัติไม่สำเร็จ");
+    } finally {
+      setAuditLoading(false);
     }
   }
 
@@ -279,9 +308,36 @@ export default function SettingsTeamPage() {
     return draft;
   }
 
-  function selectMember(member: TeamMember) {
+  function applySelectMember(member: TeamMember) {
     setSelectedMemberId(member.id);
     setMemberDraft(draftFor(member, roles));
+  }
+
+  function selectMember(member: TeamMember) {
+    if (member.id === selectedMemberId) return;
+    if (isMemberDirty) {
+      setPendingAction({ kind: "select", member });
+      return;
+    }
+    applySelectMember(member);
+  }
+
+  function requestClearPermissions() {
+    if (!selectedMember || !memberDraft) return;
+    setPendingAction({ kind: "clear" });
+  }
+
+  function confirmPendingAction() {
+    if (!pendingAction) return;
+    const action = pendingAction;
+    setPendingAction(null);
+    if (action.kind === "select") {
+      applySelectMember(action.member);
+    } else if (action.kind === "role") {
+      void changeMemberRole(action.member, action.value);
+    } else {
+      setMemberDraft(emptyDraft());
+    }
   }
 
   async function saveMemberPermissions() {
@@ -325,6 +381,14 @@ export default function SettingsTeamPage() {
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "อัปเดตบทบาทไม่สำเร็จ");
     }
+  }
+
+  function handleRoleSelect(member: TeamMember, value: string) {
+    if (member.id === selectedMemberId && isMemberDirty) {
+      setPendingAction({ kind: "role", member, value });
+      return;
+    }
+    void changeMemberRole(member, value);
   }
 
   function openRoleBuilder(role: WorkspaceRole | null) {
@@ -402,23 +466,38 @@ export default function SettingsTeamPage() {
     }
   }
 
-  const selectedMember = useMemo(
-    () => members.find((member) => member.id === selectedMemberId) || null,
-    [members, selectedMemberId],
-  );
-
   const memberRoleLabel = (member: TeamMember) => {
     if (member.custom_role_id) {
       const role = roles.find((item) => item.id === member.custom_role_id);
       if (role) return role.name;
     }
-    return member.role === "manager" ? "Manager" : "Officer";
+    return baseRoleLabel(member.role);
   };
 
   function switchTab(next: "members" | "roles" | "audit") {
     setTab(next);
-    if (next === "audit" && audit.length === 0) void loadAudit();
+    if (next === "audit" && !auditLoaded && !auditLoading) void loadAudit();
   }
+
+  const pendingModalCopy = pendingAction
+    ? pendingAction.kind === "select"
+      ? {
+          title: "เปลี่ยนสมาชิก",
+          body: `มีการแก้ไขสิทธิ์ของ ${selectedMember?.email || "สมาชิกปัจจุบัน"} ที่ยังไม่ได้บันทึก ต้องการทิ้งการแก้ไขและไปที่ ${pendingAction.member.email || pendingAction.member.member_user_id} หรือไม่?`,
+          confirmLabel: "ทิ้งการแก้ไข",
+        }
+      : pendingAction.kind === "role"
+        ? {
+            title: "เปลี่ยนบทบาท",
+            body: "มีการแก้ไขสิทธิ์ที่ยังไม่ได้บันทึก การเปลี่ยนบทบาทจะล้างการแก้ไขเหล่านี้ ต้องการดำเนินการต่อหรือไม่?",
+            confirmLabel: "เปลี่ยนบทบาท",
+          }
+        : {
+            title: "ล้างสิทธิ์ทั้งหมด",
+            body: `ต้องการล้างสิทธิ์ทั้งหมดของ ${selectedMember?.email || "สมาชิก"} หรือไม่? การล้างจะยังไม่ถูกบันทึกจนกว่าจะกด “บันทึกสิทธิ์”`,
+            confirmLabel: "ล้างทั้งหมด",
+          }
+    : null;
 
   const tabs: { key: typeof tab; label: string }[] = [
     { key: "members", label: "สมาชิก" },
@@ -492,11 +571,16 @@ export default function SettingsTeamPage() {
                       <p className="mt-1 text-label text-ink-500">
                         บทบาท: {memberRoleLabel(selectedMember)}
                       </p>
+                      {isMemberDirty && (
+                        <p className="mt-1 text-label text-warning-text">
+                          มีการแก้ไขสิทธิ์ที่ยังไม่ได้บันทึก
+                        </p>
+                      )}
                     </div>
                     <Button
                       variant="secondary"
                       size="sm"
-                      onClick={() => setMemberDraft(emptyDraft())}
+                      onClick={requestClearPermissions}
                     >
                       ล้างทั้งหมด
                     </Button>
@@ -507,13 +591,13 @@ export default function SettingsTeamPage() {
                     <Select
                       value={selectedMember.custom_role_id ?? `base:${selectedMember.role}`}
                       onChange={(event) =>
-                        void changeMemberRole(selectedMember, event.target.value)
+                        handleRoleSelect(selectedMember, event.target.value)
                       }
                       className="w-full rounded-control border border-card-border bg-white px-3 py-2 text-body"
                     >
                       <optgroup label="บทบาทพื้นฐาน">
-                        <option value="base:manager">Manager</option>
-                        <option value="base:officer">Officer</option>
+                        <option value="base:manager">{baseRoleLabel("manager")}</option>
+                        <option value="base:officer">{baseRoleLabel("officer")}</option>
                       </optgroup>
                       {roles.length > 0 && (
                         <optgroup label="บทบาทกำหนดเอง">
@@ -525,6 +609,10 @@ export default function SettingsTeamPage() {
                         </optgroup>
                       )}
                     </Select>
+                    <p className="mt-1 text-label text-ink-500">
+                      บทบาทพื้นฐานใช้เป็นระดับการทำงานเท่านั้น ไม่ได้เปิดสิทธิ์ใดให้อัตโนมัติ —
+                      เลือกสิทธิ์ด้านล่างแล้วกดบันทึกสิทธิ์
+                    </p>
                     {selectedMember.custom_role_id && (
                       <p className="mt-1 text-label text-warning-text">
                         การบันทึกสิทธิ์ด้านล่างจะมีความสำคัญเหนือบทบาทที่เลือก
@@ -629,7 +717,11 @@ export default function SettingsTeamPage() {
         ) : (
           <Card>
             <h2 className="text-body font-semibold text-ink-900">ประวัติการเปลี่ยนแปลงล่าสุด</h2>
-            {audit.length === 0 ? (
+            {auditLoading ? (
+              <div className="mt-3">
+                <SettingsRowsSkeleton rows={3} />
+              </div>
+            ) : audit.length === 0 ? (
               <p className="mt-3 text-body text-ink-500">ยังไม่มีประวัติการเปลี่ยนแปลง</p>
             ) : (
               <div className="mt-3 divide-y divide-line-faint">
@@ -713,6 +805,24 @@ export default function SettingsTeamPage() {
             </Button>
             <Button onClick={saveRole} loading={saving}>
               บันทึกบทบาท
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      <Modal
+        open={!!pendingAction}
+        onClose={() => setPendingAction(null)}
+        title={pendingModalCopy?.title}
+      >
+        <div className="space-y-4">
+          <p className="text-body leading-6 text-ink-700">{pendingModalCopy?.body}</p>
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" onClick={() => setPendingAction(null)}>
+              ยกเลิก
+            </Button>
+            <Button variant="danger" onClick={confirmPendingAction}>
+              {pendingModalCopy?.confirmLabel}
             </Button>
           </div>
         </div>

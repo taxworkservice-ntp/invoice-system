@@ -10,6 +10,8 @@ interface SaveBarProps {
   tone?: SaveBarTone;
   onSave: () => void;
   saving?: boolean;
+  /** Disables the save button when there is nothing to save. */
+  disabled?: boolean;
   saveLabel?: string;
   savingLabel?: string;
   /** Optional secondary action (e.g. discard edits) shown before Save. */
@@ -36,6 +38,7 @@ export function SaveBar({
   tone = "muted",
   onSave,
   saving,
+  disabled,
   saveLabel = "บันทึก",
   savingLabel = "กำลังบันทึก...",
   onDiscard,
@@ -66,7 +69,7 @@ export function SaveBar({
               {discardLabel}
             </button>
           ) : null}
-          <Button onClick={onSave} disabled={saving} className="shrink-0">
+          <Button onClick={onSave} disabled={saving || disabled} className="shrink-0">
             {saving ? savingLabel : saveLabel}
           </Button>
         </div>

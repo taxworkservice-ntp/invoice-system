@@ -1,7 +1,8 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { supabase } from "../../../lib/supabase";
 import { useAuth, useClientProfile } from "../../../hooks/useAuth";
 import { useBankAccounts } from "../../../hooks/useBankAccounts";
+import { useClientFeatures } from "../../../hooks/useClientFeatures";
 import { AppShell } from "../../../components/layout/AppShell";
 import { SectionCard } from "../../../components/ui/SectionCard";
 import { SettingRow } from "../../../components/ui/SettingRow";
@@ -9,14 +10,17 @@ import { Switch } from "../../../components/ui/Switch";
 import { Button } from "../../../components/ui/Button";
 import { SaveBar } from "../../../components/ui/SaveBar";
 import { Input } from "../../../components/ui/Input";
+import { Modal } from "../../../components/ui/Modal";
 import { SettingsPageSkeleton, SettingsRowsSkeleton } from "./_components/SettingsSkeleton";
 import { useToast } from "../../../hooks/useToast";
 import { SettingsTabs } from "./_components/SettingsTabs";
+import { isValidThaiId } from "../../../lib/thaiId";
 import type { ClientProfile, BankAccount } from "../../../types";
 
 export default function SettingsCompanyPage() {
   const { profile } = useAuth();
   const { clientProfile, loading, setClientProfile } = useClientProfile(profile?.id);
+  const { hasFeature, loading: featuresLoading } = useClientFeatures(profile?.id);
   const toast = useToast();
   const {
     bankAccounts,
@@ -43,31 +47,49 @@ export default function SettingsCompanyPage() {
   const [bankName, setBankName] = useState("");
   const [bankAccount, setBankAccount] = useState("");
   const [accountHolder, setAccountHolder] = useState("");
+  const [bankError, setBankError] = useState("");
   const [savingBank, setSavingBank] = useState(false);
   const [editingBankId, setEditingBankId] = useState<string | null>(null);
+  const [deleteBankTarget, setDeleteBankTarget] = useState<BankAccount | null>(null);
 
-  const hydrateFromProfile = useCallback(() => {
-    if (!clientProfile) return;
-    setCompanyNameTh(clientProfile.company_name_th || "");
-    setCompanyNameEn(clientProfile.company_name_en || "");
-    setTaxId(clientProfile.tax_id || "");
-    setAddress(clientProfile.address || "");
-    setPhone(clientProfile.phone || "");
-    setContactName(clientProfile.contact_name || "");
-    setSsoAccountNo(clientProfile.sso_account_no || "");
-    setSsoBranchNo(clientProfile.sso_branch_no || "000000");
-    setShowAvatars(clientProfile.show_customer_avatars === true);
-  }, [clientProfile]);
+  const hydratedWorkspaceRef = useRef<string | null>(null);
+  const workspaceId = profile?.workspace_user_id ?? profile?.id ?? null;
+  const showSsoSettings = featuresLoading || hasFeature("payroll");
+
+  const hydrateFromProfile = useCallback(
+    (source?: ClientProfile | null) => {
+      const p = source ?? clientProfile;
+      if (!p) return;
+      setCompanyNameTh(p.company_name_th || "");
+      setCompanyNameEn(p.company_name_en || "");
+      setTaxId(p.tax_id || "");
+      setAddress(p.address || "");
+      setPhone(p.phone || "");
+      setContactName(p.contact_name || "");
+      setSsoAccountNo(p.sso_account_no || "");
+      setSsoBranchNo(p.sso_branch_no || "000000");
+      setShowAvatars(p.show_customer_avatars === true);
+    },
+    [clientProfile],
+  );
 
   useEffect(() => {
-    hydrateFromProfile();
-  }, [hydrateFromProfile]);
+    if (!clientProfile) {
+      hydratedWorkspaceRef.current = null;
+      return;
+    }
+    const workspaceKey = workspaceId ?? "current";
+    if (hydratedWorkspaceRef.current === workspaceKey) return;
+    hydratedWorkspaceRef.current = workspaceKey;
+    hydrateFromProfile(clientProfile);
+  }, [clientProfile, workspaceId, hydrateFromProfile]);
 
   function startAddBank() {
     setEditingBankId(null);
     setBankName("");
     setBankAccount("");
     setAccountHolder("");
+    setBankError("");
   }
 
   function startEditBank(account: BankAccount) {
@@ -75,6 +97,7 @@ export default function SettingsCompanyPage() {
     setBankName(account.bank_name);
     setBankAccount(account.account_number);
     setAccountHolder(account.account_holder_name || "");
+    setBankError("");
   }
 
   async function syncLegacyBank(userId: string, account: BankAccount | null) {
@@ -82,84 +105,114 @@ export default function SettingsCompanyPage() {
       bank_name: account?.bank_name || null,
       bank_account: account?.account_number || null,
     };
-    await supabase.from("client_profiles").update(payload).eq("user_id", userId);
-    setClientProfile((prev: ClientProfile | null) => ({ ...(prev as ClientProfile), ...payload }));
+    const { error: syncErr } = await supabase
+      .from("client_profiles")
+      .update(payload)
+      .eq("user_id", userId);
+    if (syncErr) throw new Error(syncErr.message);
+    setClientProfile((prev) => (prev ? ({ ...prev, ...payload } as ClientProfile) : prev));
   }
 
   async function handleSaveBank() {
     if (!profile) return;
     if (!bankName.trim() || !bankAccount.trim()) {
-      setError("กรุณากรอกชื่อธนาคารและเลขที่บัญชี");
+      setBankError("กรุณากรอกชื่อธนาคารและเลขที่บัญชี");
       return;
     }
     setSavingBank(true);
-    setError("");
+    setBankError("");
 
-    if (!editingBankId) {
-      const { data, error: err } = await supabase
-        .from("bank_accounts")
-        .insert({
-          user_id: profile.id,
-          bank_name: bankName.trim(),
-          account_number: bankAccount.trim(),
-          account_holder_name: accountHolder.trim() || null,
-          is_primary: bankAccounts.length === 0,
-          sort_order: bankAccounts.length,
-        })
-        .select("*")
-        .single();
+    try {
+      if (!editingBankId) {
+        const { data, error: err } = await supabase
+          .from("bank_accounts")
+          .insert({
+            user_id: profile.id,
+            bank_name: bankName.trim(),
+            account_number: bankAccount.trim(),
+            account_holder_name: accountHolder.trim() || null,
+            is_primary: bankAccounts.length === 0,
+            sort_order: bankAccounts.length,
+          })
+          .select("*")
+          .single();
 
-      if (err) {
-        setError(err.message);
-        toast.error(err.message);
-      } else {
-        await refetchBankAccounts();
-        if (bankAccounts.length === 0) {
-          await syncLegacyBank(profile.id, data as BankAccount);
+        if (err) {
+          setBankError(err.message);
+          toast.error(err.message);
+          return;
         }
-        toast.success("เพิ่มบัญชีธนาคารแล้ว");
-      }
-    } else {
-      const { error: err } = await supabase
-        .from("bank_accounts")
-        .update({
-          bank_name: bankName.trim(),
-          account_number: bankAccount.trim(),
-          account_holder_name: accountHolder.trim() || null,
-        })
-        .eq("id", editingBankId);
 
-      if (err) {
-        setError(err.message);
-        toast.error(err.message);
+        const wasFirstAccount = bankAccounts.length === 0;
+        await refetchBankAccounts();
+        startAddBank();
+        toast.success("เพิ่มบัญชีธนาคารแล้ว");
+        if (wasFirstAccount) {
+          try {
+            await syncLegacyBank(profile.id, data as BankAccount);
+          } catch (syncErr) {
+            const msg =
+              syncErr instanceof Error ? syncErr.message : "ซิงก์ข้อมูลบัญชีธนาคารไม่สำเร็จ";
+            setBankError(msg);
+            toast.error(msg);
+          }
+        }
       } else {
-        updateBankAccountLocal(editingBankId, {
+        const editingId = editingBankId;
+        const { error: err } = await supabase
+          .from("bank_accounts")
+          .update({
+            bank_name: bankName.trim(),
+            account_number: bankAccount.trim(),
+            account_holder_name: accountHolder.trim() || null,
+          })
+          .eq("id", editingId);
+
+        if (err) {
+          setBankError(err.message);
+          toast.error(err.message);
+          return;
+        }
+
+        updateBankAccountLocal(editingId, {
           bank_name: bankName.trim(),
           account_number: bankAccount.trim(),
           account_holder_name: accountHolder.trim() || null,
         });
-        const updated = bankAccounts.find((b) => b.id === editingBankId);
-        if (updated?.is_primary) {
-          await syncLegacyBank(profile.id, {
-            ...updated,
-            bank_name: bankName.trim(),
-            account_number: bankAccount.trim(),
-          } as BankAccount);
-        }
+        const updated = bankAccounts.find((b) => b.id === editingId);
+        startAddBank();
         toast.success("บันทึกบัญชีธนาคารแล้ว");
+        if (updated?.is_primary) {
+          try {
+            await syncLegacyBank(profile.id, {
+              ...updated,
+              bank_name: bankName.trim(),
+              account_number: bankAccount.trim(),
+            } as BankAccount);
+          } catch (syncErr) {
+            const msg =
+              syncErr instanceof Error ? syncErr.message : "ซิงก์ข้อมูลบัญชีธนาคารไม่สำเร็จ";
+            setBankError(msg);
+            toast.error(msg);
+          }
+        }
       }
+    } finally {
+      setSavingBank(false);
     }
-    setSavingBank(false);
   }
 
   async function handleSetPrimary(account: BankAccount) {
     if (!profile) return;
+    setBankError("");
+    const previousPrimary = bankAccounts.find((b) => b.is_primary) || null;
     const { error: err } = await supabase
       .from("bank_accounts")
       .update({ is_primary: false })
       .eq("user_id", profile.id)
       .eq("is_primary", true);
     if (err) {
+      setBankError(err.message);
       toast.error(err.message);
       return;
     }
@@ -168,26 +221,56 @@ export default function SettingsCompanyPage() {
       .update({ is_primary: true })
       .eq("id", account.id);
     if (err2) {
-      toast.error(err2.message);
+      let msg = err2.message;
+      if (previousPrimary) {
+        const { error: rollbackErr } = await supabase
+          .from("bank_accounts")
+          .update({ is_primary: true })
+          .eq("id", previousPrimary.id);
+        if (rollbackErr) {
+          msg = `${err2.message} (กู้คืนบัญชีหลักเดิมไม่สำเร็จ: ${rollbackErr.message})`;
+        }
+      }
+      setBankError(msg);
+      toast.error(msg);
+      await refetchBankAccounts();
       return;
     }
     await refetchBankAccounts();
-    await syncLegacyBank(profile.id, account);
+    try {
+      await syncLegacyBank(profile.id, account);
+    } catch (syncErr) {
+      const msg = syncErr instanceof Error ? syncErr.message : "ซิงก์ข้อมูลบัญชีธนาคารไม่สำเร็จ";
+      setBankError(msg);
+      toast.error(msg);
+      return;
+    }
     toast.success("ตั้งเป็นบัญชีหลักแล้ว");
   }
 
-  async function handleDeleteBank(account: BankAccount) {
-    if (!profile) return;
+  function requestDeleteBank(account: BankAccount) {
     if (account.is_primary) {
-      toast.error("ไม่สามารถลบบัญชีหลักได้ ตั้งบัญชีอื่นเป็นหลักก่อน");
+      const msg = "ไม่สามารถลบบัญชีหลักได้ ตั้งบัญชีอื่นเป็นหลักก่อน";
+      setBankError(msg);
+      toast.error(msg);
       return;
     }
-    const { error: err } = await supabase.from("bank_accounts").delete().eq("id", account.id);
+    setDeleteBankTarget(account);
+  }
+
+  async function confirmDeleteBank() {
+    if (!profile || !deleteBankTarget) return;
+    const target = deleteBankTarget;
+    setDeleteBankTarget(null);
+    setBankError("");
+    const { error: err } = await supabase.from("bank_accounts").delete().eq("id", target.id);
     if (err) {
+      setBankError(err.message);
       toast.error(err.message);
       return;
     }
-    removeBankAccountLocal(account.id);
+    removeBankAccountLocal(target.id);
+    if (editingBankId === target.id) startAddBank();
     toast.success("ลบบัญชีธนาคารแล้ว");
   }
 
@@ -208,7 +291,9 @@ export default function SettingsCompanyPage() {
           : err.message,
       );
     } else {
-      setClientProfile({ ...clientProfile, show_customer_avatars: on } as ClientProfile);
+      setClientProfile((prev) =>
+        prev ? ({ ...prev, show_customer_avatars: on } as ClientProfile) : prev,
+      );
       toast.success(on ? "แสดง avatar ลูกค้าแล้ว" : "ซ่อน avatar ลูกค้าแล้ว");
     }
     setSavingAvatars(false);
@@ -226,10 +311,17 @@ export default function SettingsCompanyPage() {
       return;
     }
 
+    const trimmedTaxId = taxId.trim();
+    if (trimmedTaxId && !isValidThaiId(trimmedTaxId)) {
+      setError("เลขที่ผู้เสียภาษีไม่ถูกต้อง กรุณาตรวจสอบ 13 หลักและหลักตรวจสอบ");
+      setSaving(false);
+      return;
+    }
+
     const payload = {
       company_name_th: companyNameTh.trim(),
       company_name_en: companyNameEn.trim() || null,
-      tax_id: taxId || null,
+      tax_id: trimmedTaxId || null,
       address: address || null,
       phone: phone || null,
       contact_name: contactName.trim() || null,
@@ -250,7 +342,9 @@ export default function SettingsCompanyPage() {
         .update(legacy)
         .eq("user_id", profile.id));
       if (!err) {
-        setClientProfile({ ...clientProfile, ...legacy } as ClientProfile);
+        const savedProfile = { ...clientProfile, ...legacy } as ClientProfile;
+        setClientProfile((prev) => (prev ? ({ ...prev, ...legacy } as ClientProfile) : prev));
+        hydrateFromProfile(savedProfile);
         setSaved(true);
         toast.success("บันทึกแล้ว");
         toast.error("เลขประกันสังคมยังไม่ถูกบันทึก — ให้ผู้ดูแลระบบรัน migration ก่อน");
@@ -263,12 +357,11 @@ export default function SettingsCompanyPage() {
       setError(err.message);
       toast.error(err.message);
     } else {
+      const savedProfile = { ...clientProfile, ...payload } as ClientProfile;
       setSaved(true);
       toast.success("บันทึกแล้ว");
-      setClientProfile({
-        ...clientProfile,
-        ...payload,
-      } as ClientProfile);
+      setClientProfile((prev) => (prev ? ({ ...prev, ...payload } as ClientProfile) : prev));
+      hydrateFromProfile(savedProfile);
     }
     setSaving(false);
   }
@@ -289,6 +382,7 @@ export default function SettingsCompanyPage() {
     contactName !== (clientProfile?.contact_name || "") ||
     ssoAccountNo !== (clientProfile?.sso_account_no || "") ||
     ssoBranchNo !== (clientProfile?.sso_branch_no || "000000");
+  const taxIdInvalid = taxId !== "" && !isValidThaiId(taxId);
 
   return (
     <AppShell width="form" title="ตั้งค่า > ข้อมูลบริษัท">
@@ -324,9 +418,18 @@ export default function SettingsCompanyPage() {
             >
               <Input
                 value={taxId}
-                onChange={(e) => setTaxId(e.target.value.replace(/\D/g, "").slice(0, 13))}
+                onChange={(e) => {
+                  setTaxId(e.target.value.replace(/\D/g, "").slice(0, 13));
+                  setSaved(false);
+                }}
                 placeholder="0000000000000"
                 maxLength={13}
+                inputMode="numeric"
+                error={
+                  taxIdInvalid
+                    ? "เลขที่ผู้เสียภาษีไม่ถูกต้อง (ต้องเป็น 13 หลักและผ่านการตรวจสอบหลักตรวจสอบ)"
+                    : undefined
+                }
               />
             </SettingRow>
             <div className="py-2.5">
@@ -385,44 +488,46 @@ export default function SettingsCompanyPage() {
           </div>
         </SectionCard>
 
-        <SectionCard
-          title="ประกันสังคม (นายจ้าง)"
-          description="เลขที่บัญชีและสาขาที่ใช้บนรายงาน สปส.1-10"
-        >
-          <div className="divide-y divide-line-faint">
-            <SettingRow
-              label="เลขที่บัญชีนายจ้าง"
-              description="เลขที่บัญชีประกันสังคมของสถานประกอบการ"
-              controlWidthClass="sm:w-[240px]"
-            >
-              <Input
-                value={ssoAccountNo}
-                onChange={(e) => {
-                  setSsoAccountNo(e.target.value.replace(/\D/g, "").slice(0, 20));
-                  setSaved(false);
-                }}
-                placeholder="เช่น 1000001234"
-                inputMode="numeric"
-              />
-            </SettingRow>
-            <SettingRow
-              label="ลำดับที่สาขา"
-              description="สำนักงานใหญ่ใช้ 000000"
-              controlWidthClass="sm:w-[240px]"
-            >
-              <Input
-                value={ssoBranchNo}
-                onChange={(e) => {
-                  setSsoBranchNo(e.target.value.replace(/\D/g, "").slice(0, 6));
-                  setSaved(false);
-                }}
-                placeholder="000000"
-                inputMode="numeric"
-                maxLength={6}
-              />
-            </SettingRow>
-          </div>
-        </SectionCard>
+        {showSsoSettings && (
+          <SectionCard
+            title="ประกันสังคม (นายจ้าง)"
+            description="เลขที่บัญชีและสาขาที่ใช้บนรายงาน สปส.1-10"
+          >
+            <div className="divide-y divide-line-faint">
+              <SettingRow
+                label="เลขที่บัญชีนายจ้าง"
+                description="เลขที่บัญชีประกันสังคมของสถานประกอบการ"
+                controlWidthClass="sm:w-[240px]"
+              >
+                <Input
+                  value={ssoAccountNo}
+                  onChange={(e) => {
+                    setSsoAccountNo(e.target.value.replace(/\D/g, "").slice(0, 20));
+                    setSaved(false);
+                  }}
+                  placeholder="เช่น 1000001234"
+                  inputMode="numeric"
+                />
+              </SettingRow>
+              <SettingRow
+                label="ลำดับที่สาขา"
+                description="สำนักงานใหญ่ใช้ 000000"
+                controlWidthClass="sm:w-[240px]"
+              >
+                <Input
+                  value={ssoBranchNo}
+                  onChange={(e) => {
+                    setSsoBranchNo(e.target.value.replace(/\D/g, "").slice(0, 6));
+                    setSaved(false);
+                  }}
+                  placeholder="000000"
+                  inputMode="numeric"
+                  maxLength={6}
+                />
+              </SettingRow>
+            </div>
+          </SectionCard>
+        )}
 
         <SectionCard
           title="บัญชีธนาคาร"
@@ -472,7 +577,7 @@ export default function SettingsCompanyPage() {
                         <Button variant="ghost" size="sm" onClick={() => startEditBank(account)}>
                           แก้ไข
                         </Button>
-                        <Button variant="ghost" size="sm" onClick={() => handleDeleteBank(account)}>
+                        <Button variant="ghost" size="sm" onClick={() => requestDeleteBank(account)}>
                           ลบ
                         </Button>
                       </div>
@@ -490,6 +595,7 @@ export default function SettingsCompanyPage() {
                     value={bankName}
                     onChange={(e) => {
                       setBankName(e.target.value);
+                      setBankError("");
                       setSaved(false);
                     }}
                     placeholder="ธนาคารกสิกรไทย"
@@ -499,6 +605,7 @@ export default function SettingsCompanyPage() {
                     value={bankAccount}
                     onChange={(e) => {
                       setBankAccount(e.target.value);
+                      setBankError("");
                       setSaved(false);
                     }}
                     placeholder="XXX-X-XXXXX-X"
@@ -508,11 +615,17 @@ export default function SettingsCompanyPage() {
                     value={accountHolder}
                     onChange={(e) => {
                       setAccountHolder(e.target.value);
+                      setBankError("");
                       setSaved(false);
                     }}
                     placeholder="บจก. ... (ไม่บังคับ)"
                   />
                 </div>
+                {bankError && (
+                  <p role="alert" className="mt-2 text-label text-danger-text">
+                    {bankError}
+                  </p>
+                )}
                 <div className="mt-3 flex gap-2">
                   <Button onClick={handleSaveBank} disabled={savingBank}>
                     {savingBank
@@ -533,15 +646,40 @@ export default function SettingsCompanyPage() {
         </SectionCard>
 
         <SaveBar
-          tone={error ? "error" : saved ? "success" : isDirty ? "dirty" : "muted"}
+          tone={error ? "error" : isDirty ? "dirty" : saved ? "success" : "muted"}
           label={
             error ||
-            (saved ? "บันทึกแล้ว" : isDirty ? "ยังไม่ได้บันทึก" : "การตั้งค่าทั้งหมดถูกบันทึกแล้ว")
+            (isDirty
+              ? "ยังไม่ได้บันทึก"
+              : saved
+                ? "บันทึกแล้ว"
+                : "การตั้งค่าทั้งหมดถูกบันทึกแล้ว")
           }
           onSave={handleSave}
           saving={saving}
-          onDiscard={isDirty && !saving ? hydrateFromProfile : undefined}
+          onDiscard={isDirty && !saving ? () => hydrateFromProfile() : undefined}
         />
+
+        <Modal
+          open={!!deleteBankTarget}
+          onClose={() => setDeleteBankTarget(null)}
+          title="ลบบัญชีธนาคาร"
+        >
+          <div className="space-y-4">
+            <p className="text-body leading-6 text-ink-600">
+              ต้องการลบบัญชี {deleteBankTarget?.bank_name} ({deleteBankTarget?.account_number})
+              หรือไม่? การลบไม่สามารถย้อนกลับได้
+            </p>
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" onClick={() => setDeleteBankTarget(null)}>
+                ยกเลิก
+              </Button>
+              <Button variant="danger" onClick={() => void confirmDeleteBank()}>
+                ลบบัญชีธนาคาร
+              </Button>
+            </div>
+          </div>
+        </Modal>
       </div>
     </AppShell>
   );

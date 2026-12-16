@@ -100,7 +100,13 @@ export default function SettingsNumberingPage() {
     return sequences[docType]?.start_sequence ?? 1;
   }
 
+  function clearStatusOnEdit() {
+    setSuccess("");
+    setError("");
+  }
+
   function setPrefix(docType: DocumentType, value: string) {
+    clearStatusOnEdit();
     setSequences((prev) => ({
       ...prev,
       [docType]: {
@@ -113,6 +119,7 @@ export default function SettingsNumberingPage() {
   }
 
   function setStartSequence(docType: DocumentType, value: string) {
+    clearStatusOnEdit();
     const parsed = Math.max(1, Math.floor(Number(value) || 1));
     setSequences((prev) => ({
       ...prev,
@@ -125,6 +132,7 @@ export default function SettingsNumberingPage() {
   }
 
   function applyStartSequenceToAll() {
+    clearStatusOnEdit();
     const parsed = Math.max(1, Math.floor(Number(bulkStartSequence) || 1));
     setBulkStartSequence(parsed);
     setSequences((prev) => {
@@ -155,6 +163,13 @@ export default function SettingsNumberingPage() {
         throw new Error("Start at ต้องเป็นตัวเลขตั้งแต่ 1 ขึ้นไป");
       }
     }
+  }
+
+  function handleDiscard() {
+    setSequences(baseline);
+    setDevEffectiveDate(clientProfile?.dev_effective_date || "");
+    setSuccess("");
+    setError("");
   }
 
   function handleRequestSave() {
@@ -279,12 +294,18 @@ export default function SettingsNumberingPage() {
                     id="devEffectiveDate"
                     label="DEV fixed business date"
                     value={devEffectiveDate}
-                    onChange={(event) => setDevEffectiveDate(event.target.value)}
+                    onChange={(event) => {
+                      clearStatusOnEdit();
+                      setDevEffectiveDate(event.target.value);
+                    }}
                   />
                   <Button
                     type="button"
                     variant="secondary"
-                    onClick={() => setDevEffectiveDate("")}
+                    onClick={() => {
+                      clearStatusOnEdit();
+                      setDevEffectiveDate("");
+                    }}
                     disabled={!devEffectiveDate || saving}
                   >
                     Clear fixed date
@@ -301,9 +322,10 @@ export default function SettingsNumberingPage() {
                     min={1}
                     step={1}
                     value={bulkStartSequence}
-                    onChange={(event) =>
-                      setBulkStartSequence(Math.max(1, Math.floor(Number(event.target.value) || 1)))
-                    }
+                    onChange={(event) => {
+                      clearStatusOnEdit();
+                      setBulkStartSequence(Math.max(1, Math.floor(Number(event.target.value) || 1)));
+                    }}
                     className="border-warning-border bg-white font-mono"
                   />
                   <Button
@@ -401,17 +423,17 @@ export default function SettingsNumberingPage() {
         </SectionCard>
 
         <SaveBar
-          tone={error ? "error" : success ? "success" : "muted"}
+          tone={error ? "error" : changes.length > 0 ? "dirty" : success ? "success" : "muted"}
           label={
             error ||
-            success ||
             (changes.length > 0
               ? `มีการเปลี่ยนแปลง ${changes.length} ประเภทเอกสาร`
-              : "บันทึกครั้งเดียวใช้ได้กับทุกประเภทเอกสาร")
+              : success || "บันทึกครั้งเดียวใช้ได้กับทุกประเภทเอกสาร")
           }
           onSave={handleRequestSave}
           saving={saving}
           saveLabel="บันทึกทั้งหมด"
+          onDiscard={changes.length > 0 && !saving ? handleDiscard : undefined}
         />
 
         <NumberingChangeConfirmModal

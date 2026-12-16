@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { supabase } from "../../../lib/supabase";
 import { TERMS_DOC_TYPES } from "../../../lib/terms";
 import { useAuth, useClientProfile } from "../../../hooks/useAuth";
@@ -289,78 +289,91 @@ export default function SettingsDocumentsPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
+  const hydratedWorkspaceRef = useRef<string | null>(null);
+  const workspaceId = profile?.workspace_user_id ?? profile?.id ?? null;
 
-  const hydrateFromProfile = useCallback(() => {
-    if (!clientProfile) return;
-    setLogoKey(clientProfile.logo_url);
-    setLogoSize(clientProfile.logo_size || LOGO_DEFAULT_SIZE);
-    setShowLogo(clientProfile.show_logo !== false);
-    setShowCompanyName(clientProfile.show_company_name !== false);
-    setLogoLayout(clientProfile.logo_layout === "above" ? "above" : "left");
-    setPdfTemplate((["modern", "classic_v2"] as const).includes(clientProfile.pdf_template) ? clientProfile.pdf_template : "modern");
-    // Shared pdf_* columns are canonical; classic_v2_* is the pre-migration
-    // fallback so the page still hydrates before the migration is applied.
-    setClassicV2FontScale(clientProfile.pdf_font_scale ?? clientProfile.classic_v2_font_scale ?? "normal");
-    setClassicV2SectionScales({
-      ...CLASSIC_V2_DEFAULT_SECTION_SCALES,
-      ...(clientProfile.pdf_section_font_scales ?? clientProfile.classic_v2_section_font_scales ?? {}),
-    });
-    setClassicV2TypeScales(clientProfile.pdf_type_font_scales ?? clientProfile.classic_v2_type_font_scales ?? {});
-    setTermsByType({ ...(clientProfile.classic_terms_by_type || {}) });
-    setClassicV2FullPageHeader(clientProfile.classic_v2_full_page_header === true);
-    setClassicV2HideEnglishLabels(clientProfile.classic_v2_hide_english_labels === true);
-    setClassicV2CompactSignature(clientProfile.classic_v2_compact_signature === true);
-    setClassicV2TableLines(
-      clientProfile.classic_v2_table_lines === "rows" || clientProfile.classic_v2_table_lines === "none"
-        ? clientProfile.classic_v2_table_lines
-        : "all",
-    );
-    setClassicV2SignEveryPage(clientProfile.classic_v2_sign_every_page === true);
-    setClassicV2RegularItemFont(clientProfile.classic_v2_regular_item_font === true);
-    setClassicV2CompactDn(clientProfile.classic_v2_compact_dn === true);
-    setClassicV2ColumnRules(clientProfile.classic_v2_column_rules_continuous === true);
-    setSignatureKey(clientProfile.signature_url || null);
-    setStampKey(clientProfile.stamp_url || null);
-    setSignatureScale(clientProfile.signature_scale || "medium");
-    setStampScale(clientProfile.stamp_scale || "medium");
-    setShowSignatureOnWht(clientProfile.show_signature_on_wht !== false);
-    setShowStampOnWht(clientProfile.show_stamp_on_wht !== false);
-    setShowSignatureOnDocs(DOC_VISIBILITY_TYPES.reduce((acc, t) => {
-      if (t.key === "wht") {
-        acc[t.key] = clientProfile.show_signature_on_wht !== false;
-      } else {
-        const map = clientProfile.show_signature_on_docs as Record<string, boolean> | null;
-        acc[t.key] = map ? (map[t.key] !== false) : true;
-      }
-      return acc;
-    }, {} as Record<string, boolean>));
-    const sigMap = clientProfile.show_signature_on_docs as Record<string, boolean> | null;
-    setShowSignatureMaster(!sigMap || !Object.values(sigMap).every(v => v === false));
-    const stpMap = clientProfile.show_stamp_on_docs as Record<string, boolean> | null;
-    setShowStampMaster(!stpMap || !Object.values(stpMap).every(v => v === false));
-    setShowStampOnDocs(DOC_VISIBILITY_TYPES.reduce((acc, t) => {
-      if (t.key === "wht") {
-        acc[t.key] = clientProfile.show_stamp_on_wht !== false;
-      } else {
-        const map = clientProfile.show_stamp_on_docs as Record<string, boolean> | null;
-        acc[t.key] = map ? (map[t.key] !== false) : true;
-      }
-      return acc;
-    }, {} as Record<string, boolean>));
-    setDnShowFullTotals(clientProfile.delivery_note_show_full_totals === true);
-    setDnAmountDisplay(clientProfile.delivery_note_amount_display ?? null);
-    setRequireDnPriceReview(clientProfile.require_dn_price_review === true);
-    setDiscountsEnabled(clientProfile.discounts_enabled !== false);
-    setPriceWarnPct(
-      clientProfile.price_deviation_warn_pct != null
-        ? String(clientProfile.price_deviation_warn_pct)
-        : "10",
-    );
-  }, [clientProfile]);
+  const hydrateFromProfile = useCallback(
+    (source?: ClientProfile | null) => {
+      const p = source ?? clientProfile;
+      if (!p) return;
+      setLogoKey(p.logo_url);
+      setLogoSize(p.logo_size || LOGO_DEFAULT_SIZE);
+      setShowLogo(p.show_logo !== false);
+      setShowCompanyName(p.show_company_name !== false);
+      setLogoLayout(p.logo_layout === "above" ? "above" : "left");
+      setPdfTemplate((["modern", "classic_v2"] as const).includes(p.pdf_template) ? p.pdf_template : "modern");
+      // Shared pdf_* columns are canonical; classic_v2_* is the pre-migration
+      // fallback so the page still hydrates before the migration is applied.
+      setClassicV2FontScale(p.pdf_font_scale ?? p.classic_v2_font_scale ?? "normal");
+      setClassicV2SectionScales({
+        ...CLASSIC_V2_DEFAULT_SECTION_SCALES,
+        ...(p.pdf_section_font_scales ?? p.classic_v2_section_font_scales ?? {}),
+      });
+      setClassicV2TypeScales(p.pdf_type_font_scales ?? p.classic_v2_type_font_scales ?? {});
+      setTermsByType({ ...(p.classic_terms_by_type || {}) });
+      setClassicV2FullPageHeader(p.classic_v2_full_page_header === true);
+      setClassicV2HideEnglishLabels(p.classic_v2_hide_english_labels === true);
+      setClassicV2CompactSignature(p.classic_v2_compact_signature === true);
+      setClassicV2TableLines(
+        p.classic_v2_table_lines === "rows" || p.classic_v2_table_lines === "none"
+          ? p.classic_v2_table_lines
+          : "all",
+      );
+      setClassicV2SignEveryPage(p.classic_v2_sign_every_page === true);
+      setClassicV2RegularItemFont(p.classic_v2_regular_item_font === true);
+      setClassicV2CompactDn(p.classic_v2_compact_dn === true);
+      setClassicV2ColumnRules(p.classic_v2_column_rules_continuous === true);
+      setSignatureKey(p.signature_url || null);
+      setStampKey(p.stamp_url || null);
+      setSignatureScale(p.signature_scale || "medium");
+      setStampScale(p.stamp_scale || "medium");
+      setShowSignatureOnWht(p.show_signature_on_wht !== false);
+      setShowStampOnWht(p.show_stamp_on_wht !== false);
+      setShowSignatureOnDocs(DOC_VISIBILITY_TYPES.reduce((acc, t) => {
+        if (t.key === "wht") {
+          acc[t.key] = p.show_signature_on_wht !== false;
+        } else {
+          const map = p.show_signature_on_docs as Record<string, boolean> | null;
+          acc[t.key] = map ? (map[t.key] !== false) : true;
+        }
+        return acc;
+      }, {} as Record<string, boolean>));
+      const sigMap = p.show_signature_on_docs as Record<string, boolean> | null;
+      setShowSignatureMaster(!sigMap || !Object.values(sigMap).every(v => v === false));
+      const stpMap = p.show_stamp_on_docs as Record<string, boolean> | null;
+      setShowStampMaster(!stpMap || !Object.values(stpMap).every(v => v === false));
+      setShowStampOnDocs(DOC_VISIBILITY_TYPES.reduce((acc, t) => {
+        if (t.key === "wht") {
+          acc[t.key] = p.show_stamp_on_wht !== false;
+        } else {
+          const map = p.show_stamp_on_docs as Record<string, boolean> | null;
+          acc[t.key] = map ? (map[t.key] !== false) : true;
+        }
+        return acc;
+      }, {} as Record<string, boolean>));
+      setDnShowFullTotals(p.delivery_note_show_full_totals === true);
+      setDnAmountDisplay(p.delivery_note_amount_display ?? null);
+      setRequireDnPriceReview(p.require_dn_price_review === true);
+      setDiscountsEnabled(p.discounts_enabled !== false);
+      setPriceWarnPct(
+        p.price_deviation_warn_pct != null
+          ? String(p.price_deviation_warn_pct)
+          : "10",
+      );
+    },
+    [clientProfile],
+  );
 
   useEffect(() => {
-    hydrateFromProfile();
-  }, [hydrateFromProfile]);
+    if (!clientProfile) {
+      hydratedWorkspaceRef.current = null;
+      return;
+    }
+    const workspaceKey = workspaceId ?? "current";
+    if (hydratedWorkspaceRef.current === workspaceKey) return;
+    hydratedWorkspaceRef.current = workspaceKey;
+    hydrateFromProfile(clientProfile);
+  }, [clientProfile, workspaceId, hydrateFromProfile]);
 
   async function handleSave() {
     if (!profile || !clientProfile) return;
@@ -456,15 +469,27 @@ export default function SettingsDocumentsPage() {
       setError(err.message);
       toast.error(err.message);
     } else {
-      setSaved(true);
-      toast.success("บันทึกแล้ว");
-      setClientProfile({
+      const savedProfile = {
         ...clientProfile,
         ...activePayload,
         price_deviation_warn_pct: parsedWarnPct,
         require_dn_price_review: requireDnPriceReview,
         discounts_enabled: discountsEnabled,
-      } as ClientProfile);
+      } as ClientProfile;
+      setSaved(true);
+      toast.success("บันทึกแล้ว");
+      setClientProfile((prev) =>
+        prev
+          ? ({
+              ...prev,
+              ...activePayload,
+              price_deviation_warn_pct: parsedWarnPct,
+              require_dn_price_review: requireDnPriceReview,
+              discounts_enabled: discountsEnabled,
+            } as ClientProfile)
+          : prev,
+      );
+      hydrateFromProfile(savedProfile);
     }
     setSaving(false);
   }
@@ -492,13 +517,27 @@ export default function SettingsDocumentsPage() {
     }
 
     setSaved(true);
-    setClientProfile({
-      ...clientProfile,
-      ...payload,
-    } as ClientProfile);
+    setClientProfile((prev) => (prev ? ({ ...prev, ...payload } as ClientProfile) : prev));
   }
 
   if (loading) return <AppShell width="form" title="ตั้งค่า > รูปแบบเอกสาร"><SettingsPageSkeleton /></AppShell>;
+
+  const sigSavedMap = clientProfile?.show_signature_on_docs as Record<string, boolean> | null;
+  const stpSavedMap = clientProfile?.show_stamp_on_docs as Record<string, boolean> | null;
+  const savedShowSignatureMaster = !sigSavedMap || !Object.values(sigSavedMap).every((v) => v === false);
+  const savedShowStampMaster = !stpSavedMap || !Object.values(stpSavedMap).every((v) => v === false);
+  const visibilityDirty = DOC_VISIBILITY_TYPES.some((t) => {
+    if (t.key === "wht") {
+      return (
+        (showSignatureOnDocs[t.key] !== false) !== (clientProfile?.show_signature_on_wht !== false) ||
+        (showStampOnDocs[t.key] !== false) !== (clientProfile?.show_stamp_on_wht !== false)
+      );
+    }
+    return (
+      (showSignatureOnDocs[t.key] !== false) !== (sigSavedMap?.[t.key] !== false) ||
+      (showStampOnDocs[t.key] !== false) !== (stpSavedMap?.[t.key] !== false)
+    );
+  });
 
   const isDirty =
     pdfTemplate !== (clientProfile?.pdf_template || "modern") ||
@@ -525,6 +564,11 @@ export default function SettingsDocumentsPage() {
     stampKey !== (clientProfile?.stamp_url ?? null) ||
     signatureScale !== (clientProfile?.signature_scale || "medium") ||
     stampScale !== (clientProfile?.stamp_scale || "medium") ||
+    showSignatureMaster !== savedShowSignatureMaster ||
+    showStampMaster !== savedShowStampMaster ||
+    showSignatureOnWht !== (clientProfile?.show_signature_on_wht !== false) ||
+    showStampOnWht !== (clientProfile?.show_stamp_on_wht !== false) ||
+    visibilityDirty ||
     dnShowFullTotals !== (clientProfile?.delivery_note_show_full_totals === true) ||
     dnAmountDisplay !== (clientProfile?.delivery_note_amount_display ?? null) ||
     requireDnPriceReview !== (clientProfile?.require_dn_price_review === true) ||
@@ -1127,11 +1171,11 @@ export default function SettingsDocumentsPage() {
         </SectionCard>
 
         <SaveBar
-          tone={error ? "error" : saved ? "success" : isDirty ? "dirty" : "muted"}
-          label={error || (saved ? "บันทึกแล้ว" : isDirty ? "ยังไม่ได้บันทึก" : "การตั้งค่าทั้งหมดถูกบันทึกแล้ว")}
+          tone={error ? "error" : isDirty ? "dirty" : saved ? "success" : "muted"}
+          label={error || (isDirty ? "ยังไม่ได้บันทึก" : saved ? "บันทึกแล้ว" : "การตั้งค่าทั้งหมดถูกบันทึกแล้ว")}
           onSave={handleSave}
           saving={saving}
-          onDiscard={isDirty && !saving ? hydrateFromProfile : undefined}
+          onDiscard={isDirty && !saving ? () => hydrateFromProfile() : undefined}
         />
       </div>
     </AppShell>

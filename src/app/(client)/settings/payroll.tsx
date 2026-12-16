@@ -28,6 +28,160 @@ const DEFAULTS = {
   ot_batches_per_month: 0,
 };
 
+const DEFAULT_FORM = {
+  otDivisor: "30",
+  normalOtMultiplier: "1.5",
+  holidayOtMultiplier: "3.0",
+  prorateMode: "fixed_30" as string,
+  absenceDeduction: true,
+  roundingRule: "round",
+  ssoCeilingOverride: "",
+  payFrequency: "monthly" as PayFrequency,
+  payAnchorDay: "1",
+  payCycleLenDays: "",
+  otBatchesPerMonth: "0",
+  otCutoffDays: "0",
+  paidLeavePerYear: "0",
+};
+
+type PayrollForm = typeof DEFAULT_FORM;
+
+const PAYROLL_FORM_KEYS = Object.keys(DEFAULT_FORM) as (keyof PayrollForm)[];
+
+function formFromSettings(s: ClientPayrollSettings): PayrollForm {
+  return {
+    otDivisor: String(s.ot_divisor),
+    normalOtMultiplier: String(s.normal_ot_multiplier),
+    holidayOtMultiplier: String(s.holiday_ot_multiplier),
+    prorateMode: s.prorate_mode ?? DEFAULTS.prorate_mode,
+    absenceDeduction: s.absence_deduction ?? DEFAULTS.absence_deduction,
+    roundingRule: s.rounding_rule ?? DEFAULTS.rounding_rule,
+    ssoCeilingOverride: s.sso_ceiling_override != null ? String(s.sso_ceiling_override) : "",
+    payFrequency: s.pay_frequency ?? DEFAULTS.pay_frequency,
+    payAnchorDay: String(s.pay_anchor_day ?? 1),
+    payCycleLenDays: s.pay_cycle_len_days != null ? String(s.pay_cycle_len_days) : "",
+    otBatchesPerMonth: String(s.ot_batches_per_month ?? 0),
+    otCutoffDays: String((s as { ot_cutoff_days?: number | null }).ot_cutoff_days ?? 0),
+    paidLeavePerYear: String(
+      (s as { paid_leave_days_per_year?: number | null }).paid_leave_days_per_year ?? 0,
+    ),
+  };
+}
+
+function parseIntegerInRange(raw: string, min: number, max: number): number | null {
+  const trimmed = raw.trim();
+  if (trimmed === "") return null;
+  const value = Number(trimmed);
+  if (!Number.isFinite(value) || !Number.isInteger(value) || value < min || value > max) {
+    return null;
+  }
+  return value;
+}
+
+interface ValidatedPayrollPayload {
+  ot_divisor: number;
+  normal_ot_multiplier: number;
+  holiday_ot_multiplier: number;
+  prorate_mode: string;
+  absence_deduction: boolean;
+  rounding_rule: string;
+  sso_ceiling_override: number | null;
+  pay_frequency: PayFrequency;
+  pay_anchor_day: number;
+  pay_cycle_len_days: number | null;
+  ot_batches_per_month: number;
+  ot_cutoff_days: number;
+  paid_leave_days_per_year: number;
+}
+
+function validatePayrollForm(
+  form: PayrollForm,
+): { error: string } | { payload: ValidatedPayrollPayload } {
+  const otDivisor = Number(form.otDivisor.trim());
+  if (form.otDivisor.trim() === "" || !Number.isFinite(otDivisor) || otDivisor < 1) {
+    return { error: "ตัวหารอัตรารายชั่วโมงต้องเป็นตัวเลขตั้งแต่ 1 ขึ้นไป" };
+  }
+  const normalOt = Number(form.normalOtMultiplier.trim());
+  if (
+    form.normalOtMultiplier.trim() === "" ||
+    !Number.isFinite(normalOt) ||
+    normalOt < 0
+  ) {
+    return { error: "OT ปกติ (เท่า) ต้องเป็นตัวเลขตั้งแต่ 0 ขึ้นไป" };
+  }
+  const holidayOt = Number(form.holidayOtMultiplier.trim());
+  if (
+    form.holidayOtMultiplier.trim() === "" ||
+    !Number.isFinite(holidayOt) ||
+    holidayOt < 0
+  ) {
+    return { error: "OT วันหยุด (เท่า) ต้องเป็นตัวเลขตั้งแต่ 0 ขึ้นไป" };
+  }
+
+  let ssoCeilingOverride: number | null = null;
+  if (form.ssoCeilingOverride.trim() !== "") {
+    const sso = Number(form.ssoCeilingOverride.trim());
+    if (!Number.isFinite(sso) || sso < 0) {
+      return { error: "เพดานประกันสังคมต้องเป็นตัวเลข 0 ขึ้นไป หรือเว้นว่างไว้" };
+    }
+    ssoCeilingOverride = sso;
+  }
+
+  let payAnchorDay = 1;
+  if (form.payFrequency === "semimonthly") {
+    const anchor = parseIntegerInRange(form.payAnchorDay, 1, 27);
+    if (anchor === null) {
+      return { error: "วันตัดรอบต้องเป็นจำนวนเต็มตั้งแต่ 1 ถึง 27" };
+    }
+    payAnchorDay = anchor;
+  } else {
+    payAnchorDay = parseIntegerInRange(form.payAnchorDay, 1, 27) ?? 1;
+  }
+
+  let payCycleLenDays: number | null = null;
+  if (form.payFrequency === "custom") {
+    payCycleLenDays = parseIntegerInRange(form.payCycleLenDays, 1, 31);
+    if (payCycleLenDays === null) {
+      return { error: "จำนวนวันต่อรอบต้องเป็นจำนวนเต็มตั้งแต่ 1 ถึง 31" };
+    }
+  } else if (form.payCycleLenDays.trim() !== "") {
+    payCycleLenDays = parseIntegerInRange(form.payCycleLenDays, 1, 31);
+  }
+
+  const otBatchesPerMonth = parseIntegerInRange(form.otBatchesPerMonth, 0, 31);
+  if (otBatchesPerMonth === null) {
+    return { error: "รอบ OT ต่อเดือนต้องเป็นจำนวนเต็มตั้งแต่ 0 ถึง 31" };
+  }
+
+  const otCutoffDays = parseIntegerInRange(form.otCutoffDays, 0, 28);
+  if (otCutoffDays === null) {
+    return { error: "OT ตัดรอบก่อนเงินเดือนต้องเป็นจำนวนเต็มตั้งแต่ 0 ถึง 28 วัน" };
+  }
+
+  const paidLeaveDaysPerYear = parseIntegerInRange(form.paidLeavePerYear, 0, 365);
+  if (paidLeaveDaysPerYear === null) {
+    return { error: "ลามีจ่ายต่อปีต้องเป็นจำนวนเต็มตั้งแต่ 0 ถึง 365 วัน" };
+  }
+
+  return {
+    payload: {
+      ot_divisor: otDivisor,
+      normal_ot_multiplier: normalOt,
+      holiday_ot_multiplier: holidayOt,
+      prorate_mode: form.prorateMode,
+      absence_deduction: form.absenceDeduction,
+      rounding_rule: form.roundingRule,
+      sso_ceiling_override: ssoCeilingOverride,
+      pay_frequency: form.payFrequency,
+      pay_anchor_day: payAnchorDay,
+      pay_cycle_len_days: payCycleLenDays,
+      ot_batches_per_month: otBatchesPerMonth,
+      ot_cutoff_days: otCutoffDays,
+      paid_leave_days_per_year: paidLeaveDaysPerYear,
+    },
+  };
+}
+
 export default function SettingsPayrollPage() {
   const toast = useToast();
   const { workspaceUserId } = useWorkspaceRole();
@@ -36,23 +190,19 @@ export default function SettingsPayrollPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
-  const [otDivisor, setOtDivisor] = useState("30");
-  const [normalOtMultiplier, setNormalOtMultiplier] = useState("1.5");
-  const [holidayOtMultiplier, setHolidayOtMultiplier] = useState("3.0");
-  const [prorateMode, setProrateMode] = useState<string>(DEFAULTS.prorate_mode);
-  const [absenceDeduction, setAbsenceDeduction] = useState(true);
-  const [roundingRule, setRoundingRule] = useState<string>("round");
-  const [ssoCeilingOverride, setSsoCeilingOverride] = useState("");
-  const [payFrequency, setPayFrequency] = useState<PayFrequency>("monthly");
-  const [payAnchorDay, setPayAnchorDay] = useState("1");
-  const [payCycleLenDays, setPayCycleLenDays] = useState("");
-  const [otBatchesPerMonth, setOtBatchesPerMonth] = useState("0");
-  const [otCutoffDays, setOtCutoffDays] = useState("0");
-  const [paidLeavePerYear, setPaidLeavePerYear] = useState("0");
+  const [error, setError] = useState("");
+  const [form, setForm] = useState<PayrollForm>(DEFAULT_FORM);
+  const [baseline, setBaseline] = useState<PayrollForm>(DEFAULT_FORM);
 
   // Mini-calculator state (unsaved values preview)
   const [calcBase, setCalcBase] = useState("15000");
   const [calcAbsent, setCalcAbsent] = useState("");
+
+  function updateField<K extends keyof PayrollForm>(key: K, value: PayrollForm[K]) {
+    setForm((prev) => ({ ...prev, [key]: value }));
+    setSaved(false);
+    setError("");
+  }
 
   useEffect(() => {
     if (!userId) return;
@@ -63,40 +213,26 @@ export default function SettingsPayrollPage() {
       .eq("user_id", userId)
       .maybeSingle()
       .then(({ data }) => {
-        if (data) {
-          const s = data as ClientPayrollSettings;
-          setOtDivisor(String(s.ot_divisor));
-          setNormalOtMultiplier(String(s.normal_ot_multiplier));
-          setHolidayOtMultiplier(String(s.holiday_ot_multiplier));
-          setProrateMode(s.prorate_mode ?? DEFAULTS.prorate_mode);
-          setAbsenceDeduction(s.absence_deduction ?? DEFAULTS.absence_deduction);
-          setRoundingRule(s.rounding_rule ?? DEFAULTS.rounding_rule);
-          setSsoCeilingOverride(
-            s.sso_ceiling_override != null ? String(s.sso_ceiling_override) : "",
-          );
-          setPayFrequency(s.pay_frequency ?? DEFAULTS.pay_frequency);
-          setPayAnchorDay(String(s.pay_anchor_day ?? 1));
-          setPayCycleLenDays(s.pay_cycle_len_days != null ? String(s.pay_cycle_len_days) : "");
-          setOtBatchesPerMonth(String(s.ot_batches_per_month ?? 0));
-          setOtCutoffDays(String((s as { ot_cutoff_days?: number | null }).ot_cutoff_days ?? 0));
-          setPaidLeavePerYear(
-            String(
-              (s as { paid_leave_days_per_year?: number | null }).paid_leave_days_per_year ?? 0,
-            ),
-          );
-        }
+        const loaded = data ? formFromSettings(data as ClientPayrollSettings) : DEFAULT_FORM;
+        setForm(loaded);
+        setBaseline(loaded);
+        setSaved(false);
+        setError("");
         setLoading(false);
       });
   }, [userId]);
 
+  const isDirty = PAYROLL_FORM_KEYS.some((key) => form[key] !== baseline[key]);
+
   const draftEngineSettings: EngineSettings = {
-    ot_divisor: parseFloat(otDivisor) || 30,
-    normal_ot_multiplier: parseFloat(normalOtMultiplier) || 1.5,
-    holiday_ot_multiplier: parseFloat(holidayOtMultiplier) || 3.0,
-    prorate_mode: prorateMode as EngineSettings["prorate_mode"],
-    absence_deduction: absenceDeduction,
-    rounding_rule: roundingRule as EngineSettings["rounding_rule"],
-    sso_ceiling_override: ssoCeilingOverride.trim() === "" ? null : parseFloat(ssoCeilingOverride),
+    ot_divisor: parseFloat(form.otDivisor) || 30,
+    normal_ot_multiplier: parseFloat(form.normalOtMultiplier) || 1.5,
+    holiday_ot_multiplier: parseFloat(form.holidayOtMultiplier) || 3.0,
+    prorate_mode: form.prorateMode as EngineSettings["prorate_mode"],
+    absence_deduction: form.absenceDeduction,
+    rounding_rule: form.roundingRule as EngineSettings["rounding_rule"],
+    sso_ceiling_override:
+      form.ssoCeilingOverride.trim() === "" ? null : parseFloat(form.ssoCeilingOverride),
   };
 
   const calcBaseNum = parseFloat(calcBase) || 0;
@@ -116,12 +252,12 @@ export default function SettingsPayrollPage() {
   );
 
   const cyclePreviewWin =
-    payFrequency !== "monthly"
+    form.payFrequency !== "monthly"
       ? suggestNextWindow(
-          payFrequency,
+          form.payFrequency,
           {
-            anchorDay: parseInt(payAnchorDay) || 1,
-            cycleLenDays: parseInt(payCycleLenDays) || undefined,
+            anchorDay: parseInt(form.payAnchorDay) || 1,
+            cycleLenDays: parseInt(form.payCycleLenDays) || undefined,
           },
           null,
         )
@@ -129,49 +265,52 @@ export default function SettingsPayrollPage() {
 
   async function handleSave() {
     if (!userId) return;
-    setSaving(true);
     setSaved(false);
+    setError("");
+    const validation = validatePayrollForm(form);
+    if ("error" in validation) {
+      setError(validation.error);
+      toast.error(validation.error);
+      return;
+    }
 
+    setSaving(true);
     const payload = {
       user_id: userId,
-      ot_divisor: parseFloat(otDivisor) || 30,
-      normal_ot_multiplier: parseFloat(normalOtMultiplier) || 1.5,
-      holiday_ot_multiplier: parseFloat(holidayOtMultiplier) || 3.0,
-      prorate_mode: prorateMode,
-      absence_deduction: absenceDeduction,
-      rounding_rule: roundingRule,
-      sso_ceiling_override:
-        ssoCeilingOverride.trim() === "" ? null : parseFloat(ssoCeilingOverride) || null,
-      pay_frequency: payFrequency,
-      pay_anchor_day: parseInt(payAnchorDay) || 1,
-      pay_cycle_len_days: payCycleLenDays.trim() === "" ? null : parseInt(payCycleLenDays) || null,
-      ot_batches_per_month: Math.max(0, parseInt(otBatchesPerMonth) || 0),
-      ot_cutoff_days: Math.max(0, Math.min(28, parseInt(otCutoffDays) || 0)),
-      paid_leave_days_per_year: Math.max(0, parseInt(paidLeavePerYear) || 0),
+      ...validation.payload,
     };
     // Pre-migration fallback: new columns may not exist yet — retry without them.
-    let { error } = await supabase
+    let { error: saveErr } = await supabase
       .from("client_payroll_settings")
       .upsert(payload, { onConflict: "user_id" });
-    if (error?.code === "42703") {
+    if (saveErr?.code === "42703") {
       const {
         ot_batches_per_month: _omit,
         ot_cutoff_days: _omit2,
         paid_leave_days_per_year: _omit3,
         ...legacy
       } = payload;
-      ({ error } = await supabase
+      ({ error: saveErr } = await supabase
         .from("client_payroll_settings")
         .upsert(legacy, { onConflict: "user_id" }));
     }
 
-    if (error) {
-      toast.error("บันทึกไม่สำเร็จ");
+    if (saveErr) {
+      const message = saveErr.message || "บันทึกไม่สำเร็จ";
+      setError(message);
+      toast.error(message);
     } else {
+      setBaseline(form);
       setSaved(true);
       toast.success("บันทึกแล้ว");
     }
     setSaving(false);
+  }
+
+  function handleDiscard() {
+    setForm(baseline);
+    setError("");
+    setSaved(false);
   }
 
   if (loading)
@@ -193,13 +332,19 @@ export default function SettingsPayrollPage() {
         >
           <div className="divide-y divide-line-faint">
             <SettingRow label="ฐานคำนวณรายวัน" controlWidthClass="sm:w-[260px]">
-              <Select value={prorateMode} onChange={(e) => setProrateMode(e.target.value)}>
-                <option value="fixed_30">ตายที่นิยม (ตามตัวหารด้านล่าง)</option>
+              <Select
+                value={form.prorateMode}
+                onChange={(e) => updateField("prorateMode", e.target.value)}
+              >
+                <option value="fixed_30">ค่าคงที่ (ตามตัวหารด้านล่าง)</option>
                 <option value="actual_days">จำนวนวันจริงของเดือน</option>
               </Select>
             </SettingRow>
             <SettingRow label="กฎการปัดเศษ" controlWidthClass="sm:w-[260px]">
-              <Select value={roundingRule} onChange={(e) => setRoundingRule(e.target.value)}>
+              <Select
+                value={form.roundingRule}
+                onChange={(e) => updateField("roundingRule", e.target.value)}
+              >
                 <option value="round">ปัดเศษปกติ (0.5 ขึ้นไป)</option>
                 <option value="floor">ปัดลง (ฝ่ายนายจ้าง)</option>
                 <option value="ceil">ปัดขึ้น (ฝ่ายพนักงาน)</option>
@@ -207,10 +352,13 @@ export default function SettingsPayrollPage() {
             </SettingRow>
             <SettingRow
               label="หักค่าจ้างเมื่อขาดงาน"
-              description={absenceDeduction ? "หักอัตโนมัติตามวันขาด" : "ไม่หัก (บันทึกเอง)"}
+              description={form.absenceDeduction ? "หักอัตโนมัติตามวันขาด" : "ไม่หัก (บันทึกเอง)"}
               controlAlign="right"
             >
-              <Switch checked={absenceDeduction} onChange={setAbsenceDeduction} />
+              <Switch
+                checked={form.absenceDeduction}
+                onChange={(checked) => updateField("absenceDeduction", checked)}
+              />
             </SettingRow>
             <SettingRow
               label="เพดานประกันสังคม (บาท)"
@@ -220,8 +368,8 @@ export default function SettingsPayrollPage() {
               <Input
                 type="number"
                 min="0"
-                value={ssoCeilingOverride}
-                onChange={(e) => setSsoCeilingOverride(e.target.value)}
+                value={form.ssoCeilingOverride}
+                onChange={(e) => updateField("ssoCeilingOverride", e.target.value)}
                 placeholder="17500"
               />
             </SettingRow>
@@ -237,7 +385,7 @@ export default function SettingsPayrollPage() {
             <SettingRow
               label="ตัวหารอัตรารายชั่วโมง"
               description={
-                prorateMode === "actual_days"
+                form.prorateMode === "actual_days"
                   ? 'ใช้จำนวนวันจริงของเดือนแทนตัวหารนี้ (ตั้ง "ฐานคำนวณรายวัน" ด้านบน)'
                   : "อัตรารายชั่วโมง = เงินเดือน ÷ ตัวหาร ÷ 8 (ค่าเริ่มต้น: 30 วัน)"
               }
@@ -246,8 +394,8 @@ export default function SettingsPayrollPage() {
               <Input
                 type="number"
                 min="1"
-                value={otDivisor}
-                onChange={(e) => setOtDivisor(e.target.value)}
+                value={form.otDivisor}
+                onChange={(e) => updateField("otDivisor", e.target.value)}
                 placeholder="30"
               />
             </SettingRow>
@@ -260,8 +408,8 @@ export default function SettingsPayrollPage() {
                 type="number"
                 min="0"
                 step="0.5"
-                value={normalOtMultiplier}
-                onChange={(e) => setNormalOtMultiplier(e.target.value)}
+                value={form.normalOtMultiplier}
+                onChange={(e) => updateField("normalOtMultiplier", e.target.value)}
                 placeholder="1.5"
               />
             </SettingRow>
@@ -274,8 +422,8 @@ export default function SettingsPayrollPage() {
                 type="number"
                 min="0"
                 step="0.5"
-                value={holidayOtMultiplier}
-                onChange={(e) => setHolidayOtMultiplier(e.target.value)}
+                value={form.holidayOtMultiplier}
+                onChange={(e) => updateField("holidayOtMultiplier", e.target.value)}
                 placeholder="3.0"
               />
             </SettingRow>
@@ -291,8 +439,8 @@ export default function SettingsPayrollPage() {
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <Select
                 label="ความถี่การจ่าย"
-                value={payFrequency}
-                onChange={(e) => setPayFrequency(e.target.value as PayFrequency)}
+                value={form.payFrequency}
+                onChange={(e) => updateField("payFrequency", e.target.value as PayFrequency)}
               >
                 <option value="monthly">รายเดือน</option>
                 <option value="semimonthly">ครึ่งเดือน (2 ครั้ง/เดือน)</option>
@@ -300,26 +448,26 @@ export default function SettingsPayrollPage() {
                 <option value="custom">กำหนดเอง (ทุก N วัน)</option>
               </Select>
 
-              {payFrequency === "semimonthly" && (
+              {form.payFrequency === "semimonthly" && (
                 <Input
                   label="วันตัดรอบ (1–27)"
                   type="number"
                   min="1"
                   max="27"
-                  value={payAnchorDay}
-                  onChange={(e) => setPayAnchorDay(e.target.value)}
+                  value={form.payAnchorDay}
+                  onChange={(e) => updateField("payAnchorDay", e.target.value)}
                   placeholder="15"
                 />
               )}
 
-              {payFrequency === "custom" && (
+              {form.payFrequency === "custom" && (
                 <Input
                   label="จำนวนวันต่อรอบ"
                   type="number"
                   min="1"
                   max="31"
-                  value={payCycleLenDays}
-                  onChange={(e) => setPayCycleLenDays(e.target.value)}
+                  value={form.payCycleLenDays}
+                  onChange={(e) => updateField("payCycleLenDays", e.target.value)}
                   placeholder="5"
                 />
               )}
@@ -329,8 +477,8 @@ export default function SettingsPayrollPage() {
                 type="number"
                 min="0"
                 max="31"
-                value={otBatchesPerMonth}
-                onChange={(e) => setOtBatchesPerMonth(e.target.value)}
+                value={form.otBatchesPerMonth}
+                onChange={(e) => updateField("otBatchesPerMonth", e.target.value)}
                 placeholder="0"
               />
               <Input
@@ -338,8 +486,8 @@ export default function SettingsPayrollPage() {
                 type="number"
                 min="0"
                 max="28"
-                value={otCutoffDays}
-                onChange={(e) => setOtCutoffDays(e.target.value)}
+                value={form.otCutoffDays}
+                onChange={(e) => updateField("otCutoffDays", e.target.value)}
                 placeholder="0"
               />
               <Input
@@ -347,8 +495,8 @@ export default function SettingsPayrollPage() {
                 type="number"
                 min="0"
                 max="365"
-                value={paidLeavePerYear}
-                onChange={(e) => setPaidLeavePerYear(e.target.value)}
+                value={form.paidLeavePerYear}
+                onChange={(e) => updateField("paidLeavePerYear", e.target.value)}
                 placeholder="0"
               />
             </div>
@@ -425,10 +573,19 @@ export default function SettingsPayrollPage() {
         </SectionCard>
 
         <SaveBar
-          tone={saved ? "success" : "muted"}
-          label={saved ? "บันทึกแล้ว" : "การตั้งค่าใช้กับระบบจัดการเงินเดือน"}
+          tone={error ? "error" : isDirty ? "dirty" : saved ? "success" : "muted"}
+          label={
+            error ||
+            (isDirty
+              ? "มีการเปลี่ยนแปลงที่ยังไม่ได้บันทึก"
+              : saved
+                ? "บันทึกแล้ว"
+                : "การตั้งค่าใช้กับระบบจัดการเงินเดือน")
+          }
           onSave={handleSave}
           saving={saving}
+          disabled={!isDirty}
+          onDiscard={isDirty && !saving ? handleDiscard : undefined}
         />
       </div>
     </AppShell>

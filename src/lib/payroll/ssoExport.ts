@@ -3,6 +3,9 @@ import type { Employee } from "../../types";
 import { calculateSSO } from "./calculations";
 import { isSsoCovered } from "./ssoEligibility";
 import type { PayrollCalcRow } from "./reportXlsx";
+import { isValidThaiId } from "../thaiId";
+
+export { isValidThaiId };
 
 /**
  * SSO monthly contribution filing (สปส. 1-10 e-filing layout).
@@ -85,15 +88,6 @@ export function splitInsuredName(fullName: string): InsuredName {
   const parts = rest.split(" ").filter(Boolean);
   if (parts.length === 1) return { title, firstName: parts[0], lastName: "" };
   return { title, firstName: parts.slice(0, -1).join(" "), lastName: parts[parts.length - 1] };
-}
-
-/** Thai 13-digit national ID, format + checksum. */
-export function isValidThaiId(id: string | null | undefined): boolean {
-  const digits = (id || "").replace(/\D/g, "");
-  if (!/^[0-9]{13}$/.test(digits)) return false;
-  let sum = 0;
-  for (let i = 0; i < 12; i++) sum += Number(digits[i]) * (13 - i);
-  return (11 - (sum % 11)) % 10 === Number(digits[12]);
 }
 
 export interface SsoFilingRow {

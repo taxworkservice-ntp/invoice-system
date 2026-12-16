@@ -245,7 +245,7 @@ export default function App() {
               <Route
                 path="/settings/numbering"
                 element={
-                  permissions.canManageSettings ? (
+                  workspaceRole === "owner" && permissions.canManageSettings ? (
                     <SettingsNumberingPage />
                   ) : (
                     <Navigate to="/home" replace />
@@ -262,16 +262,7 @@ export default function App() {
                   )
                 }
               />
-              <Route
-                path="/settings/account"
-                element={
-                  permissions.canManageSettings ? (
-                    <SettingsAccountPage />
-                  ) : (
-                    <Navigate to="/home" replace />
-                  )
-                }
-              />
+              <Route path="/settings/account" element={<SettingsAccountPage />} />
               <Route
                 path="/settings/team"
                 element={
