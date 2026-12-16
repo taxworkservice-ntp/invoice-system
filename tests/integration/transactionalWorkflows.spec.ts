@@ -660,6 +660,55 @@ describe("transactional workflow RPCs", () => {
       expect(Number(movements[0].movement_value)).toBe(200);
     });
 
+    it("does not copy carton fields for a source line whose unit does not match carton_unit", async () => {
+      const item = await createItem(100, "Mismatch carton item");
+      const cust = await createCustomer();
+      const deal = await createDeal(cust.id);
+      const { doc: qt, lines } = await setupSourceDoc({
+        docType: "quotation",
+        customerId: cust.id,
+        dealId: deal.id,
+        lines: [
+          {
+            item_id: item.id,
+            item_name: "Mismatch carton item",
+            item_type: "product",
+            unit: "piece",
+            carton_unit: "ลัง",
+            qty_carton: 5,
+            unit_price: 10,
+            quantity: 2,
+            base_quantity: 20,
+            line_total: 20,
+          },
+        ],
+      });
+      const qtLine = lines[0];
+      const detailRows = buildPayload({
+        mode: "detail",
+        sources: [productSourceLine(qt, qtLine, 2)],
+      });
+      const created = await client.rpc("create_invoice_from_sources", {
+        p_user_id: getTestUserId(),
+        p_document: invoiceDocument(cust, deal),
+        p_lines: detailRows,
+        p_source_ids: [qt.id],
+      });
+      expect(created.error).toBeNull();
+      const record = Array.isArray(created.data) ? created.data[0] : created.data;
+      const storedLine = (await getLineItems(record.document_id)).find(
+        (line) => line.source_line_item_id === qtLine.id,
+      );
+      expect(Number(storedLine.base_quantity)).toBe(20);
+      expect(storedLine.qty_carton).toBeNull();
+      expect(storedLine.carton_unit).toBeNull();
+      expect((await getItem(item.id)).stock_count).toBe(80);
+      const movements = await getStockMovements(record.document_id, "auto_out");
+      expect(movements).toHaveLength(1);
+      expect(movements[0].qty_carton).toBeNull();
+      expect(movements[0].carton_unit).toBeNull();
+    });
+
     it("derives item_type from the source line for detail billing (ignores crafted service payload)", async () => {
       const item = await createItem(100, "Type item");
       const cust = await createCustomer();
@@ -1007,6 +1056,150 @@ describe("transactional workflow RPCs", () => {
       }
     });
 
+    it("skips deduction when a quotation was already deducted through a derived delivery note under delivery_note", async () => {
+      const item = await createItem(100, "Derived DN item");
+      const cust = await createCustomer();
+      const deal = await createDeal(cust.id);
+      const setTrigger = (trigger: "invoice" | "delivery_note") =>
+        client
+          .from("client_profiles")
+          .update({ stock_deduct_trigger: trigger })
+          .eq("user_id", getTestUserId());
+
+      try {
+        // Detail billing of a quotation whose derived DN already deducted.
+        await setTrigger("delivery_note");
+        const { doc: qt, lines: qtLines } = await setupSourceDoc({
+          docType: "quotation",
+          customerId: cust.id,
+          dealId: deal.id,
+          lines: [
+            {
+              item_id: item.id,
+              item_name: "Derived DN item",
+              item_type: "product",
+              unit: "piece",
+              unit_price: 10,
+              quantity: 5,
+              base_quantity: 5,
+              line_total: 50,
+            },
+          ],
+        });
+        const qtLine = qtLines[0];
+        const { doc: dn } = await setupSourceDoc({
+          docType: "delivery_note",
+          customerId: cust.id,
+          dealId: deal.id,
+          convertedFromId: qt.id,
+          lines: [
+            {
+              item_id: item.id,
+              item_name: "Derived DN item",
+              item_type: "product",
+              unit: "piece",
+              unit_price: 10,
+              quantity: 5,
+              base_quantity: 5,
+              line_total: 50,
+            },
+          ],
+        });
+        const dnDeduct = await client.rpc("deduct_stock_for_document", {
+          p_document_id: dn.id,
+          p_user_id: getTestUserId(),
+        });
+        expect(dnDeduct.error).toBeNull();
+        expect((await getItem(item.id)).stock_count).toBe(95);
+        expect(await getStockMovements(dn.id, "auto_out")).toHaveLength(1);
+
+        await setTrigger("invoice");
+        const detailRows = buildPayload({
+          mode: "detail",
+          sources: [productSourceLine(qt, qtLine, 5)],
+        });
+        const detailInvoice = await client.rpc("create_invoice_from_sources", {
+          p_user_id: getTestUserId(),
+          p_document: invoiceDocument(cust, deal),
+          p_lines: detailRows,
+          p_source_ids: [qt.id],
+        });
+        expect(detailInvoice.error).toBeNull();
+        const detailRecord = Array.isArray(detailInvoice.data)
+          ? detailInvoice.data[0]
+          : detailInvoice.data;
+        expect((await getItem(item.id)).stock_count).toBe(95); // not 90
+        expect(await getStockMovements(detailRecord.document_id, "auto_out")).toHaveLength(0);
+        expect((await getDocumentAdmin(qt.id)).status).toBe("converted");
+
+        // Reference-mode billing gets the same derived-DN guard.
+        await setTrigger("delivery_note");
+        const { doc: qt2, lines: qt2Lines } = await setupSourceDoc({
+          docType: "quotation",
+          customerId: cust.id,
+          dealId: deal.id,
+          lines: [
+            {
+              item_id: item.id,
+              item_name: "Derived DN item",
+              item_type: "product",
+              unit: "piece",
+              unit_price: 10,
+              quantity: 2,
+              base_quantity: 2,
+              line_total: 20,
+            },
+          ],
+        });
+        const { doc: dn2 } = await setupSourceDoc({
+          docType: "delivery_note",
+          customerId: cust.id,
+          dealId: deal.id,
+          convertedFromId: qt2.id,
+          lines: [
+            {
+              item_id: item.id,
+              item_name: "Derived DN item",
+              item_type: "product",
+              unit: "piece",
+              unit_price: 10,
+              quantity: 2,
+              base_quantity: 2,
+              line_total: 20,
+            },
+          ],
+        });
+        const dn2Deduct = await client.rpc("deduct_stock_for_document", {
+          p_document_id: dn2.id,
+          p_user_id: getTestUserId(),
+        });
+        expect(dn2Deduct.error).toBeNull();
+        expect((await getItem(item.id)).stock_count).toBe(93);
+        expect(await getStockMovements(dn2.id, "auto_out")).toHaveLength(1);
+
+        await setTrigger("invoice");
+        const refRows = buildPayload({
+          mode: "reference",
+          sources: [productSourceLine(qt2, qt2Lines[0], 2)],
+        });
+        const refInvoice = await client.rpc("create_invoice_from_sources", {
+          p_user_id: getTestUserId(),
+          p_document: invoiceDocument(cust, deal, { reference_full_coverage: true }),
+          p_lines: refRows,
+          p_source_ids: [qt2.id],
+        });
+        expect(refInvoice.error).toBeNull();
+        const refRecord = Array.isArray(refInvoice.data)
+          ? refInvoice.data[0]
+          : refInvoice.data;
+        expect((await getItem(item.id)).stock_count).toBe(93); // not 91
+        expect(await getStockMovements(refRecord.document_id, "auto_out")).toHaveLength(0);
+        expect((await getDocumentAdmin(qt2.id)).status).toBe("converted");
+      } finally {
+        await setTrigger("invoice");
+      }
+    });
+
     it("skips items from another workspace in stock deduction and never stores foreign item ids", async () => {
       const created = await admin.auth.admin.createUser({
         email: `testcompany-other-${Date.now()}@gmail.com`,
@@ -1077,6 +1270,13 @@ describe("transactional workflow RPCs", () => {
             sort_order: 1,
           },
         ]);
+
+        const unauthorized = await client.rpc("deduct_stock_for_document", {
+          p_document_id: invoice.id,
+          p_user_id: uid(),
+        });
+        expect(unauthorized.error).not.toBeNull();
+        expect(unauthorized.error!.message).toContain("Not authorized");
 
         const direct = await client.rpc("deduct_stock_for_document", {
           p_document_id: invoice.id,
@@ -2607,7 +2807,7 @@ describe("transactional workflow RPCs", () => {
   });
 
   describe("save_adjustment_note", () => {
-    async function setupPaidInvoice() {
+    async function setupPaidInvoice(opts: { deduct?: boolean } = {}) {
       const cust = await createCustomer();
       const deal = await createDeal(cust.id);
       const item = await createItem(100);
@@ -2639,6 +2839,13 @@ describe("transactional workflow RPCs", () => {
           sort_order: 0,
         },
       ]);
+      if (opts.deduct !== false) {
+        const { error } = await client.rpc("deduct_stock_for_document", {
+          p_document_id: inv.id,
+          p_user_id: getTestUserId(),
+        });
+        if (error) throw error;
+      }
       return { cust, deal, inv, item };
     }
 
@@ -2685,7 +2892,7 @@ describe("transactional workflow RPCs", () => {
       const cnId = typeof savedId === "string" ? savedId : (savedId as any)[0];
 
       expect((await getDocumentAdmin(cnId)).status).toBe("issued");
-      expect((await getItem(item.id)).stock_count).toBe(110); // stock returned in-RPC
+      expect((await getItem(item.id)).stock_count).toBe(100); // 100 - 10 deducted + 10 returned
 
       // Server-side over-credit guard: bypassing the client pre-check fails.
       const before = await countDocuments("credit_note");
@@ -2696,6 +2903,59 @@ describe("transactional workflow RPCs", () => {
       expect(over.error).not.toBeNull();
       expect(over.error!.message).toContain("เกินกว่าที่จะลดได้");
       expect(await countDocuments("credit_note")).toBe(before);
+    });
+
+    it("does not return stock when the referenced invoice never deducted", async () => {
+      const { cust, deal, inv, item } = await setupPaidInvoice({ deduct: false });
+      const stockBefore = (await getItem(item.id)).stock_count;
+      expect(stockBefore).toBe(100);
+
+      const unauthorized = await client.rpc("return_stock_for_credit_note", {
+        p_document_id: inv.id,
+        p_user_id: uid(),
+      });
+      expect(unauthorized.error).not.toBeNull();
+      expect(unauthorized.error!.message).toContain("Not authorized");
+
+      const { data: savedId, error } = await client.rpc("save_adjustment_note", {
+        p_user_id: getTestUserId(),
+        p_document: {
+          doc_type: "credit_note",
+          status: "issued",
+          deal_id: deal.id,
+          customer_id: cust.id,
+          doc_number: docNum("CN"),
+          issue_date: today(),
+          vat_registered: true,
+          vat_rate: 7,
+          wht_rate: 0,
+          subtotal: 100,
+          vat_amount: 7,
+          total_amount: 107,
+          wht_amount: 0,
+          net_payable: 107,
+          converted_from_id: inv.id,
+        },
+        p_lines: [
+          {
+            item_id: item.id,
+            item_name: "Widget",
+            item_type: "product",
+            unit: "piece",
+            unit_price: 10,
+            quantity: 10,
+            discount_percent: 0,
+            discount_amount: 0,
+            line_total: 100,
+            sort_order: 0,
+          },
+        ],
+      });
+      expect(error).toBeNull();
+      const cnId = typeof savedId === "string" ? savedId : (savedId as any)[0];
+      expect((await getDocumentAdmin(cnId)).status).toBe("issued");
+      expect((await getItem(item.id)).stock_count).toBe(stockBefore);
+      expect(await getStockMovements(cnId, "return_in")).toHaveLength(0);
     });
 
     it("saves and re-edits a draft without touching stock", async () => {

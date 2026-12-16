@@ -10,9 +10,10 @@
 -- manually adjusted since the invoice; any data correction is a separate
 -- owner-approved script after reviewing these rows.
 --
--- SECTION A — active source invoices with expected product deductions
---   but NO `auto_out` stock_movement on the invoice, for workspaces whose
---   current `stock_deduct_trigger = 'invoice'`.
+-- SECTION A — active source invoices (`invoice` or
+--   `tax_invoice_receipt`) with expected product deductions but NO
+--   `auto_out` stock_movement on the invoice, for workspaces whose current
+--   `stock_deduct_trigger = 'invoice'`.
 --   Expected product lines cover:
 --     • detail product invoice lines whose source line has a workspace item
 --       (item_id resolved from the source line, like the fixed RPC) or
@@ -20,19 +21,28 @@
 --       from the source line (partial billing scaled);
 --     • reference-mode summary rows (positive quantity, null
 --       source_line_item_id) expanded to the source document's workspace
---       product lines (one expansion per source).
---   Lines/ sources that already have an `auto_out` movement on the SOURCE
---   document (e.g. a DN sent under `delivery_note` before switching to
---   `invoice`) are excluded — those were correctly not deducted again.
+--       product lines (one expansion per source; JSON carries the summary
+--       `invoice_line_id` plus the `source_line_item_id`).
+--   A source is treated as already deducted when it has an ACTIVE `auto_out`
+--   movement (not reversed by a `return_in` whose parent_movement_id is that
+--   movement) OR, for a quotation, when any derived non-voided delivery note
+--   (`converted_from_id = quotation.id`) has an active `auto_out`. This
+--   mirrors the fixed deduct guard and avoids falsely reporting quotations
+--   whose DN already deducted under `delivery_note`.
+--   Partial-delivery caveat: if a quotation has any derived DN with active
+--   `auto_out`, this audit excludes the quotation (the fixed RPC also skips
+--   the whole quotation to avoid double deduction; the undelivered remainder
+--   may need owner-approved manual adjustment).
 --   Zero/voided/draft invoices and lines with no product item are ignored.
 --   If a workspace's trigger was changed after a missed invoice, remove the
 --   `current_stock_deduct_trigger = 'invoice'` predicate below to review it
 --   too (current trigger is shown on every row).
 --
--- SECTION B — pre-fix source invoice detail lines with `item_id IS NULL`
---   while the referenced source line HAS a catalog item. These are the
---   historical lines the Phase 2 RPC now populates; useful to scope an
---   owner-approved backfill/follow-up. Read-only.
+-- SECTION B — pre-fix source invoice / tax-invoice-receipt detail lines with
+--   `item_id IS NULL` while the referenced source line HAS a catalog item.
+--   These are the historical lines the Phase 2 RPC now populates; useful to
+--   scope an owner-approved backfill/follow-up. All document statuses are
+--   intentionally shown (filter by `invoice_status` if desired). Read-only.
 -- ============================================================
 
 
@@ -43,7 +53,7 @@ with active_invoices as (
   select d.id, d.user_id, d.doc_number, d.status, d.issue_date,
          d.customer_id, d.deal_id
   from public.documents d
-  where d.doc_type = 'invoice'
+  where d.doc_type in ('invoice', 'tax_invoice_receipt')
     and d.status not in ('draft', 'voided')
 ),
 expected_lines as (
@@ -53,6 +63,7 @@ expected_lines as (
   select
     li.document_id as invoice_id,
     li.id as invoice_line_id,
+    coalesce(src.id, li.source_line_item_id) as source_line_item_id,
     case when src.id is not null then src.item_id else li.item_id end as item_id,
     li.source_document_id,
     li.quantity as billed_quantity,
@@ -89,6 +100,31 @@ expected_lines as (
       select 1 from public.stock_movements sm
       where sm.document_id = li.source_document_id
         and sm.movement_type = 'auto_out'
+        and not exists (
+          select 1 from public.stock_movements rev
+          where rev.parent_movement_id = sm.id
+            and rev.movement_type = 'return_in'
+        )
+    )
+    and not exists (
+      select 1
+      from public.documents src_doc
+      join public.documents dn
+        on dn.user_id = inv.user_id
+       and dn.doc_type = 'delivery_note'
+       and dn.converted_from_id = src_doc.id
+       and dn.status <> 'voided'
+      join public.stock_movements sm
+        on sm.document_id = dn.id
+       and sm.movement_type = 'auto_out'
+      where src_doc.id = li.source_document_id
+        and src_doc.user_id = inv.user_id
+        and src_doc.doc_type = 'quotation'
+        and not exists (
+          select 1 from public.stock_movements rev
+          where rev.parent_movement_id = sm.id
+            and rev.movement_type = 'return_in'
+        )
     )
 
   union all
@@ -97,6 +133,7 @@ expected_lines as (
   select
     li.document_id as invoice_id,
     li.id as invoice_line_id,
+    null::uuid as source_line_item_id,
     li.item_id,
     null::uuid as source_document_id,
     li.quantity as billed_quantity,
@@ -110,10 +147,12 @@ expected_lines as (
   union all
 
   -- Reference-mode summary rows expanded to source product lines
-  -- (deduped to the first positive summary row per source).
+  -- (deduped to the first positive summary row per source). The invoice line
+  -- id is the summary row; source_line_item_id identifies the expanded line.
   select
     li.document_id as invoice_id,
-    src.id as invoice_line_id,
+    li.id as invoice_line_id,
+    src.id as source_line_item_id,
     src.item_id,
     li.source_document_id,
     src.quantity as billed_quantity,
@@ -146,6 +185,31 @@ expected_lines as (
       select 1 from public.stock_movements sm
       where sm.document_id = li.source_document_id
         and sm.movement_type = 'auto_out'
+        and not exists (
+          select 1 from public.stock_movements rev
+          where rev.parent_movement_id = sm.id
+            and rev.movement_type = 'return_in'
+        )
+    )
+    and not exists (
+      select 1
+      from public.documents quote_doc
+      join public.documents dn
+        on dn.user_id = inv.user_id
+       and dn.doc_type = 'delivery_note'
+       and dn.converted_from_id = quote_doc.id
+       and dn.status <> 'voided'
+      join public.stock_movements sm
+        on sm.document_id = dn.id
+       and sm.movement_type = 'auto_out'
+      where quote_doc.id = li.source_document_id
+        and quote_doc.user_id = inv.user_id
+        and quote_doc.doc_type = 'quotation'
+        and not exists (
+          select 1 from public.stock_movements rev
+          where rev.parent_movement_id = sm.id
+            and rev.movement_type = 'return_in'
+        )
     )
 ),
 resolved_expected as (
@@ -173,12 +237,16 @@ select
   jsonb_agg(
     jsonb_build_object(
       'invoice_line_id', re.invoice_line_id,
+      'source_line_item_id', re.source_line_item_id,
       'source_document_id', re.source_document_id,
       'item_id', re.item_id,
       'billed_quantity', re.billed_quantity,
       'expected_base_qty', re.expected_base_qty
     )
-    order by re.source_document_id nulls last, re.invoice_line_id
+    order by
+      re.source_document_id nulls last,
+      re.invoice_line_id,
+      re.source_line_item_id nulls last
   ) as expected_lines
 from active_invoices inv
 join resolved_expected re on re.invoice_id = inv.id
@@ -250,7 +318,7 @@ left join public.items src_item
   on src_item.id = src_line.item_id
  and src_item.user_id = d.user_id
 left join public.client_profiles cp on cp.user_id = d.user_id
-where d.doc_type = 'invoice'
+where d.doc_type in ('invoice', 'tax_invoice_receipt')
   and li.source_line_item_id is not null
   and li.item_id is null
   and src_item.id is not null

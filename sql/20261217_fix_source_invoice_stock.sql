@@ -15,11 +15,17 @@
 --      could touch another workspace's item), and reference-mode source
 --      invoices never deducted stock.
 --   4. Switching `stock_deduct_trigger` from `delivery_note` to `invoice`
---      after a DN was already deducted must not deduct the source again.
+--      after a DN was already deducted must not deduct the source again —
+--      including when the source is a quotation whose derived delivery note
+--      already deducted under `delivery_note`.
 --   5. Detail-mode credit notes for source invoices need the invoice line's
 --      `base_quantity` (and workspace-scoped item lookup) to return stock
---      correctly. Reference-mode credit notes remain a documented limitation
---      (see footer).
+--      correctly, but must not return stock when the referenced invoice has
+--      no active `auto_out` deduction. Reference-mode credit notes remain a
+--      documented limitation (see footer).
+--   6. Both stock RPCs accepted a caller-supplied `p_user_id` without
+--      checking workspace membership; both now raise 'Not authorized' unless
+--      the caller belongs to that workspace.
 --
 -- WHAT THIS MIGRATION DOES
 --   1. `create_invoice_from_sources` — same signature / result shape / ACL.
@@ -48,37 +54,52 @@
 --          base quantity or zero quantity), the billed quantity is stored.
 --          Manual rows keep the payload value.
 --        • For a detail source row, `qty_carton` and `carton_unit` are
---          derived from the source line: meaningful positive source
---          `qty_carton` on a carton line (positive source quantity and a
---          carton unit) is copied exactly at full quantity and scaled
+--          derived from the source line only for a genuine carton line:
+--          meaningful positive source `qty_carton`, positive source quantity,
+--          non-blank `carton_unit`, AND `source.unit = source.carton_unit`.
+--          The count is copied exactly at full quantity and scaled
 --          proportionally (`round(source.qty_carton * billed_qty /
---          source.quantity, 3)`) when partial; non-carton / zero / null
---          source carton fields fall back to null instead of trusting the
---          payload. Manual rows keep the payload values.
+--          source.quantity, 3)`) when partial; anything else falls back to
+--          null for both fields instead of trusting the payload. Manual rows
+--          keep the payload values.
 --   2. `deduct_stock_for_document` — same signature / return shape / ACL:
 --        • Trigger gate and per-document `auto_out` idempotency unchanged.
---        • Document must belong to `p_user_id`; every `items` select/update
---          is scoped by `user_id = p_user_id`. An item that is missing or
---          belongs to another workspace is skipped (no update, no movement).
+--        • Requires `is_client_workspace_member(p_user_id)`; document must
+--          belong to `p_user_id`; every `items` select/update is scoped by
+--          `user_id = p_user_id`. An item that is missing or belongs to
+--          another workspace is skipped (no update, no movement).
 --        • Normal product detail lines deduct as before, but a line whose
---          `source_document_id` already has an `auto_out` movement is
---          skipped (prevents double deduction after a trigger switch from
+--          `source_document_id` already has an ACTIVE `auto_out` movement is
+--          skipped. "Active" excludes an `auto_out` reversed by a `return_in`
+--          with `parent_movement_id = auto_out.id` (the existing
+--          restore-on-void scheme). For a quotation source, a derived
+--          non-voided delivery note (`converted_from_id = quotation.id`)
+--          carrying an active `auto_out` also marks the quotation as already
+--          deducted (prevents double deduction after switching from
 --          `delivery_note` to `invoice`).
 --        • Reference-mode source rows (`source_document_id` set,
 --          `source_line_item_id` null, positive quantity) expand to every
 --          product line of their source document and deduct those base
 --          quantities once per source document per invoice (duplicate
---          summary rows are deduped). A source already carrying an
---          `auto_out` movement is skipped here too. Source lines use the
+--          summary rows are deduped). The same active-source and
+--          quotation→derived-DN checks apply here too. Source lines use the
 --          same workspace item check, cost math, clamping and warning shape
 --          (`itemName`, `requested`, `available`, `unit`) as detail lines.
+--        • Partial-delivery edge: if a quotation has ANY derived non-voided
+--          DN with active `auto_out`, the whole quotation source is skipped
+--          to guarantee no double deduction; the undelivered remainder may
+--          then be under-deducted and needs manual/owner adjustment (no
+--          complex allocation is invented here).
 --        • Only positive base quantities are deducted; warnings/cost math
 --          and `auto_out` movement fields are otherwise unchanged.
 --   3. `return_stock_for_credit_note` + `save_adjustment_note` (same
 --      signatures / ACL, latest bodies otherwise preserved):
---        • `return_stock_for_credit_note` verifies the document belongs to
---          the workspace and scopes its items select/update by
---          `user_id = p_user_id`.
+--        • `return_stock_for_credit_note` requires workspace membership,
+--          verifies the document belongs to the workspace, scopes its items
+--          select/update by `user_id = p_user_id`, and returns stock only
+--          when the referenced invoice (`converted_from_id`, invoice or
+--          tax_invoice_receipt) has an ACTIVE `auto_out` movement. A credit
+--          note for an invoice that never deducted returns nothing.
 --        • `save_adjustment_note` stores the caller-supplied
 --          `base_quantity` (falling back to `quantity` for older clients)
 --          and validates manual credit-note `item_id`s against the
@@ -94,9 +115,11 @@
 --   2. The server-side derivation works with the current Phase 1 client
 --      (which sends `item_id: null` for source/manual rows), so the SQL can
 --      be applied before or after deploying the updated client. Deploy the
---      updated client (CreditNoteForm sends `base_quantity`; helper
---      `scaleBaseQuantity`) to get correct carton credit-note returns; old
---      clients still work and fall back to `base_quantity = quantity`.
+--      updated client (CreditNoteForm sends `base_quantity`; helpers
+--      `baseQuantityState` / `applyQuantityChange` keep the original
+--      per-unit ratio across zero/cleared keystrokes) to get correct carton
+--      credit-note returns; old clients still work and fall back to
+--      `base_quantity = quantity`.
 --   3. Run `sql/20261217_audit_source_invoice_stock.sql` (read-only) to
 --      review historical source invoices missing `auto_out` and pre-fix
 --      source invoice lines with null `item_id`. Do not auto-fix historical
@@ -113,13 +136,27 @@
 --   2. Function rollback does NOT undo stock movements or line fields
 --      already written by the fixed functions. Review the audit first.
 --
--- KNOWN LIMITATION (credit notes)
---   Reference-mode invoice rows are single service summary lines with
---   `item_id = null` and no `source_line_item_id`. A credit note copies that
---   summary row, so `return_stock_for_credit_note` skips it (no product
---   identity). Safely returning stock for a partially edited reference
---   credit note needs a product decision / source-line mapping; track as a
---   follow-up rather than guessing in this stock-deduction phase.
+-- KNOWN LIMITATIONS / CLIENT DIVERGENCE
+--   1. Reference-mode credit notes: reference invoice rows are single
+--      service summary lines with `item_id = null` and no
+--      `source_line_item_id`. A credit note copies that summary row, so
+--      `return_stock_for_credit_note` skips it (no product identity).
+--      Safely returning stock for a partially edited reference credit note
+--      needs a product decision / source-line mapping; track as a follow-up
+--      rather than guessing in this stock-deduction phase.
+--   2. Client `deductStockOnDocumentSent` (`src/lib/stock.ts`) now skips
+--      lines whose source document (or derived non-voided DN for a quotation
+--      source) already has an active `auto_out`, matching the server guard
+--      for copied/recreated draft detail lines. It still does NOT expand
+--      reference-mode summary rows and does not server-validate item
+--      workspace beyond RLS; recreated reference-mode draft invoices still
+--      deduct nothing client-side. Normal RPC-created source invoices are
+--      created already `sent` in the RPC and never take the client deduct
+--      path.
+--   3. Partial-delivery edge from the quotation→derived-DN guard: direct
+--      quotation billing skips the whole quotation when any derived
+--      non-voided DN has active `auto_out`; undelivered remainder may need
+--      manual stock adjustment until an allocation design is approved.
 -- ============================================================
 
 
@@ -148,6 +185,10 @@ declare
   v_warnings jsonb := '[]'::jsonb;
   v_reason text;
 begin
+  if not public.is_client_workspace_member(p_user_id) then
+    raise exception 'Not authorized';
+  end if;
+
   select coalesce(stock_deduct_trigger, 'invoice')
     into v_trigger
   from public.client_profiles
@@ -184,9 +225,14 @@ begin
   --  • reference-mode summary rows (source_document_id set,
   --    source_line_item_id null, positive quantity) expand to every product
   --    line of their source document, once per source document per invoice.
-  -- A source document that already has an `auto_out` movement (e.g. a DN
-  -- sent while the trigger was 'delivery_note') is skipped so switching to
-  -- the 'invoice' trigger cannot deduct the same stock a second time.
+  -- A source document that already has an ACTIVE `auto_out` movement (one
+  -- not reversed by a `return_in` with parent_movement_id = its id) is
+  -- skipped. For a quotation source, a derived non-voided delivery note
+  -- (`converted_from_id = quotation.id`) with an active `auto_out` also
+  -- counts as the quotation already being deducted (e.g. a DN sent under
+  -- `delivery_note` before the workspace switched to `invoice`). This can
+  -- under-deduct the undelivered remainder on partial deliveries — the
+  -- conservative choice is to never deduct the same stock twice.
   for v_deduct_line in
     select
       li.sort_order,
@@ -207,13 +253,35 @@ begin
         and li.source_line_item_id is null
         and coalesce(li.quantity, 0) > 0
       )
-      and (
-        li.source_document_id is null
-        or not exists (
-          select 1 from public.stock_movements sm
-          where sm.document_id = li.source_document_id
-            and sm.movement_type = 'auto_out'
-        )
+      and not exists (
+        select 1 from public.stock_movements sm
+        where sm.document_id = li.source_document_id
+          and sm.movement_type = 'auto_out'
+          and not exists (
+            select 1 from public.stock_movements rev
+            where rev.parent_movement_id = sm.id
+              and rev.movement_type = 'return_in'
+          )
+      )
+      and not exists (
+        select 1
+        from public.documents src_doc
+        join public.documents dn
+          on dn.user_id = p_user_id
+         and dn.doc_type = 'delivery_note'
+         and dn.converted_from_id = src_doc.id
+         and dn.status <> 'voided'
+        join public.stock_movements sm
+          on sm.document_id = dn.id
+         and sm.movement_type = 'auto_out'
+        where src_doc.id = li.source_document_id
+          and src_doc.user_id = p_user_id
+          and src_doc.doc_type = 'quotation'
+          and not exists (
+            select 1 from public.stock_movements rev
+            where rev.parent_movement_id = sm.id
+              and rev.movement_type = 'return_in'
+          )
       )
     union all
     select
@@ -257,6 +325,31 @@ begin
         select 1 from public.stock_movements sm
         where sm.document_id = li.source_document_id
           and sm.movement_type = 'auto_out'
+          and not exists (
+            select 1 from public.stock_movements rev
+            where rev.parent_movement_id = sm.id
+              and rev.movement_type = 'return_in'
+          )
+      )
+      and not exists (
+        select 1
+        from public.documents quote_doc
+        join public.documents dn
+          on dn.user_id = p_user_id
+         and dn.doc_type = 'delivery_note'
+         and dn.converted_from_id = quote_doc.id
+         and dn.status <> 'voided'
+        join public.stock_movements sm
+          on sm.document_id = dn.id
+         and sm.movement_type = 'auto_out'
+        where quote_doc.id = li.source_document_id
+          and quote_doc.user_id = p_user_id
+          and quote_doc.doc_type = 'quotation'
+          and not exists (
+            select 1 from public.stock_movements rev
+            where rev.parent_movement_id = sm.id
+              and rev.movement_type = 'return_in'
+          )
       )
     order by sort_order, line_id
   loop
@@ -656,16 +749,18 @@ begin
     coalesce((line->>'discount_amount')::numeric, 0),
     -- Detail source rows derive the carton count from the source line:
     -- full quantity copies source.qty_carton exactly; partial quantity scales
-    -- it proportionally. Non-carton / null / zero source carton data falls
-    -- back to null rather than trusting the payload. Manual rows keep the
-    -- payload value.
+    -- it proportionally. Only a genuine carton line (source qty_carton > 0,
+    -- positive source quantity, carton_unit present, and source unit equal to
+    -- carton_unit) qualifies; everything else falls back to null rather than
+    -- trusting the payload. Manual rows keep the payload value.
     case
       when src_line.id is not null then
         case
           when src_line.qty_carton is not null
                and src_line.qty_carton > 0
                and coalesce(src_line.quantity, 0) > 0
-               and nullif(btrim(coalesce(src_line.carton_unit, '')), '') is not null then
+               and nullif(btrim(coalesce(src_line.carton_unit, '')), '') is not null
+               and src_line.unit = src_line.carton_unit then
             case
               when coalesce((line->>'quantity')::numeric, 0) = src_line.quantity
                 then src_line.qty_carton
@@ -681,7 +776,16 @@ begin
       else (line->>'qty_carton')::numeric
     end,
     case
-      when src_line.id is not null then src_line.carton_unit
+      when src_line.id is not null then
+        case
+          when src_line.qty_carton is not null
+               and src_line.qty_carton > 0
+               and coalesce(src_line.quantity, 0) > 0
+               and nullif(btrim(coalesce(src_line.carton_unit, '')), '') is not null
+               and src_line.unit = src_line.carton_unit then
+            src_line.carton_unit
+          else null
+        end
       else nullif(line->>'carton_unit', '')
     end,
     coalesce((line->>'line_total')::numeric, 0),
@@ -817,13 +921,43 @@ declare
   v_move_value numeric;
   v_new_value numeric;
 begin
-  select doc_number, user_id into v_doc
+  if not public.is_client_workspace_member(p_user_id) then
+    raise exception 'Not authorized';
+  end if;
+
+  select doc_number, user_id, converted_from_id into v_doc
   from public.documents
   where id = p_document_id;
   if not found then
     return;
   end if;
   if v_doc.user_id <> p_user_id then
+    return;
+  end if;
+
+  -- Credit notes only return stock that the referenced invoice actually
+  -- deducted. Require an ACTIVE auto_out movement on that invoice (not
+  -- reversed by a `return_in` with parent_movement_id = movement id), so an
+  -- invoice created/skipped under the wrong trigger cannot create stock.
+  if v_doc.converted_from_id is null then
+    return;
+  end if;
+  if not exists (
+    select 1
+    from public.documents inv
+    join public.stock_movements sm
+      on sm.document_id = inv.id
+     and sm.movement_type = 'auto_out'
+     and not exists (
+       select 1
+       from public.stock_movements rev
+       where rev.parent_movement_id = sm.id
+         and rev.movement_type = 'return_in'
+     )
+    where inv.id = v_doc.converted_from_id
+      and inv.user_id = p_user_id
+      and inv.doc_type in ('invoice', 'tax_invoice_receipt')
+  ) then
     return;
   end if;
 

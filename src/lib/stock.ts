@@ -128,6 +128,73 @@ function nextAverageCost(stockCount: number, stockValue: number): number {
   return round2(stockValue / stockCount);
 }
 
+async function activeAutoOutDocumentIds(documentIds: string[]): Promise<Set<string>> {
+  const ids = Array.from(new Set(documentIds.filter(Boolean)));
+  if (ids.length === 0) return new Set();
+
+  const { data: movements, error } = await supabase
+    .from("stock_movements")
+    .select("id, document_id")
+    .in("document_id", ids)
+    .eq("movement_type", "auto_out");
+  if (error) throw error;
+  const rows = (movements || []) as Array<{ id: string; document_id: string | null }>;
+  if (rows.length === 0) return new Set();
+
+  const { data: reversals, error: reversalError } = await supabase
+    .from("stock_movements")
+    .select("parent_movement_id")
+    .in("parent_movement_id", rows.map((row) => row.id))
+    .eq("movement_type", "return_in");
+  if (reversalError) throw reversalError;
+  const reversedIds = new Set(
+    (reversals || []).map((row: any) => row.parent_movement_id).filter(Boolean),
+  );
+
+  return new Set(
+    rows
+      .filter((row) => row.document_id && !reversedIds.has(row.id))
+      .map((row) => row.document_id as string),
+  );
+}
+
+/**
+ * Mirror the server's source-already-deducted guard for copied/recreated
+ * draft source invoices: skip a line whose source document has an active
+ * `auto_out`, or whose source is a quotation with an active derived
+ * non-voided delivery note deduction. Reference-mode summary rows are still
+ * not expanded client-side (documented divergence).
+ */
+async function sourceAlreadyDeducted(sourceDocumentId: string): Promise<boolean> {
+  const { data: sourceDoc, error } = await supabase
+    .from("documents")
+    .select("doc_type")
+    .eq("id", sourceDocumentId)
+    .maybeSingle();
+  if (error) throw error;
+  if (!sourceDoc) return false;
+
+  if ((await activeAutoOutDocumentIds([sourceDocumentId])).has(sourceDocumentId)) {
+    return true;
+  }
+
+  if (sourceDoc.doc_type === "quotation") {
+    const { data: dns, error: dnError } = await supabase
+      .from("documents")
+      .select("id")
+      .eq("converted_from_id", sourceDocumentId)
+      .eq("doc_type", "delivery_note")
+      .neq("status", "voided");
+    if (dnError) throw dnError;
+    const dnIds = (dns || []).map((dn: any) => dn.id as string);
+    if (dnIds.length > 0 && (await activeAutoOutDocumentIds(dnIds)).size > 0) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 export async function deductStockOnDocumentSent(
   documentId: string,
   userId: string,
@@ -173,9 +240,20 @@ export async function deductStockOnDocumentSent(
 
   const warnings: StockWarning[] = [];
   let movementCreated = false;
+  const sourceDeductedCache = new Map<string, boolean>();
 
   for (const li of lineItems) {
     if (li.item_type !== "product" || !li.item_id) continue;
+
+    if (li.source_document_id) {
+      if (!sourceDeductedCache.has(li.source_document_id)) {
+        sourceDeductedCache.set(
+          li.source_document_id,
+          await sourceAlreadyDeducted(li.source_document_id),
+        );
+      }
+      if (sourceDeductedCache.get(li.source_document_id)) continue;
+    }
 
     const { data: item } = await supabase
       .from("items")

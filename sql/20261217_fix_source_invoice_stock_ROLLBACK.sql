@@ -12,18 +12,20 @@
 --       from sql/20260903_po_task_propagation.sql:169-368 (latest prior body)
 --
 -- This removes:
---   - source-line item_id / scaled base_quantity derivation in
---     create_invoice_from_sources;
---   - workspace scoping, source auto_out guards and reference-mode stock
+--   - source-line item_id / item_type / base_quantity / qty_carton /
+--     carton_unit derivation in create_invoice_from_sources;
+--   - workspace membership auth, item/document workspace scoping, active
+--     source/derived-quotation-DN auto_out guards and reference-mode stock
 --     expansion in deduct_stock_for_document;
---   - credit-note base_quantity preservation / workspace item scoping in
---     save_adjustment_note and return_stock_for_credit_note.
+--   - credit-note base_quantity preservation, workspace item scoping and
+--     referenced-invoice active-auto_out return gate in save_adjustment_note
+--     and return_stock_for_credit_note.
 --
 -- APPLY / ROLLBACK ORDER
 --   1. Run this whole file manually in the Supabase SQL editor.
 --   2. Optionally roll back the deployed client (CreditNoteForm
---      base_quantity payload and scaleBaseQuantity helper). Older SQL
---      safely ignores the extra client field.
+--      base_quantity payload and baseQuantityState/applyQuantityChange
+--      helpers). Older SQL safely ignores the extra client field.
 --   3. Function rollback does NOT undo stock_movements or invoice line
 --      item_id/base_quantity values already written by the forward
 --      migration. Review sql/20261217_audit_source_invoice_stock.sql
