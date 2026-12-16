@@ -17,6 +17,7 @@ import { Spinner } from "../ui/Spinner";
 import { resolveDocNumber } from "../../lib/docNumber";
 import { isRefSummaryLine } from "../../lib/refSummary";
 import { businessTodayString } from "../../lib/devDate";
+import { scaleBaseQuantity } from "../../lib/baseQuantity";
 import { calculateLineAmounts, calculateTax } from "../../lib/tax";
 import { returnStockOnCreditNoteIssued } from "../../lib/stock";
 import { useDocDate } from "../YearEraProvider";
@@ -49,6 +50,8 @@ interface CreditItem {
   unit: string;
   unitPrice: number;
   quantity: number;
+  /** Base-unit quantity returned to stock (carton conversions preserved). */
+  baseQuantity: number;
   discountPercent: number;
   lineTotal: number;
 }
@@ -213,6 +216,7 @@ export function CreditNoteForm({
           unit: l.unit,
           unitPrice: l.unit_price,
           quantity: l.quantity,
+          baseQuantity: Number(l.base_quantity ?? l.quantity) || 0,
           discountPercent: l.discount_percent || 0,
           lineTotal: l.line_total,
         })),
@@ -252,6 +256,7 @@ export function CreditNoteForm({
           unit: l.unit,
           unitPrice: l.unit_price,
           quantity: l.quantity,
+          baseQuantity: Number(l.base_quantity ?? l.quantity) || 0,
           discountPercent: l.discount_percent || 0,
           lineTotal: l.line_total,
         })),
@@ -317,7 +322,15 @@ export function CreditNoteForm({
       prev.map((it) => {
         if (it.key !== key) return it;
         const updated = { ...it };
-        if (field === "quantity") updated.quantity = parseFloat(value) || 0;
+        if (field === "quantity") {
+          const nextQuantity = parseFloat(value) || 0;
+          updated.baseQuantity = scaleBaseQuantity(
+            updated.quantity,
+            updated.baseQuantity,
+            nextQuantity,
+          );
+          updated.quantity = nextQuantity;
+        }
         if (field === "unitPrice") updated.unitPrice = parseFloat(value) || 0;
         if (field === "unit") updated.unit = value;
         if (field === "discountPercent") updated.discountPercent = parseFloat(value) || 0;
@@ -350,6 +363,7 @@ export function CreditNoteForm({
         unit: cat.base_unit,
         unitPrice: cat.unit_price,
         quantity: 1,
+        baseQuantity: 1,
         discountPercent: 0,
         lineTotal: cat.unit_price,
       },
@@ -428,6 +442,7 @@ export function CreditNoteForm({
           unit: it.unit,
           unit_price: it.unitPrice,
           quantity: it.quantity,
+          base_quantity: it.baseQuantity,
           discount_percent: it.discountPercent,
           discount_amount: lineCalc.discountAmount,
           line_total: lineCalc.lineTotal,
