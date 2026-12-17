@@ -19,6 +19,7 @@ import { resolvePayrollTabsVisibility } from "../../lib/payroll/visibility";
 import { Modal } from "../ui/Modal";
 import { Button } from "../ui/Button";
 import { supabase } from "../../lib/supabase";
+import { isNavItemActive } from "../../lib/navActive";
 
 const LOGOUT_PATH = "__logout__";
 
@@ -66,7 +67,7 @@ export function BottomNav() {
   const allItems = [...navItems, { label: "ออกจากระบบ", path: LOGOUT_PATH }];
 
   function isActive(path: string) {
-    return location.pathname.startsWith(path);
+    return isNavItemActive(location.pathname, path);
   }
 
   const needsOverflow = allItems.length > MAX_VISIBLE;

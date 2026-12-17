@@ -23,6 +23,8 @@ export interface DnSectionCardProps {
   itemCount: number;
   /** All item rows under the section (named or unnamed) — drives auto-expand. */
   rowCount?: number;
+  /** Whether the section body currently renders at least one visible item row. */
+  hasVisibleRows?: boolean;
   onAddItem?: () => void;
   addItemLabel?: string;
   children?: ReactNode;
@@ -48,6 +50,7 @@ export function DnSectionCard({
   sectionNumber,
   itemCount,
   rowCount,
+  hasVisibleRows,
   onAddItem,
   addItemLabel = "เพิ่มรายการใน SO นี้",
   children,
@@ -55,6 +58,7 @@ export function DnSectionCard({
   const [collapsed, setCollapsed] = useState(false);
   const bodyId = useId();
   const effectiveRowCount = rowCount ?? itemCount;
+  const visibleRows = hasVisibleRows ?? effectiveRowCount > 0;
   const previousRowCount = useRef(effectiveRowCount);
   const headingLabel = value.trim() || sectionNumber || "";
 
@@ -158,7 +162,7 @@ export function DnSectionCard({
             ) : null}
           </div>
 
-          {warnEmpty ? (
+          {warnEmpty && (visibleRows || collapsed) ? (
             <p className="mt-2 text-label leading-4 font-medium text-warning-text">
               ยังไม่มีรายการที่ส่งในหัวข้อนี้ — ใส่จำนวนส่งหรือลบหัวข้อนี้
             </p>
@@ -168,6 +172,11 @@ export function DnSectionCard({
         {!collapsed ? (
           <div id={bodyId} className="space-y-2 p-2.5 sm:p-3">
             {children}
+            {warnEmpty && !visibleRows ? (
+              <p className="rounded-control border border-dashed border-card-border px-3 py-4 text-center text-label text-ink-400">
+                ยังไม่มีรายการที่ส่งในหัวข้อนี้ — ใส่จำนวนส่งหรือลบหัวข้อนี้
+              </p>
+            ) : null}
             {onAddItem ? (
               <button
                 type="button"

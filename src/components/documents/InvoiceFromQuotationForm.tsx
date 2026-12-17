@@ -910,7 +910,7 @@ export function InvoiceFromQuotationForm() {
           </div>
         )}
 
-        <div className="space-y-4">
+        <div className="space-y-4 pb-28">
           <div className="lg:hidden">
             <FormProgress steps={guideSteps} onSelect={scrollToId} />
           </div>

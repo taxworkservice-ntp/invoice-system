@@ -328,3 +328,23 @@ export function computeDealCompletionStats<T extends FinancialsDocLike>(
     docCount: nonVoided.length,
   };
 }
+
+export type FinancialSummaryBadgeTone = "neutral" | "warning" | "success";
+
+/**
+ * Deal-page financial summary badge. No collection document yet (quotation /
+ * delivery note only) must never read as "paid in full" — it stays neutral.
+ * Once a collection document exists, an outstanding balance is amber and a
+ * fully settled one is green.
+ */
+export function getFinancialSummaryBadge(
+  summary: Pick<DealFinancialSummary, "hasCollectionDoc" | "outstanding">,
+): { label: string; tone: FinancialSummaryBadgeTone } {
+  if (!summary.hasCollectionDoc) {
+    return { label: "ยังไม่มีเอกสารเรียกเก็บ", tone: "neutral" };
+  }
+  if (summary.outstanding > 0) {
+    return { label: "ยังมียอดค้าง", tone: "warning" };
+  }
+  return { label: "รับครบแล้ว", tone: "success" };
+}

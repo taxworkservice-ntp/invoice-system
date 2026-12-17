@@ -942,7 +942,7 @@ export function BillingNoteForm({ dealId, documentId, initialCustomerId }: Billi
                     }}
                   />
                   {!existingDocument?.doc_number && (
-                    <span className="text-label text-ink-500">ร่าง — ยังไม่มีเลขที่</span>
+                    <span className="text-label text-ink-500">ยังไม่มีเลขที่</span>
                   )}
                 </div>
               </div>

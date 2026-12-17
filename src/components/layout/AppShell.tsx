@@ -27,6 +27,7 @@ import { supabase } from "../../lib/supabase";
 import { Modal } from "../ui/Modal";
 import { Button } from "../ui/Button";
 import { contentClass, type ContentProfile } from "../../design/tokens";
+import { isNavItemActive } from "../../lib/navActive";
 import type { ClientMemberRole, ClientProfile } from "../../types";
 
 const iconMap: Record<string, React.ReactNode> = {
@@ -153,7 +154,7 @@ export function AppShell({
   }
 
   function isActive(path: string) {
-    return location.pathname.startsWith(path);
+    return isNavItemActive(location.pathname, path);
   }
 
   const roleLabel = workspaceRole ? WORKSPACE_ROLE_LABELS[workspaceRole] : "Workspace";

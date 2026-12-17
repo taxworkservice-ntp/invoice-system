@@ -35,12 +35,12 @@ const SURFACES = {
   },
   secondary: {
     card: "border-primary-border bg-primary-soft hover:border-primary",
-    title: "text-ink-900",
-    body: "text-ink-500",
-    facts: "text-ink-700",
+    title: "text-primary-deep",
+    body: "text-ink-600",
+    facts: "text-ink-800",
     icon: "bg-white text-primary-deep",
     tag: "bg-white text-primary-deep",
-    arrow: "text-ink-300 group-hover:text-primary",
+    arrow: "text-primary/70 group-hover:text-primary",
   },
 } as const;
 
@@ -92,7 +92,7 @@ function OptionCard({ option, dividerBefore }: { option: NextStepOption; divider
         onClick={option.onClick}
         disabled={option.loading}
         aria-busy={option.loading || undefined}
-        className={`group flex w-full items-start gap-3 rounded-card border px-4 py-3 text-left transition-colors active:translate-y-[1px] disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 focus-visible:ring-offset-2 ${surface.card}`}
+        className={`group flex h-full w-full items-start gap-3 rounded-card border px-4 py-3 text-left transition-colors active:translate-y-[1px] disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 focus-visible:ring-offset-2 ${surface.card}`}
       >
         <span
           className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-control ${surface.icon}`}

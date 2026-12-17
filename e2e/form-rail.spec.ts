@@ -10,9 +10,18 @@ test.describe("deal form — guide rail on every mode", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
   const expected: { type: string; steps: string[] }[] = [
-    { type: "quotation", steps: ["ลูกค้า", "วันที่", "รายการ"] },
-    { type: "invoice", steps: ["ลูกค้า", "วันที่", "รายการ"] },
-    { type: "utility_bill", steps: ["ลูกค้า", "รอบบิล", "รายการ"] },
+    {
+      type: "quotation",
+      steps: ["ลูกค้า", "วันที่", "รายการ", "รายละเอียดเพิ่มเติม", "ตรวจสอบและบันทึก"],
+    },
+    {
+      type: "invoice",
+      steps: ["ลูกค้า", "วันที่", "รายการ", "รายละเอียดเพิ่มเติม", "ตรวจสอบและบันทึก"],
+    },
+    {
+      type: "utility_bill",
+      steps: ["ลูกค้า", "รอบบิล", "รายการ", "รายละเอียดเพิ่มเติม", "ตรวจสอบและบันทึก"],
+    },
   ];
 
   for (const { type, steps } of expected) {
