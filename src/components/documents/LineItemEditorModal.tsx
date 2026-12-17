@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { AlertTriangle, ChevronRight, Eye, EyeOff, History } from "lucide-react";
 import { Modal } from "../ui/Modal";
 import { Button } from "../ui/Button";
@@ -7,6 +7,7 @@ import { NumericInput } from "../ui/NumericInput";
 import { CatalogAutocomplete } from "../CatalogAutocomplete";
 import { PriceReviewControl } from "./PriceReviewControl";
 import { priceDeviation, suggestedUnitPrice, type DocumentLine } from "../../lib/documentLine";
+import { hasDnLineExtraDetails } from "../../lib/lineDraft";
 import { LineUnitControl } from "./LineUnitControl";
 import { calculateLineAmounts } from "../../lib/tax";
 import { formatCurrency } from "../../lib/format";
@@ -81,6 +82,13 @@ interface LineItemEditorModalProps {
   /** Extra form-specific sections (carton units, job details, …). */
   extra?: React.ReactNode;
   /**
+   * True when `extra` actually renders form-specific content (e.g. Form B's
+   * job-details block). A JSX fragment wrapper always exists, so `extra != null`
+   * alone cannot tell whether there is anything inside. Used by `dnMode` to
+   * auto-expand "รายละเอียดเพิ่มเติม" when the line has details.
+   */
+  hasExtraDetails?: boolean;
+  /**
    * Price suggestion rendered directly under the price field ("sold to this
    * customer before at ฿x"). It belongs beside the field it changes, not in the
    * catch-all `extra` area at the bottom.
@@ -134,6 +142,7 @@ export function LineItemEditorModal({
   canCreateCatalogItem = true,
   allowDiscount = true,
   extra = null,
+  hasExtraDetails = false,
   priceHint = null,
   priceWarnPct = 0,
   onOpenPriceHistory,
@@ -145,14 +154,39 @@ export function LineItemEditorModal({
   const pricePanelId = useId();
   const detailsPanelId = useId();
   const openLineId = line?.id ?? null;
+  const dnCatalogItem =
+    line?.item_id ? (items.find((item) => item.id === line.item_id) ?? null) : null;
+  const lineHasExtraDetails = line
+    ? hasDnLineExtraDetails({
+        catalogItem: dnCatalogItem,
+        line,
+        hasExtraDetails,
+      })
+    : false;
+  const lineHasExtraDetailsRef = useRef(false);
+  lineHasExtraDetailsRef.current = lineHasExtraDetails;
+  const dnDetailsSelectionRef = useRef<string | null>(null);
+  // Re-evaluate auto-expand when the modal opens, the edited line changes, or
+  // the officer picks a different catalog item; manual collapse stays put.
+  const dnDetailsSelectionKey =
+    open && line ? `${line.id}:${line.item_id ?? ""}` : null;
 
-  // Each editing session starts with both advanced sections collapsed, except
-  // the price panel which stays open while confirmation is required (and stays
-  // open after confirming, so the officer can collapse it deliberately).
+  // Each editing session starts with the price section collapsed, except while
+  // confirmation is required (and it stays open after confirming, so the
+  // officer can collapse it deliberately). The details section starts expanded
+  // only when the line actually has details to show.
+  useEffect(() => {
+    if (!dnMode || !open) {
+      dnDetailsSelectionRef.current = null;
+      return;
+    }
+    if (dnDetailsSelectionRef.current === dnDetailsSelectionKey) return;
+    dnDetailsSelectionRef.current = dnDetailsSelectionKey;
+    setDnDetailsOpen(lineHasExtraDetailsRef.current);
+  }, [dnMode, open, dnDetailsSelectionKey]);
   useEffect(() => {
     if (!dnMode || !open) return;
     setDnPriceOpen(false);
-    setDnDetailsOpen(false);
   }, [dnMode, open, openLineId]);
   useEffect(() => {
     if (!dnMode) return;
@@ -169,7 +203,7 @@ export function LineItemEditorModal({
 
   // Shared with the deal form: warn when the typed price drifts from the
   // catalog price for the line's unit (carton-aware). Non-blocking.
-  const catalogItem = line.item_id ? items.find((item) => item.id === line.item_id) : null;
+  const catalogItem = dnCatalogItem;
   const catalogExpectedPrice = catalogItem
     ? priceDeviation({
         unitPrice: line.unit_price,

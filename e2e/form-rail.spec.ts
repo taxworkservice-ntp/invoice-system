@@ -37,7 +37,7 @@ test.describe("deal form — guide rail on every mode", () => {
   test("delivery_note: compact wizard header replaces the rail", async ({ page }) => {
     await page.goto("/deals/new?type=delivery_note");
 
-    await expect(page.getByText("ขั้นที่ 1 จาก 4 · ใครและเมื่อไร")).toBeVisible();
+    await expect(page.getByText("ขั้นที่ 1 จาก 4 · ลูกค้าและวันที่ส่ง")).toBeVisible();
     await expect(page.getByRole("progressbar", { name: "ขั้นตอนใบส่งของ" })).toBeVisible();
     await expect(page.getByRole("navigation", { name: "ขั้นตอน" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "ถัดไป" })).toBeVisible();
