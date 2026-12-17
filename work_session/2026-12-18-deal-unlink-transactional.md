@@ -117,3 +117,13 @@ migration/function.
   `canVoidDocuments` will fail with a trigger error and roll back atomically.
 - UI unlink-safety queries are best-effort (show/hide); RPC guards are authoritative.
 - Integration tests require forward SQL applied to the test Supabase project before running.
+
+## Coordination with Phase 2 stock fix in `fix-stock` (2026-12-18)
+
+When Phase 5B is applied together with Phase 2 (`20261217_fix_source_invoice_stock.sql`,
+based on Phase 4A `20261218_fix_quotation_cascade_coverage.sql`), forward order is:
+`20261216` coverage -> `20261218` quotation cascade coverage -> `20261217`
+source-invoice stock -> 5A/5B (independent; this file `20261218_fix_deal_unlink_transactional.sql`).
+Rollback order: Phase 2 stock rollback first (restores 4A create body), then 4A cascade
+rollback only if rolling back 4A, never the reverse; this file's rollback is independent.
+See `work_session/2026-12-18-phase2-stock-merge-handoff.md`.

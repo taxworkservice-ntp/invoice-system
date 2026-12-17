@@ -17,6 +17,7 @@ import { Spinner } from "../ui/Spinner";
 import { resolveDocNumber } from "../../lib/docNumber";
 import { isRefSummaryLine } from "../../lib/refSummary";
 import { businessTodayString } from "../../lib/devDate";
+import { applyQuantityChange, baseQuantityState } from "../../lib/baseQuantity";
 import { calculateLineAmounts, calculateTax } from "../../lib/tax";
 import { returnStockOnCreditNoteIssued } from "../../lib/stock";
 import { useDocDate } from "../YearEraProvider";
@@ -49,6 +50,10 @@ interface CreditItem {
   unit: string;
   unitPrice: number;
   quantity: number;
+  /** Base-unit quantity returned to stock (carton conversions preserved). */
+  baseQuantity: number;
+  /** Original base units per billed unit; preserved across quantity edits. */
+  basePerUnit: number;
   discountPercent: number;
   lineTotal: number;
 }
@@ -203,19 +208,27 @@ export function CreditNoteForm({
 
     if (lines) {
       setItems(
-        (lines as DocumentLineItem[]).map((l) => ({
-          key: uid(),
-          itemId: l.item_id || "",
-          itemSku: l.item_sku || null,
-          itemName: l.item_name,
-          lineNote: l.line_note || "",
-          itemType: l.item_type,
-          unit: l.unit,
-          unitPrice: l.unit_price,
-          quantity: l.quantity,
-          discountPercent: l.discount_percent || 0,
-          lineTotal: l.line_total,
-        })),
+        (lines as DocumentLineItem[]).map((l) => {
+          const base = baseQuantityState({
+            quantity: l.quantity,
+            baseQuantity: l.base_quantity,
+          });
+          return {
+            key: uid(),
+            itemId: l.item_id || "",
+            itemSku: l.item_sku || null,
+            itemName: l.item_name,
+            lineNote: l.line_note || "",
+            itemType: l.item_type,
+            unit: l.unit,
+            unitPrice: l.unit_price,
+            quantity: base.quantity,
+            baseQuantity: base.baseQuantity,
+            basePerUnit: base.basePerUnit,
+            discountPercent: l.discount_percent || 0,
+            lineTotal: l.line_total,
+          };
+        }),
       );
     }
 
@@ -242,19 +255,27 @@ export function CreditNoteForm({
 
     if (!isEditing) {
       setItems(
-        realLines.map((l: any) => ({
-          key: uid(),
-          itemId: l.item_id || "",
-          itemSku: l.item_sku || null,
-          itemName: l.item_name,
-          lineNote: l.line_note || "",
-          itemType: l.item_type,
-          unit: l.unit,
-          unitPrice: l.unit_price,
-          quantity: l.quantity,
-          discountPercent: l.discount_percent || 0,
-          lineTotal: l.line_total,
-        })),
+        realLines.map((l: any) => {
+          const base = baseQuantityState({
+            quantity: l.quantity,
+            baseQuantity: l.base_quantity,
+          });
+          return {
+            key: uid(),
+            itemId: l.item_id || "",
+            itemSku: l.item_sku || null,
+            itemName: l.item_name,
+            lineNote: l.line_note || "",
+            itemType: l.item_type,
+            unit: l.unit,
+            unitPrice: l.unit_price,
+            quantity: base.quantity,
+            baseQuantity: base.baseQuantity,
+            basePerUnit: base.basePerUnit,
+            discountPercent: l.discount_percent || 0,
+            lineTotal: l.line_total,
+          };
+        }),
       );
     }
   }, [refInvoiceId, isEditing]);
@@ -317,7 +338,19 @@ export function CreditNoteForm({
       prev.map((it) => {
         if (it.key !== key) return it;
         const updated = { ...it };
-        if (field === "quantity") updated.quantity = parseFloat(value) || 0;
+        if (field === "quantity") {
+          const next = applyQuantityChange(
+            {
+              quantity: updated.quantity,
+              baseQuantity: updated.baseQuantity,
+              basePerUnit: updated.basePerUnit,
+            },
+            parseFloat(value) || 0,
+          );
+          updated.quantity = next.quantity;
+          updated.baseQuantity = next.baseQuantity;
+          updated.basePerUnit = next.basePerUnit;
+        }
         if (field === "unitPrice") updated.unitPrice = parseFloat(value) || 0;
         if (field === "unit") updated.unit = value;
         if (field === "discountPercent") updated.discountPercent = parseFloat(value) || 0;
@@ -350,6 +383,8 @@ export function CreditNoteForm({
         unit: cat.base_unit,
         unitPrice: cat.unit_price,
         quantity: 1,
+        baseQuantity: 1,
+        basePerUnit: 1,
         discountPercent: 0,
         lineTotal: cat.unit_price,
       },
@@ -428,6 +463,7 @@ export function CreditNoteForm({
           unit: it.unit,
           unit_price: it.unitPrice,
           quantity: it.quantity,
+          base_quantity: it.baseQuantity,
           discount_percent: it.discountPercent,
           discount_amount: lineCalc.discountAmount,
           line_total: lineCalc.lineTotal,

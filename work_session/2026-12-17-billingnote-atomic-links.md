@@ -124,3 +124,11 @@ changes.
   Supabase project before running `tests/integration/transactionalWorkflows`.
 - `InvoiceFromQuotationForm` still hard-blocks cross-deal quotation selection
   (intentional in this phase); only the copy was aligned.
+
+## Coordination with Phase 2 stock fix in `fix-stock` (2026-12-18)
+
+This file is independent of Phase 2 and may be applied at step 4 of the full order:
+`20261216` coverage -> `20261218` quotation cascade coverage -> `20261217` source-invoice
+stock -> `20261217` billing-note links (this file) / `20261218` deal unlink (5B). Rollback
+is independent; Phase 2 stock rollback must precede any 4A cascade rollback. See
+`work_session/2026-12-18-phase2-stock-merge-handoff.md`.
