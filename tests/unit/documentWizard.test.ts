@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   FORM_WIZARD_OK,
   adjacentFormWizardStep,
+  formAccordionStepAccessibleName,
   formWizardFailure,
   formWizardStepLabel,
   navigateFormWizardStep,
@@ -45,6 +46,36 @@ describe("generic form wizard helpers", () => {
     expect(adjacentFormWizardStep(1, 3, "next")).toBe(2);
     expect(adjacentFormWizardStep(3, 3, "next")).toBe(3);
     expect(adjacentFormWizardStep(3, 3, "back")).toBe(2);
+  });
+
+  it("keeps the collapsed summary and edit hint in the accordion button name", () => {
+    expect(
+      formAccordionStepAccessibleName({
+        step: 1,
+        title: "ลูกค้าและวันที่",
+        summary: "บริษัท ทดสอบ จำกัด · 17/12/2569",
+        active: false,
+        done: true,
+      }),
+    ).toBe("ขั้นตอนที่ 1: ลูกค้าและวันที่ · บริษัท ทดสอบ จำกัด · 17/12/2569 · แก้ไข");
+    expect(
+      formAccordionStepAccessibleName({
+        step: 2,
+        title: "ใบแจ้งหนี้",
+        summary: "2 ใบแจ้งหนี้",
+        active: true,
+        done: false,
+      }),
+    ).toBe("ขั้นตอนที่ 2: ใบแจ้งหนี้");
+    expect(
+      formAccordionStepAccessibleName({
+        step: 2,
+        title: "ใบแจ้งหนี้",
+        summary: "  2 ใบแจ้งหนี้  ",
+        active: false,
+        done: false,
+      }),
+    ).toBe("ขั้นตอนที่ 2: ใบแจ้งหนี้ · 2 ใบแจ้งหนี้");
   });
 
   it("opens backward steps without validating and blocks forward steps on the first failing earlier step", () => {

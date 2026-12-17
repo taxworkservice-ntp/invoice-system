@@ -31,6 +31,7 @@ import {
   resolveBillingNoteDealId,
 } from "../../lib/billingNote";
 import {
+  BILLING_NOTE_WIZARD_ERRORS,
   BILLING_NOTE_WIZARD_STEPS,
   BILLING_NOTE_WIZARD_TOTAL_STEPS,
   adjacentBillingNoteWizardStep,
@@ -290,6 +291,14 @@ export function BillingNoteForm({ dealId, documentId, initialCustomerId }: Billi
   useEffect(() => {
     setVisitedSteps((previous) => (previous.has(step) ? previous : new Set(previous).add(step)));
   }, [step]);
+
+  // A completed invoice load clears the transient "no invoices" error that a
+  // quick Next/step click may have produced while the list was still loading.
+  useEffect(() => {
+    if (loadingInvoices) return;
+    setStepError((current) => (current === BILLING_NOTE_WIZARD_ERRORS.invoices ? null : current));
+    setErrors((prev) => (prev.invoices ? { ...prev, invoices: "" } : prev));
+  }, [loadingInvoices]);
 
   const wizardValidation = useMemo(
     () => ({
@@ -607,6 +616,11 @@ export function BillingNoteForm({ dealId, documentId, initialCustomerId }: Billi
   }, []);
 
   const handleWizardNext = () => {
+    if (readOnly) {
+      clearStepMessages();
+      setStep(adjacentBillingNoteWizardStep(step, "next"));
+      return;
+    }
     const result = validateBillingNoteWizardStep(step, wizardValidation);
     if (!result.ok) {
       applyStepIssue(result.code, result.error);
@@ -626,7 +640,9 @@ export function BillingNoteForm({ dealId, documentId, initialCustomerId }: Billi
   /** Open an accordion step; future steps validate every earlier step first. */
   const handleStepOpen = (target: BillingNoteWizardStep) => {
     if (target === step) return;
-    if (target < step) {
+    // Read-only notes are for viewing only: every step opens without validation
+    // (a voided note can legitimately have zero selectable invoices).
+    if (readOnly || target < step) {
       clearStepMessages();
       setStep(target);
       return;
@@ -944,6 +960,8 @@ export function BillingNoteForm({ dealId, documentId, initialCustomerId }: Billi
   const topAction =
     currentDocumentId && isDraft ? (
       <button
+        type="button"
+        aria-label="ลบร่าง"
         onClick={() => setDeleteModalOpen(true)}
         className="inline-flex items-center gap-1 rounded-control px-2 py-1 text-label text-ink-500 hover:bg-ink-50 hover:text-ink-700"
       >
@@ -1558,30 +1576,29 @@ export function BillingNoteForm({ dealId, documentId, initialCustomerId }: Billi
           </FormAccordionStep>
         </div>
 
-        <FormWizardFooter
-          step={step}
-          totalSteps={BILLING_NOTE_WIZARD_TOTAL_STEPS}
-          onBack={handleWizardBack}
-          onNext={handleWizardNext}
-          saving={saving !== null}
-          context={`${selectedCustomer?.name || ""} · ${selectedInvoiceIds.size} ใบแจ้งหนี้`}
-          totalLabel="ยอดโอนสุทธิ"
-          total={totals.netPayable}
-          finalSecondary={
-            isDraft && !readOnly
-              ? { label: "บันทึกร่าง", onClick: handleSaveDraft, loading: saving === "draft" }
-              : null
-          }
-          finalPrimary={
-            isDraft && !readOnly
-              ? {
-                  label: "บันทึกและดูรายละเอียด",
-                  onClick: handleSaveAndPreview,
-                  loading: saving === "preview",
-                }
-              : null
-          }
-        />
+        {isDraft && !readOnly ? (
+          <FormWizardFooter
+            step={step}
+            totalSteps={BILLING_NOTE_WIZARD_TOTAL_STEPS}
+            onBack={handleWizardBack}
+            onNext={handleWizardNext}
+            nextDisabled={loadingInvoices}
+            saving={saving !== null}
+            context={`${selectedCustomer?.name || ""} · ${selectedInvoiceIds.size} ใบแจ้งหนี้`}
+            totalLabel="ยอดโอนสุทธิ"
+            total={totals.netPayable}
+            finalSecondary={{
+              label: "บันทึกร่าง",
+              onClick: handleSaveDraft,
+              loading: saving === "draft",
+            }}
+            finalPrimary={{
+              label: "บันทึกและดูรายละเอียด",
+              onClick: handleSaveAndPreview,
+              loading: saving === "preview",
+            }}
+          />
+        ) : null}
       </div>
 
       <Modal

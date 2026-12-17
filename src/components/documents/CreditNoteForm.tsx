@@ -108,6 +108,7 @@ export function CreditNoteForm({
   const [paidInvoices, setPaidInvoices] = useState<Document[]>([]);
   const [refInvoiceId, setRefInvoiceId] = useState("");
   const [refInvoiceLines, setRefInvoiceLines] = useState<DocumentLineItem[]>([]);
+  const [loadingRefInvoiceLines, setLoadingRefInvoiceLines] = useState(false);
   const [existingCreditTotal, setExistingCreditTotal] = useState(0);
   const [items, setItems] = useState<CreditItem[]>([]);
   const [note, setNote] = useState("");
@@ -278,46 +279,60 @@ export function CreditNoteForm({
     if (!refInvoiceId) {
       setRefInvoiceLines([]);
       if (!isEditing) setItems([]);
+      setLoadingRefInvoiceLines(false);
       return;
     }
 
-    const { data: lines } = await supabase
-      .from("document_line_items")
-      .select("*")
-      .eq("document_id", refInvoiceId)
-      .order("sort_order");
+    setLoadingRefInvoiceLines(true);
+    try {
+      const { data: lines } = await supabase
+        .from("document_line_items")
+        .select("*")
+        .eq("document_id", refInvoiceId)
+        .order("sort_order");
 
-    // Skip ref-summary header rows persisted by invoice-from-DN/QT flows —
-    // they are print markers (qty 0, ฿0), not creditable items.
-    const realLines = (lines || []).filter((l) => !isRefSummaryLine(l));
-    setRefInvoiceLines(realLines as DocumentLineItem[]);
+      // Skip ref-summary header rows persisted by invoice-from-DN/QT flows —
+      // they are print markers (qty 0, ฿0), not creditable items.
+      const realLines = (lines || []).filter((l) => !isRefSummaryLine(l));
+      setRefInvoiceLines(realLines as DocumentLineItem[]);
 
-    if (!isEditing) {
-      setItems(
-        realLines.map((l: any) => {
-          const base = baseQuantityState({
-            quantity: l.quantity,
-            baseQuantity: l.base_quantity,
-          });
-          return {
-            key: uid(),
-            itemId: l.item_id || "",
-            itemSku: l.item_sku || null,
-            itemName: l.item_name,
-            lineNote: l.line_note || "",
-            itemType: l.item_type,
-            unit: l.unit,
-            unitPrice: l.unit_price,
-            quantity: base.quantity,
-            baseQuantity: base.baseQuantity,
-            basePerUnit: base.basePerUnit,
-            discountPercent: l.discount_percent || 0,
-            lineTotal: l.line_total,
-          };
-        }),
-      );
+      if (!isEditing) {
+        setItems(
+          realLines.map((l: any) => {
+            const base = baseQuantityState({
+              quantity: l.quantity,
+              baseQuantity: l.base_quantity,
+            });
+            return {
+              key: uid(),
+              itemId: l.item_id || "",
+              itemSku: l.item_sku || null,
+              itemName: l.item_name,
+              lineNote: l.line_note || "",
+              itemType: l.item_type,
+              unit: l.unit,
+              unitPrice: l.unit_price,
+              quantity: base.quantity,
+              baseQuantity: base.baseQuantity,
+              basePerUnit: base.basePerUnit,
+              discountPercent: l.discount_percent || 0,
+              lineTotal: l.line_total,
+            };
+          }),
+        );
+      }
+    } finally {
+      setLoadingRefInvoiceLines(false);
     }
   }, [refInvoiceId, isEditing]);
+
+  // A completed reference-line load clears any transient "no items" error
+  // raised by clicking through while the invoice lines were still fetching.
+  useEffect(() => {
+    if (loadingRefInvoiceLines) return;
+    setStepError(null);
+    setError("");
+  }, [loadingRefInvoiceLines]);
 
   useEffect(() => {
     if (dealId) loadDeal();
@@ -618,6 +633,11 @@ export function CreditNoteForm({
   };
 
   const handleWizardNext = () => {
+    if (isReadOnly) {
+      clearStepMessages();
+      setStep(adjacentCreditNoteWizardStep(step, "next"));
+      return;
+    }
     const result = validateCreditNoteWizardStep(step, wizardValidation);
     if (!result.ok) {
       failWizardStep({ ...result, step });
@@ -635,7 +655,8 @@ export function CreditNoteForm({
   /** Open an accordion step; future steps validate every earlier step first. */
   const handleStepOpen = (target: CreditNoteWizardStep) => {
     if (target === step) return;
-    if (target < step) {
+    // Read-only notes are for viewing only: every step opens without validation.
+    if (isReadOnly || target < step) {
       clearStepMessages();
       setStep(target);
       return;
@@ -649,7 +670,7 @@ export function CreditNoteForm({
     setStep(result.step);
   };
 
-  const netPayableLabel = `${isDebit ? "ยอดเพิ่มสุทธิ" : "ยอดเครดิตสุทธิ"} ฿${tax.netPayable.toLocaleString("th-TH", { minimumFractionDigits: 2 })}`;
+  const netPayableLabel = `${isDebit ? "ยอดเพิ่มสุทธิ" : "ยอดลดสุทธิ"} ฿${tax.netPayable.toLocaleString("th-TH", { minimumFractionDigits: 2 })}`;
   const step1Summary = creditNoteStep1Summary({
     customerName: customer?.name,
     issueDateLabel: issueDate ? docDate.date(issueDate) : "ยังไม่เลือกวันที่",
@@ -813,11 +834,13 @@ export function CreditNoteForm({
 
               {!isEditing && paidInvoices.length === 0 && (
                 <div className="rounded-card border border-dashed border-card-border bg-page-bg px-4 py-4">
-                  <div className="text-body font-medium text-ink-900">อ้างอิงใบแจ้งหนี้เดิม</div>
+                  <div className="text-body font-medium text-ink-900">
+                    อ้างอิงใบแจ้งหนี้เดิม (ไม่บังคับ)
+                  </div>
                   <p className="mt-1 text-body text-ink-500">ไม่มีเอกสารที่ชำระแล้วในงานขายนี้</p>
                   <p className="mt-1 text-label leading-5 text-ink-400">
-                    ต้องมีใบแจ้งหนี้ที่ชำระแล้วก่อนจึงจะออก{docTitleTh}ได้
-                    หรือเพิ่มรายการจากแค็ตตาล็อกในขั้นถัดไป
+                    การอ้างอิงใบแจ้งหนี้ไม่บังคับ — คุณสามารถเพิ่มรายการจากแค็ตตาล็อกในขั้นตอนที่ 2
+                    เพื่อออก{docTitleTh}ได้เลย หากต้องการอ้างอิงใบแจ้งหนี้ ให้ชำระใบแจ้งหนี้ก่อน
                   </p>
                 </div>
               )}
@@ -1099,36 +1122,31 @@ export function CreditNoteForm({
           </FormAccordionStep>
         </div>
 
-        <FormWizardFooter
-          step={step}
-          totalSteps={CREDIT_NOTE_WIZARD_TOTAL_STEPS}
-          onBack={handleWizardBack}
-          onNext={handleWizardNext}
-          saving={saving}
-          context={`${customer?.name || ""} · ${items.length} รายการ`}
-          totalLabel={isDebit ? "ยอดเพิ่มสุทธิ" : "ยอดลดสุทธิ"}
-          total={tax.netPayable}
-          finalSecondary={
-            !isReadOnly
-              ? {
-                  label: "บันทึกฉบับร่าง",
-                  onClick: () => handleSave("draft"),
-                  loading: saving,
-                  disabled: saving,
-                }
-              : null
-          }
-          finalPrimary={
-            !isReadOnly
-              ? {
-                  label: issueVerbTh,
-                  onClick: () => handleSave("issued"),
-                  loading: saving,
-                  disabled: saving,
-                }
-              : null
-          }
-        />
+        {!isReadOnly ? (
+          <FormWizardFooter
+            step={step}
+            totalSteps={CREDIT_NOTE_WIZARD_TOTAL_STEPS}
+            onBack={handleWizardBack}
+            onNext={handleWizardNext}
+            nextDisabled={loadingRefInvoiceLines}
+            saving={saving}
+            context={`${customer?.name || ""} · ${items.length} รายการ`}
+            totalLabel={isDebit ? "ยอดเพิ่มสุทธิ" : "ยอดลดสุทธิ"}
+            total={tax.netPayable}
+            finalSecondary={{
+              label: "บันทึกฉบับร่าง",
+              onClick: () => handleSave("draft"),
+              loading: saving,
+              disabled: saving,
+            }}
+            finalPrimary={{
+              label: issueVerbTh,
+              onClick: () => handleSave("issued"),
+              loading: saving,
+              disabled: saving,
+            }}
+          />
+        ) : null}
       </div>
     </AppShell>
   );

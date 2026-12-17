@@ -19,6 +19,25 @@ export function formWizardStepLabel(step: number, total: number, name: string): 
   return `ขั้นที่ ${step} จาก ${total} · ${name}`;
 }
 
+/**
+ * Accessible name for an accordion step header button. Keeps the step/title
+ * prefix and adds the collapsed summary and edit hint so screen-reader users
+ * hear the same context sighted users get from the compact row.
+ */
+export function formAccordionStepAccessibleName(params: {
+  step: number;
+  title: string;
+  summary?: string | null;
+  active?: boolean;
+  done?: boolean;
+}): string {
+  const parts = [`ขั้นตอนที่ ${params.step}: ${params.title}`];
+  const summary = params.summary?.trim();
+  if (!params.active && summary) parts.push(summary);
+  if (!params.active && params.done) parts.push("แก้ไข");
+  return parts.join(" · ");
+}
+
 /** Clamped back/next move — never leaves the 1..total range. */
 export function adjacentFormWizardStep<S extends number>(
   step: S,

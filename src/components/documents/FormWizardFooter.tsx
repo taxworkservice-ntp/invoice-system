@@ -45,7 +45,9 @@ export function FormWizardFooter({
     <div className="sticky-action z-10 mt-4 rounded-card border border-card-border bg-page-bg/95 p-3 backdrop-blur">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
         <div className="min-w-0 sm:flex-1">
-          {context ? <div className="text-label leading-5 text-ink-500">{context}</div> : null}
+          {context ? (
+            <div className="truncate text-label leading-5 text-ink-500">{context}</div>
+          ) : null}
           {typeof total === "number" && totalLabel ? (
             <div className="mt-0.5 text-title font-semibold tabular-nums text-ink-900">
               {totalLabel} ฿

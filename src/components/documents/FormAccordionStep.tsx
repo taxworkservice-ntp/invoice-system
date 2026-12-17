@@ -1,5 +1,6 @@
 import { useId, type ReactNode } from "react";
 import { Check, ChevronDown } from "lucide-react";
+import { formAccordionStepAccessibleName } from "../../lib/formWizard";
 
 export interface FormAccordionStepProps {
   step: number;
@@ -31,11 +32,12 @@ export function FormAccordionStep({
   children,
 }: FormAccordionStepProps) {
   const bodyId = useId();
+  const summaryText =
+    typeof summary === "string" || typeof summary === "number" ? String(summary) : "";
   return (
     <section
       id={id}
       tabIndex={-1}
-      aria-label={`ขั้นตอนที่ ${step} ${title}`}
       className={`scroll-mt-4 rounded-card border-[0.5px] bg-white transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 ${
         active ? "border-primary-border" : "border-card-border"
       }`}
@@ -45,7 +47,13 @@ export function FormAccordionStep({
         onClick={onOpen}
         aria-expanded={active}
         aria-controls={bodyId}
-        aria-label={`ขั้นตอนที่ ${step}: ${title}`}
+        aria-label={formAccordionStepAccessibleName({
+          step,
+          title,
+          summary: summaryText,
+          active,
+          done,
+        })}
         className={`flex min-h-11 w-full items-center gap-3 px-4 py-3 text-left transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 ${
           active ? "rounded-t-card bg-white" : "rounded-card hover:bg-paper-soft/60"
         }`}
