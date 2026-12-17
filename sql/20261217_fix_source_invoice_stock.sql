@@ -96,10 +96,17 @@
 --      signatures / ACL, latest bodies otherwise preserved):
 --        • `return_stock_for_credit_note` requires workspace membership,
 --          verifies the document belongs to the workspace, scopes its items
---          select/update by `user_id = p_user_id`, and returns stock only
---          when the referenced invoice (`converted_from_id`, invoice or
---          tax_invoice_receipt) has an ACTIVE `auto_out` movement. A credit
---          note for an invoice that never deducted returns nothing.
+--          select/update by `user_id = p_user_id`, and — for a referenced
+--          invoice / tax_invoice_receipt — returns stock only when that
+--          invoice OR a source document it was billed from has an ACTIVE
+--          `auto_out` deduction (reversal-aware; invoice lines'
+--          `source_document_id`, active `invoice_delivery_notes` links, and
+--          quotation→derived non-voided DN deductions included). Detail
+--          credit notes for source invoices deducted on their DN under
+--          `delivery_note` now return stock; an invoice with no deduction
+--          evidence returns nothing. Standalone credit notes
+--          (`converted_from_id` null) and references to non-invoice /
+--          missing / foreign documents preserve the legacy return behavior.
 --        • `save_adjustment_note` stores the caller-supplied
 --          `base_quantity` (falling back to `quantity` for older clients)
 --          and validates manual credit-note `item_id`s against the
@@ -157,6 +164,14 @@
 --      quotation billing skips the whole quotation when any derived
 --      non-voided DN has active `auto_out`; undelivered remainder may need
 --      manual stock adjustment until an allocation design is approved.
+--   4. Credit-note return eligibility is document-level (invoice itself or
+--      any source document referenced by its lines / active DN links has an
+--      active `auto_out`). For a mixed-source or mixed manual-line invoice
+--      where only some items/sources were deducted, historical stock or
+--      manual product lines are treated as eligible too; per-line/item
+--      movement matching is a possible future refinement. Standalone
+--      credit notes and non-invoice references are intentionally left on
+--      the legacy return path as described above.
 -- ============================================================
 
 
@@ -913,6 +928,7 @@ set search_path = ''
 as $$
 declare
   v_doc record;
+  v_ref_id uuid;
   v_line public.document_line_items%rowtype;
   v_item record;
   v_base numeric;
@@ -935,30 +951,134 @@ begin
     return;
   end if;
 
-  -- Credit notes only return stock that the referenced invoice actually
-  -- deducted. Require an ACTIVE auto_out movement on that invoice (not
-  -- reversed by a `return_in` with parent_movement_id = movement id), so an
-  -- invoice created/skipped under the wrong trigger cannot create stock.
-  if v_doc.converted_from_id is null then
-    return;
-  end if;
-  if not exists (
-    select 1
+  -- Credit notes for a referenced invoice / tax_invoice_receipt return
+  -- stock only when that invoice, or a source document it was billed from,
+  -- has an ACTIVE `auto_out` deduction (not reversed by a `return_in` whose
+  -- parent_movement_id is that movement):
+  --   • active `auto_out` on the invoice itself;
+  --   • active `auto_out` on any source document referenced by its invoice
+  --     lines (`document_line_items.source_document_id`) or by an active
+  --     `invoice_delivery_notes` link;
+  --   • for a quotation source, an active `auto_out` on any derived
+  --     non-voided delivery note (`converted_from_id = quotation.id`).
+  -- This lets detail credit notes against source invoices deducted on
+  -- their DN under `delivery_note` (or deducted before a trigger switch)
+  -- still return stock, while an invoice with no deduction evidence does
+  -- not create stock.
+  --
+  -- Standalone credit notes (`converted_from_id` null) and references to
+  -- non-invoice / missing / foreign documents keep the legacy return
+  -- behavior (the UI permits standalone catalog-item credit notes and
+  -- save_adjustment_note does not restrict converted_from_id).
+  if v_doc.converted_from_id is not null then
+    select inv.id into v_ref_id
     from public.documents inv
-    join public.stock_movements sm
-      on sm.document_id = inv.id
-     and sm.movement_type = 'auto_out'
-     and not exists (
-       select 1
-       from public.stock_movements rev
-       where rev.parent_movement_id = sm.id
-         and rev.movement_type = 'return_in'
-     )
     where inv.id = v_doc.converted_from_id
       and inv.user_id = p_user_id
-      and inv.doc_type in ('invoice', 'tax_invoice_receipt')
-  ) then
-    return;
+      and inv.doc_type in ('invoice', 'tax_invoice_receipt');
+    if found then
+      if not exists (
+        select 1
+        from public.documents inv
+        where inv.id = v_ref_id
+          and inv.user_id = p_user_id
+          and inv.doc_type in ('invoice', 'tax_invoice_receipt')
+          and (
+            exists (
+              select 1 from public.stock_movements sm
+              where sm.document_id = inv.id
+                and sm.movement_type = 'auto_out'
+                and not exists (
+                  select 1 from public.stock_movements rev
+                  where rev.parent_movement_id = sm.id
+                    and rev.movement_type = 'return_in'
+                )
+            )
+            or exists (
+              select 1
+              from public.document_line_items li
+              join public.documents sdoc
+                on sdoc.id = li.source_document_id
+               and sdoc.user_id = p_user_id
+              where li.document_id = inv.id
+                and li.source_document_id is not null
+                and (
+                  exists (
+                    select 1 from public.stock_movements sm
+                    where sm.document_id = sdoc.id
+                      and sm.movement_type = 'auto_out'
+                      and not exists (
+                        select 1 from public.stock_movements rev
+                        where rev.parent_movement_id = sm.id
+                          and rev.movement_type = 'return_in'
+                      )
+                  )
+                  or (
+                    sdoc.doc_type = 'quotation'
+                    and exists (
+                      select 1
+                      from public.documents dn
+                      join public.stock_movements sm
+                        on sm.document_id = dn.id
+                       and sm.movement_type = 'auto_out'
+                      where dn.user_id = p_user_id
+                        and dn.doc_type = 'delivery_note'
+                        and dn.converted_from_id = sdoc.id
+                        and dn.status <> 'voided'
+                        and not exists (
+                          select 1 from public.stock_movements rev
+                          where rev.parent_movement_id = sm.id
+                            and rev.movement_type = 'return_in'
+                        )
+                    )
+                  )
+                )
+            )
+            or exists (
+              select 1
+              from public.invoice_delivery_notes idn
+              join public.documents sdoc
+                on sdoc.id = idn.delivery_note_id
+               and sdoc.user_id = p_user_id
+              where idn.invoice_id = inv.id
+                and idn.released_at is null
+                and (
+                  exists (
+                    select 1 from public.stock_movements sm
+                    where sm.document_id = sdoc.id
+                      and sm.movement_type = 'auto_out'
+                      and not exists (
+                        select 1 from public.stock_movements rev
+                        where rev.parent_movement_id = sm.id
+                          and rev.movement_type = 'return_in'
+                      )
+                  )
+                  or (
+                    sdoc.doc_type = 'quotation'
+                    and exists (
+                      select 1
+                      from public.documents dn
+                      join public.stock_movements sm
+                        on sm.document_id = dn.id
+                       and sm.movement_type = 'auto_out'
+                      where dn.user_id = p_user_id
+                        and dn.doc_type = 'delivery_note'
+                        and dn.converted_from_id = sdoc.id
+                        and dn.status <> 'voided'
+                        and not exists (
+                          select 1 from public.stock_movements rev
+                          where rev.parent_movement_id = sm.id
+                            and rev.movement_type = 'return_in'
+                        )
+                    )
+                  )
+                )
+            )
+          )
+      ) then
+        return;
+      end if;
+    end if;
   end if;
 
   -- Idempotency guard, matching the TypeScript implementation.
