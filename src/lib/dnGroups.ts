@@ -510,6 +510,19 @@ export function findSectionEndIndex<
 }
 
 /**
+ * Form B deliverable item line: a named, non-marker line with positive send
+ * quantity. Section badges, step summaries, review/footer counts and the
+ * no-items validation must all agree on this definition.
+ */
+export function isDnDeliverableItemLine(line: {
+  isSectionMarker: boolean;
+  item_name: string;
+  quantity: number;
+}): boolean {
+  return !line.isSectionMarker && line.item_name.trim() !== "" && Number(line.quantity) > 0;
+}
+
+/**
  * Count of named item lines under the section led by `markerId` (stops at
  * the next marker). Powers the section band's "N รายการ" label — unnamed
  * placeholder rows are not items yet.

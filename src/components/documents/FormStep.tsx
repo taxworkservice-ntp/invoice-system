@@ -38,7 +38,11 @@ export function FormProgress({
   className?: string;
 }) {
   return (
-    <div className={`flex items-start ${className}`} role="list" aria-label="ความคืบหน้า">
+    <div
+      className={`no-scrollbar flex w-full min-w-0 max-w-full items-start overflow-x-auto overscroll-x-contain ${className}`}
+      role="list"
+      aria-label="ความคืบหน้า"
+    >
       {steps.map((step, index) => {
         const clickable = step.targetId != null && onSelect != null;
         const targetId = step.targetId;
@@ -62,7 +66,7 @@ export function FormProgress({
               )}
             </span>
             <span
-              className={`mt-1 block text-center text-label leading-4 ${
+              className={`mt-1 block w-20 text-center text-label leading-4 break-words ${
                 step.state === "done"
                   ? "font-medium text-paid-text"
                   : step.state === "current"
@@ -96,6 +100,7 @@ export function FormProgress({
                   onClick={() => onSelect(targetId)}
                   className="flex min-w-0 flex-col items-center rounded-control px-1 py-0.5 transition-colors hover:bg-paper-soft"
                   title={`ไป${step.label}`}
+                  aria-label={`ไปที่ขั้นตอนที่ ${index + 1}: ${step.label}`}
                 >
                   {content}
                 </button>
@@ -292,6 +297,7 @@ export function FormStepRail({
                               : "text-ink-400"
                     }`}
                     title={`ไป${step.label}`}
+                    aria-label={`ไปที่ขั้นตอนที่ ${index + 1}: ${step.label}`}
                   >
                     {step.label}
                     {step.state === "waiting" ? (

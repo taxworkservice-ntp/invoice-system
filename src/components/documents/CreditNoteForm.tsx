@@ -571,7 +571,7 @@ export function CreditNoteForm({
   return (
     <AppShell title={isEditing ? `แก้ไข${docTitleTh}` : issueVerbTh} showBack>
       <div className="space-y-4">
-        <div className="lg:hidden">
+        <div className="min-w-0 lg:hidden">
           <FormProgress steps={guideSteps} onSelect={scrollToId} />
         </div>
         <div className="lg:grid lg:grid-cols-[auto_minmax(0,1fr)] lg:gap-4">

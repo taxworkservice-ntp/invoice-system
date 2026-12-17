@@ -10,9 +10,18 @@ test.describe("deal form — guide rail on every mode", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
   const expected: { type: string; steps: string[] }[] = [
-    { type: "quotation", steps: ["ลูกค้า", "วันที่", "รายการ"] },
-    { type: "invoice", steps: ["ลูกค้า", "วันที่", "รายการ"] },
-    { type: "utility_bill", steps: ["ลูกค้า", "รอบบิล", "รายการ"] },
+    {
+      type: "quotation",
+      steps: ["ลูกค้า", "วันที่", "รายการ", "รายละเอียดเพิ่มเติม", "ตรวจสอบและบันทึก"],
+    },
+    {
+      type: "invoice",
+      steps: ["ลูกค้า", "วันที่", "รายการ", "รายละเอียดเพิ่มเติม", "ตรวจสอบและบันทึก"],
+    },
+    {
+      type: "utility_bill",
+      steps: ["ลูกค้า", "รอบบิล", "รายการ", "รายละเอียดเพิ่มเติม", "ตรวจสอบและบันทึก"],
+    },
   ];
 
   for (const { type, steps } of expected) {
@@ -21,13 +30,25 @@ test.describe("deal form — guide rail on every mode", () => {
 
       const rail = page.getByRole("navigation", { name: "ขั้นตอน" });
       await expect(rail).toBeVisible();
-      for (const label of steps) {
-        await expect(rail.getByRole("button", { name: new RegExp(label) })).toBeVisible();
+      // Rail step buttons carry a distinct accessible name so step 5 cannot
+      // collide with the form's "ตรวจสอบและบันทึก" save button.
+      for (const [index, label] of steps.entries()) {
+        await expect(
+          rail.getByRole("button", {
+            name: `ไปที่ขั้นตอนที่ ${index + 1}: ${label}`,
+            exact: true,
+          }),
+        ).toBeVisible();
       }
 
       // Clicking the last step still takes the officer to that section.
       await page.evaluate(() => window.scrollTo(0, 0));
-      await rail.getByRole("button", { name: new RegExp(steps[steps.length - 1]) }).click();
+      await rail
+        .getByRole("button", {
+          name: `ไปที่ขั้นตอนที่ ${steps.length}: ${steps[steps.length - 1]}`,
+          exact: true,
+        })
+        .click();
       await expect
         .poll(async () => page.evaluate(() => window.scrollY), { timeout: 5000 })
         .toBeGreaterThan(0);
@@ -44,9 +65,19 @@ test.describe("deal form — guide rail on every mode", () => {
   });
 
   test("mobile shows the strip instead of the rail", async ({ page }) => {
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto("/deals/new?type=quotation");
-    await expect(page.locator('[aria-label="ความคืบหน้า"]')).toBeVisible();
-    await expect(page.getByRole("navigation", { name: "ขั้นตอน" })).toHaveCount(0);
+    for (const width of [390, 360, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.goto("/deals/new?type=quotation");
+      const strip = page.locator('[aria-label="ความคืบหน้า"]');
+      await expect(strip).toBeVisible();
+      await expect(page.getByRole("navigation", { name: "ขั้นตอน" })).toHaveCount(0);
+      await expect(
+        strip.getByRole("button", { name: "ไปที่ขั้นตอนที่ 5: ตรวจสอบและบันทึก", exact: true }),
+      ).toHaveCount(1);
+      const pageOverflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - window.innerWidth,
+      );
+      expect(pageOverflow, `${width}px page has no horizontal overflow`).toBeLessThanOrEqual(0);
+    }
   });
 });

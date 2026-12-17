@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   Home,
   FileText,
@@ -27,6 +27,7 @@ import { supabase } from "../../lib/supabase";
 import { Modal } from "../ui/Modal";
 import { Button } from "../ui/Button";
 import { contentClass, type ContentProfile } from "../../design/tokens";
+import { isNavItemActive } from "../../lib/navActive";
 import type { ClientMemberRole, ClientProfile } from "../../types";
 
 const iconMap: Record<string, React.ReactNode> = {
@@ -153,7 +154,7 @@ export function AppShell({
   }
 
   function isActive(path: string) {
-    return location.pathname.startsWith(path);
+    return isNavItemActive(location.pathname, path);
   }
 
   const roleLabel = workspaceRole ? WORKSPACE_ROLE_LABELS[workspaceRole] : "Workspace";
@@ -210,15 +211,16 @@ export function AppShell({
         </div>
         <nav className="flex-1 space-y-1 px-3 py-3">
           {navItems.map((item) => (
-            <NavLink
+            <Link
               key={item.path}
               to={item.path}
               title={sidebarExpanded ? undefined : item.label}
+              aria-current={isActive(item.path) ? "page" : undefined}
               className={`flex items-center gap-3 px-3 py-2.5 rounded-control text-body transition-colors ${isActive(item.path) ? "bg-primary-soft font-medium text-primary" : "text-ink-600 hover:bg-page-bg hover:text-ink-900"} ${sidebarExpanded ? "" : "justify-center px-0"}`}
             >
               {iconMap[item.path] || <Home className="w-5 h-5" />}
               {sidebarExpanded ? <span>{item.label}</span> : null}
-            </NavLink>
+            </Link>
           ))}
         </nav>
         <div className="border-t border-card-border p-3">

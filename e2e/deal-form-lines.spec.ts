@@ -68,7 +68,10 @@ test.describe("deal form — line editing", () => {
       await expect(page.getByText(itemName).first()).toBeVisible();
       await expect(page.getByText("฿200.00").first()).toBeVisible();
 
-      await page.getByRole("button", { name: "ตรวจสอบและบันทึก" }).click();
+      await page
+        .locator(".sticky-action")
+        .getByRole("button", { name: "ตรวจสอบและบันทึก", exact: true })
+        .click();
       const confirm = page.locator("div.fixed.inset-0").filter({
         has: page.getByRole("heading", { name: "ยืนยันการบันทึก" }),
       });

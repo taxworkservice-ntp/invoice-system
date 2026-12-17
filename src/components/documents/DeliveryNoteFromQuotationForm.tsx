@@ -788,6 +788,20 @@ export function DeliveryNoteFromQuotationForm({
   }, [hideCompleted, lines]);
 
   const hiddenCompletedCount = lines.length - visibleLines.length;
+  const zeroQtyLineCount = useMemo(
+    () => lines.filter((line) => !line.isSectionMarker && line.quantity === 0).length,
+    [lines],
+  );
+  // Lines the "hide completed" filter can actually hide: sourced lines with
+  // nothing left to deliver and a zero send quantity.
+  const completedLineCount = useMemo(
+    () =>
+      lines.filter((line) => {
+        if (line.isSectionMarker || line.quantity > 0 || !line.source) return false;
+        return round3(line.source.quantity - line.delivered - line.pending) <= 0;
+      }).length,
+    [lines],
+  );
   // Display sections mirror the print run-splitting; saved payload stays flat.
   const displayBlocks = useMemo(() => deriveDnDisplayBlocks(visibleLines), [visibleLines]);
   const namedSections = useMemo(() => getDnSectionSummaries(lines), [lines]);
@@ -1822,12 +1836,6 @@ export function DeliveryNoteFromQuotationForm({
     // Deliverable lines only (qty > 0), matching the empty-section guard.
     const itemCount = deliverableSectionCounts.get(marker.id) ?? 0;
     const rowCount = countDnSectionRows(lines, marker.id);
-    const emptyPlaceholder =
-      itemCount === 0 ? (
-        <p className="rounded-control border border-dashed border-card-border px-3 py-4 text-center text-label text-ink-400">
-          ยังไม่มีรายการที่ส่งในหัวข้อนี้ — ใส่จำนวนส่งหรือลบหัวข้อนี้
-        </p>
-      ) : null;
     return (
       <DnSectionCard
         key={block.key}
@@ -1844,33 +1852,26 @@ export function DeliveryNoteFromQuotationForm({
         sectionNumber={markerNumber ?? undefined}
         itemCount={itemCount}
         rowCount={rowCount}
+        hasVisibleRows={block.items.length > 0}
         onAddItem={() => addItemToSection(marker.id)}
       >
         {!isMobileViewport ? (
-          <>
-            {block.items.length > 0 ? (
-              <div className="overflow-x-auto rounded-control border border-card-border bg-white">
-                <table
-                  className="w-full text-body"
-                  aria-label={`รายการในหัวข้อ SO ${marker.item_name.trim()}`}
-                >
-                  {desktopColumnHeaders}
-                  <tbody className="divide-y divide-line-faint">
-                    {block.items.map(renderDesktopItemRow)}
-                  </tbody>
-                </table>
-              </div>
-            ) : null}
-            {emptyPlaceholder}
-          </>
-        ) : (
-          <>
-            {block.items.length > 0 ? (
-              <div className="space-y-2">{block.items.map(renderMobileItemCard)}</div>
-            ) : null}
-            {emptyPlaceholder}
-          </>
-        )}
+          block.items.length > 0 ? (
+            <div className="overflow-x-auto rounded-control border border-card-border bg-white">
+              <table
+                className="w-full text-body"
+                aria-label={`รายการในหัวข้อ SO ${marker.item_name.trim()}`}
+              >
+                {desktopColumnHeaders}
+                <tbody className="divide-y divide-line-faint">
+                  {block.items.map(renderDesktopItemRow)}
+                </tbody>
+              </table>
+            </div>
+          ) : null
+        ) : block.items.length > 0 ? (
+          <div className="space-y-2">{block.items.map(renderMobileItemCard)}</div>
+        ) : null}
       </DnSectionCard>
     );
   };
@@ -2032,19 +2033,23 @@ export function DeliveryNoteFromQuotationForm({
                 <Button variant="secondary" size="sm" onClick={fillAllRemaining}>
                   ใส่คงเหลือทั้งหมด
                 </Button>
-                <Button variant="secondary" size="sm" onClick={clearZeroLines}>
-                  ลบรายการ 0 ออก
-                </Button>
-                <label className="ml-auto inline-flex min-h-11 cursor-pointer items-center gap-2 text-label text-ink-500 md:min-h-0">
-                  <input
-                    type="checkbox"
-                    checked={hideCompleted}
-                    onChange={(event) => setHideCompleted(event.target.checked)}
-                    className="h-4 w-4 accent-primary"
-                  />
-                  ซ่อนรายการที่ครบแล้ว
-                  {hiddenCompletedCount > 0 ? ` (${hiddenCompletedCount})` : ""}
-                </label>
+                {zeroQtyLineCount > 0 && (
+                  <Button variant="secondary" size="sm" onClick={clearZeroLines}>
+                    ลบรายการ 0 ออก
+                  </Button>
+                )}
+                {completedLineCount > 0 && (
+                  <label className="ml-auto inline-flex min-h-11 cursor-pointer items-center gap-2 text-label text-ink-500 md:min-h-0">
+                    <input
+                      type="checkbox"
+                      checked={hideCompleted}
+                      onChange={(event) => setHideCompleted(event.target.checked)}
+                      className="h-4 w-4 accent-primary"
+                    />
+                    ซ่อนรายการที่ครบแล้ว
+                    {hiddenCompletedCount > 0 ? ` (${hiddenCompletedCount})` : ""}
+                  </label>
+                )}
               </div>
 
               {amountDisplay !== null && amountDisplay !== "full" && (

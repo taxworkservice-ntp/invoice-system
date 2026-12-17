@@ -30,8 +30,11 @@ test.describe.serial("deal + quotation journey", () => {
     await expect(editor).toBeHidden();
 
     // Confirm modal "ยืนยันการบันทึก" appears first; save inside it.
-    // exact:true so it cannot match the form's own "ตรวจสอบและบันทึก".
-    await page.getByRole("button", { name: "ตรวจสอบและบันทึก" }).click();
+    // Scope to the sticky action bar so the rail step button never matches.
+    await page
+      .locator(".sticky-action")
+      .getByRole("button", { name: "ตรวจสอบและบันทึก", exact: true })
+      .click();
     const confirmModal = page.locator("div.fixed.inset-0").filter({
       has: page.getByRole("heading", { name: "ยืนยันการบันทึก" }),
     });

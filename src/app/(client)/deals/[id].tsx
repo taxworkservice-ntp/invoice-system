@@ -48,6 +48,7 @@ import { formatCurrency } from "../../../lib/format";
 import {
   computeDealCompletionStats,
   computeDealFinancialSummary,
+  getFinancialSummaryBadge,
 } from "../../../lib/dealFinancials";
 import { FinancialSummaryCard } from "../../../components/deal/FinancialSummaryCard";
 import { DealSummarySheet } from "../../../components/deal/DealSummarySheet";
@@ -1847,6 +1848,16 @@ export default function DealDetailPage() {
     [amountDoc, nonVoidedDocs, billingCoveredInvoiceIds],
   );
 
+  const financialSummaryBadge = getFinancialSummaryBadge(financialSummary);
+  const financialSummaryBadgeClass =
+    financialSummaryBadge.tone === "neutral"
+      ? "bg-ink-50 text-ink-500"
+      : financialSummaryBadge.tone === "warning"
+        ? "bg-warning-soft text-warning-text"
+        : financialSummaryBadge.tone === "info"
+          ? "bg-primary-soft text-primary-deep"
+          : "bg-success-soft text-success-text";
+
   const summaryStats = useMemo(() => {
     const stats = computeDealCompletionStats(
       nonVoidedDocs.map((item) => item.document),
@@ -2284,9 +2295,9 @@ export default function DealDetailPage() {
             )}
             <FinancialSummaryCard summary={financialSummary}>
               <div
-                className={`rounded-full px-2.5 py-1 text-label font-medium ${financialSummary.outstanding > 0 ? "bg-warning-soft text-warning-text" : "bg-success-soft text-success-text"}`}
+                className={`rounded-full px-2.5 py-1 text-label font-medium ${financialSummaryBadgeClass}`}
               >
-                {financialSummary.outstanding > 0 ? "ยังมียอดค้าง" : "รับครบแล้ว"}
+                {financialSummaryBadge.label}
               </div>
             </FinancialSummaryCard>
             <DealDocumentHistory
