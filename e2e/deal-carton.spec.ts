@@ -19,10 +19,11 @@ test.describe("deal form — carton line", () => {
     const itemId = uid();
     const itemName = `E2E Deal Carton ${suffix}`;
 
+    const customerName = `E2E Deal Carton Cust ${suffix}`;
     await client.from("customers").insert({
       id: customerId,
       user_id: userId,
-      name: `E2E Deal Carton Cust ${suffix}`,
+      name: customerName,
       is_active: true,
     });
     await client.from("items").insert({
@@ -40,6 +41,14 @@ test.describe("deal form — carton line", () => {
 
     try {
       await page.goto(`/deals/new?type=delivery_note&customer_id=${customerId}`);
+      await expect(page.locator("#deal-customer").getByText(customerName)).toBeVisible();
+
+      // Step 1: explicit delivery date → step 2 holds the lines.
+      await page
+        .getByRole("group", { name: "เลือกวันที่ส่งของ" })
+        .getByRole("button", { name: "วันนี้" })
+        .click();
+      await page.getByRole("button", { name: "ถัดไป" }).click();
 
       await page.getByRole("button", { name: "เพิ่มสินค้าหรือบริการ" }).click();
       const editor = page.locator("div.fixed.inset-0");

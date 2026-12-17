@@ -1,4 +1,5 @@
 import { ChevronDown, ChevronUp, Plus, Trash2 } from "lucide-react";
+import { ActionMenu, type ActionMenuSection } from "../ui/ActionMenu";
 import { Input } from "../ui/Input";
 
 interface LineMoveButtonsProps {
@@ -85,58 +86,76 @@ export function DnSectionMarkerRow({
   // its own prompt rather than the "no children" warning.
   const isBlank = !value.trim();
   const warning = isBlank
-    ? "ยังไม่ได้กรอกข้อความหัวข้อกลุ่ม — กรอกข้อความเพื่อให้หัวข้อแสดงบนใบส่งของ"
+    ? "ยังไม่ได้กรอกชื่อหัวข้อกลุ่ม"
     : warnEmpty
-      ? "หัวข้อนี้ยังไม่มีรายการอยู่ข้างใต้ — จะไม่แสดงบนใบส่งของจนกว่าจะมีรายการ"
+      ? "หัวข้อนี้ยังไม่มีรายการอยู่ข้างใต้ — จะไม่พิมพ์บนใบส่งของ"
       : null;
+  const sections: ActionMenuSection[] = [
+    {
+      key: "section",
+      items: [
+        {
+          key: "up",
+          label: "เลื่อนขึ้น",
+          disabled: !canMoveUp,
+          onSelect: () => onMoveUp?.(),
+        },
+        {
+          key: "down",
+          label: "เลื่อนลง",
+          disabled: !canMoveDown,
+          onSelect: () => onMoveDown?.(),
+        },
+        {
+          key: "remove",
+          label: "ลบหัวข้อกลุ่มนี้",
+          icon: <Trash2 className="h-3.5 w-3.5 shrink-0" />,
+          danger: true,
+          onSelect: onRemove,
+        },
+      ],
+    },
+  ];
   return (
     <div
-      className={`rounded-card border border-dashed p-3 ${warning ? "border-warning-border bg-warning-soft/60" : "border-card-border bg-paper-soft/60"}`}
+      className={`rounded-card border border-dashed p-3 ${
+        warning ? "border-warning-border bg-warning-soft/50" : "border-card-border bg-paper-soft/60"
+      }`}
     >
       <div className="flex items-start gap-2">
         {sectionNumber ? (
-          <span className="mt-5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary/10 text-label font-semibold text-primary">
+          <span className="mt-5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary/10 text-label font-semibold text-primary">
             {sectionNumber}
           </span>
         ) : null}
         <div className="min-w-0 flex-1">
           <Input
-            label="หัวข้อกลุ่ม / SECTION"
+            label="ชื่อหัวข้อกลุ่ม"
             value={value}
             onChange={(event) => onChange(event.target.value)}
-            placeholder="SO7944758301/Z033248905 Part no.25120021 (เห็ด)"
+            placeholder="เช่น ชื่อกลุ่มงานหรือเลขอ้างอิงของลูกค้า"
           />
         </div>
-        <LineMoveButtons
-          className="mt-5"
-          onMoveUp={onMoveUp}
-          onMoveDown={onMoveDown}
-          canMoveUp={canMoveUp}
-          canMoveDown={canMoveDown}
-        />
-        <button
-          type="button"
-          onClick={onRemove}
-          className="mt-5 flex h-8 w-8 shrink-0 items-center justify-center rounded-control border border-card-border text-ink-400 transition-colors hover:border-danger-border hover:text-danger-text"
-          title="ลบหัวข้อกลุ่มนี้"
-        >
-          <Trash2 className="h-4 w-4" />
-        </button>
+        <div className="mt-5">
+          <ActionMenu
+            triggerLabel={`ตัวเลือกหัวข้อกลุ่ม ${value.trim() || sectionNumber || ""}`.trim()}
+            sections={sections}
+            align="right"
+          />
+        </div>
       </div>
       {warning ? (
         <p className="mt-1 text-label leading-4 font-medium text-warning-text">{warning}</p>
-      ) : (
+      ) : itemCount != null && itemCount > 0 ? (
         <p className="mt-1 text-label leading-4 text-ink-400">
-          บรรทัดนี้ไม่คิดมูลค่า — จะพิมพ์เป็นหัวข้อกลุ่มเหนือรายการในใบส่งของ
-          และติดไปกับใบกำกับภาษีที่ออกต่อจากใบนี้
-          {itemCount != null && itemCount > 0 ? ` · กลุ่มนี้มี ${itemCount} รายการแล้ว` : ""}
+          หัวข้อนี้มี {itemCount} รายการ
         </p>
-      )}
+      ) : null}
       {onAddItem ? (
         <button
           type="button"
           onClick={onAddItem}
-          className="mt-2 inline-flex w-full items-center justify-center gap-1 rounded-control border border-dashed border-card-border bg-white px-2 py-1.5 text-label font-medium text-ink-600 transition-colors hover:border-primary hover:text-primary-deep"
+          className="mt-2 inline-flex min-h-11 w-full items-center justify-center gap-1 rounded-control border border-dashed border-card-border bg-white px-2 py-1.5 text-label font-medium text-ink-600 transition-colors hover:border-primary hover:text-primary-deep md:min-h-0"
         >
           <Plus className="h-3.5 w-3.5" />
           เพิ่มรายการในกลุ่มนี้

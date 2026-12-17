@@ -13,8 +13,22 @@ import { Card } from "../../../components/ui/Card";
 import {
   DocumentOptionsCard,
   DnAmountDisplayPicker,
+  DN_AMOUNT_DISPLAY_COPY,
+  readLastDnAmount,
+  writeLastDnAmount,
   type DnAmountDisplay,
 } from "../../../components/documents/DocumentOptions";
+import { DeliveryNoteStepHeader } from "../../../components/documents/DeliveryNoteStepHeader";
+import { DeliveryNoteWizardFooter } from "../../../components/documents/DeliveryNoteWizardFooter";
+import { DeliveryDateChoice } from "../../../components/documents/DeliveryDateChoice";
+import { DnOptionalDetails } from "../../../components/documents/DnOptionalDetails";
+import { DnLineRowActions } from "../../../components/documents/DnLineRowActions";
+import {
+  adjacentDnWizardStep,
+  isValidIsoDate,
+  validateDnWizardStep,
+  type DnWizardStep,
+} from "../../../lib/dnWizard";
 import {
   FormProgress,
   FormStep,
@@ -572,6 +586,38 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   const [pendingAmount, setPendingAmount] = useState<AmountDisplay | null>(null);
   // Turns the picker's hint red only after a save was attempted with no choice.
   const [amountDisplaySubmitAttempted, setAmountDisplaySubmitAttempted] = useState(false);
+  // Four-step delivery-note wizard state (independent of earlier steps).
+  const [dnStep, setDnStep] = useState<DnWizardStep>(1);
+  const [dnStepError, setDnStepError] = useState<string | null>(null);
+  const [dnDetailsOpen, setDnDetailsOpen] = useState(false);
+  const [dnAdvancedOpen, setDnAdvancedOpen] = useState(false);
+  const dnStepMountedRef = useRef(false);
+  useEffect(() => {
+    if (!dnStepMountedRef.current) {
+      dnStepMountedRef.current = true;
+      return;
+    }
+    const anchorId = (
+      { 1: "deal-customer", 2: "deal-lines", 3: "deal-print", 4: "deal-review" } as const
+    )[dnStep];
+    const anchor = document.getElementById(anchorId);
+    if (!anchor) return;
+    anchor.setAttribute("tabindex", "-1");
+    anchor.scrollIntoView({ behavior: "smooth", block: "start" });
+    anchor.focus({ preventScroll: true });
+  }, [dnStep]);
+  // Last mode explicitly chosen for this customer — a quiet hint, never a default.
+  const [amountHint, setAmountHint] = useState<DnAmountDisplay | null>(null);
+  useEffect(() => {
+    setAmountHint(readLastDnAmount(selectedCustomer?.id ?? null));
+  }, [selectedCustomer?.id]);
+  const applyDnAmountDisplay = (value: DnAmountDisplay) => {
+    setAmountDisplaySubmitAttempted(false);
+    setDnStepError(null);
+    setAmountDisplay(value);
+    writeLastDnAmount(selectedCustomer?.id, value);
+    setAmountHint(value);
+  };
   const hideAmountsOnPrint = amountDisplay === "hidden";
   const isBlankForm = amountDisplay === "blank";
   // Mandatory DN price review (workspace setting) — real delivery notes only.
@@ -638,16 +684,6 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   const [docNumberOverride, setDocNumberOverride] = useState("");
   const [error, setError] = useState<string | null>(null);
   const toast = useToast();
-
-  useEffect(() => {
-    if (documentId) return;
-    const realToday = businessTodayString(null);
-    if (issueDate === realToday) setIssueDate(businessToday);
-    if (utilityPeriodEnd === realToday) setUtilityPeriodEnd(businessToday);
-    if (utilityPeriodStart === getMonthStartString(realToday)) {
-      setUtilityPeriodStart(getMonthStartString(businessToday));
-    }
-  }, [businessToday, documentId, issueDate, utilityPeriodEnd, utilityPeriodStart]);
 
   const serviceItems = useMemo(() => items.filter((item) => item.item_type === "service"), [items]);
   const jobDetailServiceItems = useMemo(
@@ -1266,6 +1302,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
     field: keyof LineItemForm,
     value: string | number | boolean,
   ) => {
+    setDnStepError(null);
     setLineItems((prev) =>
       prev.map((lineItem) => {
         if (lineItem.id !== id) return lineItem;
@@ -1309,6 +1346,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   };
 
   const addLineItem = () => {
+    setDnStepError(null);
     const line = createEmptyLine();
     newLineIdsRef.current.add(line.id);
     setLineItems((prev) => [...prev, line]);
@@ -1316,6 +1354,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   };
 
   const closeLineEditor = () => {
+    setDnStepError(null);
     const id = editingLineId;
     setEditingLineId(null);
     if (!id || !newLineIdsRef.current.has(id)) return;
@@ -1328,6 +1367,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   };
 
   const removeLineItem = (id: string) => {
+    setDnStepError(null);
     newLineIdsRef.current.delete(id);
     setEditingLineId((current) => (current === id ? null : current));
     setLineItems((prev) => removeLine(prev, id));
@@ -1336,6 +1376,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   const editingLine = lineItems.find((lineItem) => lineItem.id === editingLineId) ?? null;
 
   const moveLineItem = (id: string, direction: "up" | "down") => {
+    setDnStepError(null);
     setLineItems((prev) => moveLine(prev, id, direction));
   };
 
@@ -1368,6 +1409,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   }, [isDeliveryNote, groupingEnabled, lineItems]);
 
   const toggleGrouping = (on: boolean) => {
+    setDnStepError(null);
     // Turning off deletes the headers (with confirmation) — hidden markers
     // that still affect the printout would be worse than asking once.
     if (!on && lineItems.some((lineItem) => lineItem.isSectionMarker)) {
@@ -1382,6 +1424,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   };
 
   const addSectionMarker = () => {
+    setDnStepError(null);
     const marker = createSectionMarker("");
     setLineItems((prev) => {
       // Don't stack empty headers — finish the current one first.
@@ -1394,6 +1437,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
 
   /** Insert a blank header directly above a line — no append-then-shuffle. */
   const insertSectionMarkerAbove = (lineId: string) => {
+    setDnStepError(null);
     const marker = createSectionMarker("");
     setLineItems((prev) => {
       const index = findInsertIndexAboveLine(prev, lineId);
@@ -1407,6 +1451,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
 
   /** Append a blank item at the end of a marker's section. */
   const addItemToSection = (markerId: string) => {
+    setDnStepError(null);
     const line = createEmptyLine();
     newLineIdsRef.current.add(line.id);
     setLineItems((prev) => {
@@ -1455,6 +1500,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   };
 
   const selectCatalogItem = (lineItemId: string, catalogItem: Item) => {
+    setDnStepError(null);
     setLineItems((prev) =>
       prev.map((lineItem) => {
         if (lineItem.id !== lineItemId) return lineItem;
@@ -1467,6 +1513,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   // picker list, then fill the target line — or, for the section-level entry,
   // the last still-empty line, appending a fresh pre-filled line otherwise.
   const handleFullCreateItem = (created: Item) => {
+    setDnStepError(null);
     void refetchItems();
     const targetLineId = itemCreateModal.targetLineId;
     if (targetLineId) {
@@ -1688,6 +1735,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
     if (!selectedCustomer || !userId) return;
 
     setError(null);
+    if (isDeliveryNote) setDnStepError(null);
 
     if (!permissions.canCreateEditDocuments) {
       setError("คุณไม่มีสิทธิ์จัดทำเอกสาร");
@@ -1702,7 +1750,12 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
       return;
     }
     // No-default date: the officer must pick explicitly (pre-filled dates get skipped).
-    if (!issueDate) {
+    if (!issueDate || !isValidIsoDate(issueDate)) {
+      if (isDeliveryNote) {
+        setDnStep(1);
+        setDnStepError("กรุณาเลือกวันที่ส่งของ");
+        return;
+      }
       setError("กรุณาเลือกวันที่ออกเอกสาร");
       scrollToId("deal-date");
       return;
@@ -1737,6 +1790,11 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
     if (isLineItemDocument) {
       const validItems = lineItems.filter((lineItem) => lineItem.item_name.trim());
       if (validItems.length === 0) {
+        if (isDeliveryNote) {
+          setDnStep(2);
+          setDnStepError("กรุณาเพิ่มรายการสินค้าอย่างน้อย 1 รายการ");
+          return;
+        }
         setError("กรุณาเพิ่มอย่างน้อย 1 รายการ");
         return;
       }
@@ -1744,11 +1802,17 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
         // Section markers carry no goods — every header needs its text,
         // and markers alone are not a delivery.
         if (lineItems.some((lineItem) => lineItem.isSectionMarker && !lineItem.item_name.trim())) {
-          setError("กรุณากรอกข้อความหัวข้อกลุ่มให้ครบทุกหัวข้อ");
+          setDnStep(2);
+          setDnStepError("กรุณากรอกชื่อหัวข้อกลุ่มให้ครบทุกหัวข้อ");
+          const firstEmpty = lineItems.find(
+            (lineItem) => lineItem.isSectionMarker && !lineItem.item_name.trim(),
+          );
+          if (firstEmpty) setEditingLineId(firstEmpty.id);
           return;
         }
         if (!validItems.some((lineItem) => !lineItem.isSectionMarker)) {
-          setError("กรุณาเพิ่มอย่างน้อย 1 รายการสินค้า");
+          setDnStep(2);
+          setDnStepError("กรุณาเพิ่มรายการสินค้าอย่างน้อย 1 รายการ");
           return;
         }
       }
@@ -1756,7 +1820,8 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
       // to force a deliberate choice on every delivery note.
       if (isDeliveryNote && amountDisplay == null) {
         setAmountDisplaySubmitAttempted(true);
-        setError("กรุณาเลือกการแสดงจำนวนเงินใน PDF ก่อนบันทึก");
+        setDnStep(3);
+        setDnStepError("กรุณาเลือกรูปแบบใบส่งของก่อนบันทึก");
         return;
       }
       // Mandatory DN price review (opt-in): block save until every line
@@ -1765,7 +1830,10 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
       if (isDeliveryNote && requireDnPriceReview && !isBlankForm) {
         const pending = countPendingPriceReviews(validItems);
         if (pending > 0) {
-          setError(`กรุณายืนยันราคาทุกรายการก่อนบันทึกใบส่งของ (เหลือ ${pending} รายการ)`);
+          setDnStep(2);
+          setDnStepError(`กรุณายืนยันราคาทุกรายการก่อนบันทึกใบส่งของ (เหลือ ${pending} รายการ)`);
+          const target = findNextPendingPriceReview(validItems);
+          if (target) setEditingLineId(target.id);
           return;
         }
       }
@@ -1804,6 +1872,10 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
       }
     }
 
+    if (isDeliveryNote) {
+      setDnStepError(null);
+      setDnStep(4);
+    }
     setShowConfirmModal(true);
   };
 
@@ -2197,6 +2269,63 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
     }
   };
 
+  // ---- Delivery-note wizard (standalone form B) ----
+  const dnWizardValidation = {
+    requireCustomer: true,
+    customerName: selectedCustomer?.name ?? null,
+    issueDate,
+    itemCount: dnNamedItemCount,
+    emptyMarkerCount: dnEmptyMarkerIds.length,
+    pendingPriceReviewCount,
+    amountDisplay,
+  };
+  const dnHeaderTitle = isEditingDraft ? "แก้ไขร่างใบส่งของ" : "ออกใบส่งของ";
+  const dnAmountTitle = amountDisplay
+    ? DN_AMOUNT_DISPLAY_COPY[amountDisplay].title
+    : "ยังไม่ได้เลือก";
+  const dnSaveLabel = saving
+    ? "กำลังบันทึก..."
+    : isEditingDraft
+      ? "บันทึกร่าง"
+      : experience.isSimpleMode
+        ? "บันทึกร่าง"
+        : "ตรวจสอบและบันทึก";
+  // Field-level errors (date, print mode) render on the affected control;
+  // the top alert only carries errors that have no field of their own.
+  const showDnTopStepError = Boolean(
+    dnStepError &&
+      !(dnStep === 1 && selectedCustomer && !isValidIsoDate(issueDate)) &&
+      !(dnStep === 3 && amountDisplay == null),
+  );
+  const handleDnNext = () => {
+    const result = validateDnWizardStep(dnStep, dnWizardValidation);
+    if (!result.ok) {
+      setDnStepError(result.error);
+      if (result.code === "print-mode") setAmountDisplaySubmitAttempted(true);
+      if (result.code === "price-review" && pendingPriceReviewCount > 0) {
+        setDnStepError(
+          `กรุณายืนยันราคาอีก ${pendingPriceReviewCount} รายการก่อนไปขั้นตอนถัดไป`,
+        );
+        const target = findNextPendingPriceReview(lineItems);
+        if (target) setEditingLineId(target.id);
+      }
+      return;
+    }
+    setDnStepError(null);
+    if (dnStep === 2) closeLineEditor();
+    setDnStep((current) => adjacentDnWizardStep(current, "next"));
+  };
+  const handleDnBack = () => {
+    if (dnStep === 2) closeLineEditor();
+    setDnStepError(null);
+    setDnStep((current) => adjacentDnWizardStep(current, "back"));
+  };
+  const goToDnStep = (next: DnWizardStep) => {
+    if (dnStep === 2) closeLineEditor();
+    setDnStepError(null);
+    setDnStep(next);
+  };
+
   useEffect(() => {
     const hasUnsavedInput = Boolean(
       selectedCustomer ||
@@ -2248,6 +2377,968 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
     );
   }
 
+  if (isDeliveryNote) {
+    return (
+      <AppShell title={dnHeaderTitle} showBack>
+        <div className="pb-4">
+          <DeliveryNoteStepHeader title={dnHeaderTitle} step={dnStep} />
+
+          {error && (
+            <div
+              role="alert"
+              className="mt-4 rounded-control border border-danger-border bg-danger-soft p-3 text-body text-danger-text"
+            >
+              {error}
+            </div>
+          )}
+
+          <div className="mt-4">
+            {showDnTopStepError && dnStepError && (
+              <div
+                role="alert"
+                className="mb-3 flex items-start gap-2 rounded-control border border-danger-border bg-danger-soft px-3 py-2 text-label font-medium leading-5 text-danger-text"
+              >
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                <p>{dnStepError}</p>
+              </div>
+            )}
+
+            {dnStep === 1 && (
+              <Card id="deal-customer" className="space-y-4">
+                <div>
+                  <div className="text-label font-medium text-ink-600">
+                    ลูกค้า <span className="text-danger">*</span>
+                  </div>
+                  {selectedCustomer ? (
+                    <div className="mt-1.5 flex items-start justify-between gap-3 rounded-control border border-card-border bg-paper-soft p-3">
+                      <div className="min-w-0">
+                        <p className="flex items-center gap-1.5 text-body font-medium text-ink-900">
+                          <Check className="h-4 w-4 shrink-0 text-success-text" />
+                          {selectedCustomer.name}
+                        </p>
+                        {selectedCustomer.tax_id && (
+                          <p className="text-label text-ink-500">
+                            เลขผู้เสียภาษี: {selectedCustomer.tax_id}
+                          </p>
+                        )}
+                        {selectedCustomer.address && (
+                          <p className="line-clamp-2 text-label text-ink-500">
+                            {selectedCustomer.address}
+                          </p>
+                        )}
+                      </div>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => setCustomerPickerOpen(true)}
+                      >
+                        เปลี่ยน
+                      </Button>
+                    </div>
+                  ) : (
+                    <div className="mt-1.5 rounded-card border border-primary-border bg-primary-soft px-4 py-4 text-center">
+                      <p className="text-body font-medium text-ink-900">
+                        เลือกลูกค้าก่อนสร้างเอกสาร
+                      </p>
+                      <p className="mt-0.5 text-label text-ink-500">
+                        ระบบจะใช้ข้อมูลลูกค้าในเอกสารและการคำนวณภาษี
+                      </p>
+                      <Button
+                        className="mt-3 w-full justify-center"
+                        onClick={() => setCustomerPickerOpen(true)}
+                      >
+                        เลือกลูกค้า
+                      </Button>
+                    </div>
+                  )}
+                </div>
+
+                <DeliveryDateChoice
+                  value={issueDate}
+                  today={businessToday}
+                  onChange={(value) => {
+                    setIssueDate(value);
+                    setDnStepError(null);
+                  }}
+                  error={
+                    dnStepError && !isValidIsoDate(issueDate) && selectedCustomer
+                      ? dnStepError
+                      : undefined
+                  }
+                  max={addDaysString(businessToday, 365)}
+                />
+
+                <CustomerPickerModal
+                  open={customerPickerOpen}
+                  customers={customers}
+                  selectedCustomerId={selectedCustomer?.id}
+                  taxSensitive={false}
+                  onClose={() => setCustomerPickerOpen(false)}
+                  onSelect={(customer) => {
+                    setSelectedCustomer(customer);
+                    setDnStepError(null);
+                  }}
+                  onCreate={async (customer) => {
+                    try {
+                      return await addCustomer(customer);
+                    } catch (err: unknown) {
+                      setError(err instanceof Error ? err.message : "เกิดข้อผิดพลาด");
+                      throw err;
+                    }
+                  }}
+                />
+              </Card>
+            )}
+
+            {dnStep === 2 && (
+              <Card id="deal-lines" className="space-y-3">
+                <div className="rounded-control border border-dashed border-card-border px-3 py-2.5">
+                  <Switch
+                    checked={groupingEnabled}
+                    onChange={toggleGrouping}
+                    label={
+                      <>
+                        แยกหัวข้อกลุ่มในใบส่งของ{" "}
+                        <span className="font-normal text-ink-400">
+                          (เมื่อส่งหลายงานในใบเดียว)
+                        </span>
+                      </>
+                    }
+                  />
+                  <p className="mt-1 text-label leading-4 text-ink-400">
+                    เปิดเพื่อเพิ่มหัวข้อกลุ่มเหนือรายการ — ปิดจะลบหัวข้อทั้งหมด (รายการสินค้าไม่หาย)
+                  </p>
+                  {legacyHeaderConverted && groupingEnabled && (
+                    <p className="mt-1 text-label leading-4 text-ink-500">
+                      แปลงหัวข้อกลุ่มเดิมเป็นหัวข้อกลุ่มนี้แล้ว — ตรวจสอบก่อนบันทึก
+                    </p>
+                  )}
+                </div>
+
+                {dnPriceReviewRequired && pendingPriceReviewCount > 0 && (
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-control border border-warning-border bg-warning-soft px-3 py-2">
+                    <span className="inline-flex items-center gap-1.5 text-label font-medium text-warning-text">
+                      <AlertTriangle className="h-4 w-4 shrink-0" />
+                      ต้องยืนยันราคา {pendingPriceReviewCount} รายการ ก่อนบันทึกใบส่งของ
+                    </span>
+                    <button
+                      type="button"
+                      onClick={goToNextUnconfirmedPrice}
+                      className="ml-auto min-h-11 rounded-control px-2 text-label font-medium text-warning-text underline underline-offset-2 transition-opacity hover:opacity-80 md:min-h-0"
+                    >
+                      ไปรายการที่ต้องยืนยัน
+                    </button>
+                  </div>
+                )}
+
+                {lineItems.length === 0 && (
+                  <div className="space-y-2 rounded-control border border-dashed border-line bg-paper-field px-4 py-4 text-center text-label text-ink-400">
+                    <div>ยังไม่มีรายการ — เพิ่มสินค้าหรือบริการโดยคลิกปุ่มด้านล่าง</div>
+                    {selectedCustomer && !documentId && (
+                      <button
+                        type="button"
+                        onClick={loadLatestInvoiceLines}
+                        disabled={loadingLastInvoice}
+                        className="inline-flex min-h-11 items-center gap-1 text-label font-medium text-primary hover:underline disabled:opacity-50 md:min-h-0"
+                      >
+                        {loadingLastInvoice
+                          ? "กำลังโหลด..."
+                          : "ใช้รายการจากใบแจ้งหนี้ล่าสุดของลูกค้านี้"}
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                <div className="space-y-2">
+                  {lineItems.map((item, idx) => {
+                    if (item.isSectionMarker) {
+                      if (!groupingEnabled) return null;
+                      const markerNumber = lineNumbers?.get(item.id);
+                      return (
+                        <div key={item.id} id={`dn-line-${item.id}`} className="flex gap-2">
+                          {markerNumber ? (
+                            <span
+                              className={`mt-5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border text-label font-semibold leading-none ${
+                                item.item_name.trim()
+                                  ? "border-success-border bg-paid-bg text-paid-text"
+                                  : "border-primary-border bg-primary-soft text-primary"
+                              }`}
+                            >
+                              {item.item_name.trim() ? (
+                                <Check className="h-3.5 w-3.5" />
+                              ) : (
+                                markerNumber
+                              )}
+                            </span>
+                          ) : null}
+                          <div className="min-w-0 flex-1">
+                            <DnSectionMarkerRow
+                              value={item.item_name}
+                              onChange={(val) => updateLineItem(item.id, "item_name", val)}
+                              onRemove={() => removeLineItem(item.id)}
+                              onMoveUp={() => moveLineItem(item.id, "up")}
+                              onMoveDown={() => moveLineItem(item.id, "down")}
+                              canMoveUp={idx > 0}
+                              canMoveDown={idx < lineItems.length - 1}
+                              warnEmpty={emptySectionIds.has(item.id)}
+                              sectionNumber={markerNumber ?? undefined}
+                              itemCount={countSectionItems(lineItems, item.id)}
+                              onAddItem={() => addItemToSection(item.id)}
+                            />
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    // Non-blocking catalog-price check — blank-form DNs never print
+                    // prices, so a deviation there is not a typo signal.
+                    const catalogPriceDeviation = !isBlankForm
+                      ? priceDeviation({
+                          unitPrice: item.unit_price,
+                          baseUnitPrice: item.base_unit_price,
+                          unit: item.unit,
+                          cartonUnit: item.carton_unit,
+                          qtyPerCarton: item.qty_per_carton,
+                          warnPct: priceWarnPct,
+                        })
+                      : null;
+                    const needsPriceReview = dnPriceReviewRequired && !item.price_confirmed;
+                    const named = item.item_name.trim() !== "";
+
+                    return (
+                      <div
+                        key={item.id}
+                        id={`dn-line-${item.id}`}
+                        className={`rounded-card border border-card-border bg-white p-3 ${
+                          inSectionIds.has(item.id) ? "ml-5 sm:ml-7" : ""
+                        }`}
+                      >
+                        <div className="flex items-start gap-2">
+                          <span
+                            className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-label font-semibold leading-none ${
+                              named
+                                ? "border-success-border bg-paid-bg text-paid-text"
+                                : "border-primary-border bg-primary-soft text-primary"
+                            }`}
+                            title={named ? "ใส่ชื่อรายการแล้ว" : `รายการที่ ${idx + 1}`}
+                          >
+                            {named ? (
+                              <Check className="h-3.5 w-3.5" />
+                            ) : (
+                              (lineNumbers?.get(item.id) ?? idx + 1)
+                            )}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-start gap-1">
+                              <button
+                                type="button"
+                                onClick={() => setEditingLineId(item.id)}
+                                title="แก้ไขรายการ"
+                                className="min-w-0 flex-1 rounded-control px-0.5 py-0.5 text-left transition-colors hover:bg-paper-field"
+                              >
+                                <span className="block text-body font-medium text-ink-900">
+                                  {item.item_name || (
+                                    <span className="font-normal text-ink-400">
+                                      ยังไม่ระบุชื่อ — แตะเพื่อเพิ่ม
+                                    </span>
+                                  )}
+                                </span>
+                                {item.item_sku && (
+                                  <span className="block text-label text-ink-500">
+                                    SKU: {item.item_sku}
+                                  </span>
+                                )}
+                                {(jobDetailsSummaryFor(item) || item.line_note.trim()) && (
+                                  <span className="line-clamp-2 block text-label text-ink-500">
+                                    {jobDetailsSummaryFor(item) || item.line_note}
+                                  </span>
+                                )}
+                              </button>
+                              <DnLineRowActions
+                                itemName={item.item_name}
+                                position={idx + 1}
+                                canMoveUp={idx > 0}
+                                canMoveDown={idx < lineItems.length - 1}
+                                onEdit={() => setEditingLineId(item.id)}
+                                onPriceHistory={
+                                  item.item_id
+                                    ? () => setPriceHistoryLineId(item.id)
+                                    : undefined
+                                }
+                                onInsertSectionAbove={
+                                  groupingEnabled
+                                    ? () => insertSectionMarkerAbove(item.id)
+                                    : undefined
+                                }
+                                onMoveUp={() => moveLineItem(item.id, "up")}
+                                onMoveDown={() => moveLineItem(item.id, "down")}
+                                onDelete={() => removeLineItem(item.id)}
+                              />
+                            </div>
+
+                            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 text-label text-ink-600">
+                              <div className="flex items-center gap-1.5">
+                                <NumericInput
+                                  bare
+                                  ariaLabel={`จำนวนส่ง ${item.item_name || `รายการที่ ${idx + 1}`}`}
+                                  value={item.quantity}
+                                  maxFractionDigits={3}
+                                  onValueChange={(next) =>
+                                    updateLineItem(item.id, "quantity", Math.max(0, next))
+                                  }
+                                  className="min-h-11 w-24 rounded-control border border-card-border bg-white px-3 py-2 text-right text-body tabular-nums text-ink-900 focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20 md:min-h-0"
+                                />
+                                <span>{item.unit || item.base_unit || "—"}</span>
+                              </div>
+                              <span className="tabular-nums">
+                                ฿
+                                {item.unit_price.toLocaleString(undefined, {
+                                  minimumFractionDigits: 2,
+                                })}
+                              </span>
+                              {(item.discount_percent ?? 0) > 0 && (
+                                <span className="tabular-nums">ลด {item.discount_percent}%</span>
+                              )}
+                              <span className="font-medium tabular-nums text-ink-900">
+                                ฿
+                                {calculateLineAmounts(item).lineTotal.toLocaleString(undefined, {
+                                  minimumFractionDigits: 2,
+                                })}
+                              </span>
+                              {hasCartonOption(item) && isCartonUnitSelected(item) && (
+                                <span>
+                                  = {getLineBaseQuantity(item).toLocaleString("th-TH")}{" "}
+                                  {item.base_unit}
+                                </span>
+                              )}
+                            </div>
+
+                            {needsPriceReview && (
+                              <button
+                                type="button"
+                                onClick={() => setEditingLineId(item.id)}
+                                className="mt-1 block text-left text-label font-medium text-warning-text"
+                              >
+                                ต้องยืนยันราคา — แตะเพื่อยืนยัน
+                              </button>
+                            )}
+                            {catalogPriceDeviation != null && (
+                              <div className="mt-1 inline-flex items-center gap-1 text-label font-medium text-warning-text">
+                                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                                ต่างจากแค็ตตาล็อก ฿
+                                {catalogPriceDeviation.toLocaleString(undefined, {
+                                  minimumFractionDigits: 2,
+                                })}
+                                /{item.unit}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <Button
+                    variant="secondary"
+                    className="w-full justify-center sm:w-auto"
+                    onClick={addLineItem}
+                  >
+                    <PlusCircle className="mr-1.5 h-4 w-4" />
+                    เพิ่มสินค้าหรือบริการ
+                  </Button>
+                  {groupingEnabled && (
+                    <Button
+                      variant="secondary"
+                      className="w-full justify-center sm:w-auto"
+                      onClick={addSectionMarker}
+                    >
+                      <PlusCircle className="mr-1.5 h-4 w-4" />
+                      เพิ่มหัวข้อกลุ่ม
+                    </Button>
+                  )}
+                </div>
+
+                <div className="space-y-0.5 border-t border-line pt-3 text-right text-body">
+                  {tax.lineDiscountAmount > 0 && (
+                    <>
+                      <p className="text-ink-500">
+                        ยอดก่อนส่วนลด: ฿
+                        {tax.grossSubtotal.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                      </p>
+                      <p className="text-danger-text">
+                        ส่วนลดรายการ: -฿
+                        {tax.lineDiscountAmount.toLocaleString(undefined, {
+                          minimumFractionDigits: 2,
+                        })}
+                      </p>
+                    </>
+                  )}
+                  {discountsEnabled && (
+                    <div className="flex items-center justify-end gap-2">
+                      <span className="text-ink-500">ส่วนลดท้ายบิล (%)</span>
+                      <NumericInput
+                        value={documentDiscountPercent}
+                        onValueChange={(next) => setDocumentDiscountPercent(next)}
+                        maxFractionDigits={2}
+                        maxValue={100}
+                        className="w-[92px] text-right"
+                      />
+                    </div>
+                  )}
+                  {tax.discountAmount > 0 && (
+                    <p className="text-danger-text">
+                      ส่วนลดท้ายบิล: -฿
+                      {tax.discountAmount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                    </p>
+                  )}
+                  <p className="text-ink-500">
+                    ราคารวม: ฿{tax.subtotal.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                  </p>
+                  {vatRegistered && (
+                    <p className="text-ink-500">
+                      VAT {vatRate}%: ฿
+                      {tax.vatAmount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                    </p>
+                  )}
+                  <p className="font-medium">
+                    รวมทั้งสิ้น: ฿
+                    {tax.total.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                  </p>
+                  {parseFloat(whtRate) > 0 && (
+                    <p className="text-danger-text">
+                      หัก ณ ที่จ่าย {whtRate}%: -฿
+                      {tax.whtAmount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                    </p>
+                  )}
+                  <p className="mt-1 text-title font-semibold text-ink-900">
+                    ยอดที่ต้องชำระ: ฿
+                    {tax.netPayable.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                  </p>
+                </div>
+
+                <LineItemEditorModal
+                  open={editingLine != null}
+                  line={editingLine}
+                  isNew={editingLine != null && newLineIdsRef.current.has(editingLine.id)}
+                  remaining={null}
+                  over={false}
+                  requirePriceReview={dnPriceReviewRequired}
+                  pricesInternalOnly={isBlankForm}
+                  priceWarnPct={isBlankForm ? 0 : priceWarnPct}
+                  items={items}
+                  sourceSummary={null}
+                  onClose={closeLineEditor}
+                  onOpenPriceHistory={
+                    editingLine?.item_id
+                      ? () => setPriceHistoryLineId(editingLine.id)
+                      : undefined
+                  }
+                  extra={editingLine ? renderLineOptions(editingLine) : null}
+                  priceHint={editingLine ? renderPriceHint(editingLine) : null}
+                  onPatch={(patch) => {
+                    if (!editingLine) return;
+                    setDnStepError(null);
+                    setLineItems((prev) =>
+                      prev.map((lineItem) =>
+                        lineItem.id === editingLine.id
+                          ? ({ ...lineItem, ...patch } as LineItemForm)
+                          : lineItem,
+                      ),
+                    );
+                  }}
+                  onQuantity={(value) => {
+                    if (!editingLine) return;
+                    const quantity = Number(value);
+                    updateLineItem(
+                      editingLine.id,
+                      "quantity",
+                      Number.isFinite(quantity) ? Math.max(0, quantity) : 0,
+                    );
+                  }}
+                  onDelete={() => {
+                    if (editingLine) removeLineItem(editingLine.id);
+                  }}
+                  onSaveAndAddAnother={addLineItem}
+                  onNameChange={(value) => {
+                    if (editingLine) updateLineItem(editingLine.id, "item_name", value);
+                  }}
+                  onPickCatalogItem={(catalogItem) => {
+                    if (editingLine) selectCatalogItem(editingLine.id, catalogItem);
+                  }}
+                  onCreateCatalogItem={async (input) => {
+                    try {
+                      return await addItem(input);
+                    } catch (err: unknown) {
+                      setError(err instanceof Error ? err.message : "เกิดข้อผิดพลาด");
+                      throw err;
+                    }
+                  }}
+                  canCreateCatalogItem={permissions.canManageCatalog}
+                  allowDiscount={discountsEnabled}
+                  onFullCreateCatalogItem={() => {
+                    if (editingLine) {
+                      setItemCreateModal({ open: true, targetLineId: editingLine.id });
+                    }
+                  }}
+                />
+              </Card>
+            )}
+
+            {dnStep === 3 && (
+              <Card id="deal-print" className="space-y-3">
+                <div>
+                  <h2 className="text-title font-semibold text-ink-900">รูปแบบใบส่งของ</h2>
+                  <p className="mt-0.5 text-label text-ink-500">
+                    เลือกว่าจะให้ PDF แสดงราคาอย่างไร
+                  </p>
+                </div>
+                <DnAmountDisplayPicker
+                  value={amountDisplay}
+                  showError={amountDisplaySubmitAttempted}
+                  hintValue={amountHint}
+                  onChange={(value) => {
+                    setDnStepError(null);
+                    if (amountDisplay === "hidden" && value === "full") {
+                      setPendingAmount(value);
+                      return;
+                    }
+                    applyDnAmountDisplay(value);
+                  }}
+                />
+                <DnOptionalDetails
+                  open={dnDetailsOpen}
+                  onToggle={() => setDnDetailsOpen((v) => !v)}
+                >
+                  <PoTaskFields
+                    taskName={taskName}
+                    onTaskNameChange={setTaskName}
+                    customerPo={customerPo}
+                    onCustomerPoChange={setCustomerPo}
+                    taskSuggestions={referenceHistory.taskValues}
+                    poSuggestions={referenceHistory.poValues}
+                  />
+                  {vatRegistered && (
+                    <Input label="อัตรา VAT (%)" type="number" step="0.01" value={vatRate} disabled />
+                  )}
+                  <Select
+                    label="หัก ณ ที่จ่าย"
+                    value={whtRate}
+                    onChange={(e) => setWhtRate(e.target.value as WhtRate)}
+                  >
+                    {WHT_RATE_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </Select>
+                  <div>
+                    <label
+                      htmlFor="dn-note"
+                      className="mb-1 block text-label font-medium text-ink-600"
+                    >
+                      หมายเหตุ
+                    </label>
+                    <textarea
+                      id="dn-note"
+                      value={note}
+                      onChange={(event) => setNote(event.target.value)}
+                      rows={3}
+                      placeholder="เช่น ชำระภายใน 30 วัน โอนก่อนส่งของ"
+                      className="w-full whitespace-pre-line rounded-control border border-card-border bg-white px-3 py-2 text-body focus:border-primary focus:outline-none"
+                    />
+                  </div>
+                </DnOptionalDetails>
+              </Card>
+            )}
+
+            {dnStep === 4 && (
+              <Card id="deal-review" className="space-y-3">
+                <div className="divide-y divide-line-faint rounded-control border border-card-border bg-paper-soft/60">
+                  <div className="flex items-start justify-between gap-3 px-3 py-2.5">
+                    <div className="min-w-0">
+                      <div className="text-label text-ink-500">ลูกค้า</div>
+                      <div className="mt-0.5 text-body font-medium text-ink-900">
+                        {selectedCustomer?.name || (
+                          <span className="font-normal text-danger-text">ยังไม่ได้เลือกลูกค้า</span>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => goToDnStep(1)}
+                      aria-label="แก้ไขลูกค้าและวันที่ส่งของ"
+                      className="min-h-11 shrink-0 rounded-control px-2 py-1 text-label font-medium text-primary-deep hover:bg-primary-soft md:min-h-0"
+                    >
+                      แก้ไข
+                    </button>
+                  </div>
+                  <div className="flex items-start justify-between gap-3 px-3 py-2.5">
+                    <div className="min-w-0">
+                      <div className="text-label text-ink-500">วันที่ส่งของ</div>
+                      <div className="mt-0.5 text-body font-medium text-ink-900">
+                        {issueDate && isValidIsoDate(issueDate) ? (
+                          <>
+                            {docDate.date(issueDate)}
+                            <span className="ml-2 font-normal text-ink-500">
+                              {new Date(`${issueDate}T00:00:00`).toLocaleDateString("th-TH", {
+                                weekday: "long",
+                              })}
+                            </span>
+                          </>
+                        ) : (
+                          <span className="font-normal text-danger-text">ยังไม่ได้เลือก</span>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => goToDnStep(1)}
+                      aria-label="แก้ไขวันที่ส่งของ"
+                      className="min-h-11 shrink-0 rounded-control px-2 py-1 text-label font-medium text-primary-deep hover:bg-primary-soft md:min-h-0"
+                    >
+                      แก้ไข
+                    </button>
+                  </div>
+                  <div className="flex items-start justify-between gap-3 px-3 py-2.5">
+                    <div className="min-w-0">
+                      <div className="text-label text-ink-500">รายการที่จะส่ง</div>
+                      <div className="mt-0.5 text-body font-medium text-ink-900">
+                        {dnNamedItemCount} รายการ
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => goToDnStep(2)}
+                      aria-label="แก้ไขรายการที่จะส่ง"
+                      className="min-h-11 shrink-0 rounded-control px-2 py-1 text-label font-medium text-primary-deep hover:bg-primary-soft md:min-h-0"
+                    >
+                      แก้ไข
+                    </button>
+                  </div>
+                  <div className="flex items-start justify-between gap-3 px-3 py-2.5">
+                    <div className="min-w-0">
+                      <div className="text-label text-ink-500">รูปแบบใบส่งของ</div>
+                      <div className="mt-0.5 text-body font-medium text-ink-900">
+                        {amountDisplay ? (
+                          dnAmountTitle
+                        ) : (
+                          <span className="font-normal text-danger-text">ยังไม่ได้เลือก</span>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => goToDnStep(3)}
+                      aria-label="แก้ไขรูปแบบใบส่งของ"
+                      className="min-h-11 shrink-0 rounded-control px-2 py-1 text-label font-medium text-primary-deep hover:bg-primary-soft md:min-h-0"
+                    >
+                      แก้ไข
+                    </button>
+                  </div>
+                  <div className="flex items-start justify-between gap-3 px-3 py-2.5">
+                    <div className="min-w-0">
+                      <div className="text-label text-ink-500">เลขที่เอกสาร</div>
+                      <div className="mt-0.5 text-body font-medium text-ink-900">
+                        {docNumberOverride.trim() || "สร้างอัตโนมัติ"}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="px-3 py-2.5">
+                    <div className="text-label text-ink-500">ยอดสุทธิในระบบ</div>
+                    <div className="mt-0.5 text-body font-medium tabular-nums text-ink-900">
+                      ฿{tax.netPayable.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="rounded-control border border-card-border bg-paper-soft/60 px-3 py-2.5">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="text-label text-ink-500">ข้อมูลเพิ่มเติม</div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDnDetailsOpen(true);
+                        goToDnStep(3);
+                      }}
+                      aria-label="แก้ไขข้อมูลเพิ่มเติม"
+                      className="min-h-11 shrink-0 rounded-control px-2 py-1 text-label font-medium text-primary-deep hover:bg-primary-soft md:min-h-0"
+                    >
+                      แก้ไข
+                    </button>
+                  </div>
+                  <div className="mt-2 grid gap-x-4 gap-y-1.5 sm:grid-cols-2">
+                    <div className="flex justify-between gap-2 text-label">
+                      <span className="text-ink-500">ชื่อโครงการ</span>
+                      <span className="text-right font-medium text-ink-900">
+                        {taskName.trim() || "ไม่มี"}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2 text-label">
+                      <span className="text-ink-500">เลขที่ใบสั่งซื้อ (PO)</span>
+                      <span className="text-right font-medium text-ink-900">
+                        {customerPo.trim() || "ไม่มี"}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2 text-label">
+                      <span className="text-ink-500">VAT</span>
+                      <span className="text-right font-medium text-ink-900">
+                        {vatRegistered ? `${vatRate}%` : "ไม่มี"}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2 text-label">
+                      <span className="text-ink-500">หัก ณ ที่จ่าย</span>
+                      <span className="text-right font-medium text-ink-900">
+                        {parseFloat(whtRate) > 0 ? `${whtRate}%` : "ไม่มี"}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2 text-label sm:col-span-2">
+                      <span className="shrink-0 text-ink-500">หมายเหตุ</span>
+                      <span className="line-clamp-2 whitespace-pre-line text-right font-medium text-ink-900">
+                        {note.trim() || "ไม่มี"}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {!experience.isSimpleMode && (
+                  <DnOptionalDetails
+                    open={dnAdvancedOpen}
+                    onToggle={() => setDnAdvancedOpen((v) => !v)}
+                    title="ตัวเลือกเลขที่เอกสาร (ขั้นสูง)"
+                  >
+                    <EditableDocNumber
+                      forceEnabled
+                      quiet
+                      ariaLabel="เลขที่เอกสาร"
+                      value={docNumberOverride}
+                      onChange={setDocNumberOverride}
+                      placeholder="เลขที่เอกสาร (เว้นว่าง = สร้างอัตโนมัติ)"
+                      autoGenerate={async () => await resolveDocNumber(userId!, type, issueDate)}
+                    />
+                  </DnOptionalDetails>
+                )}
+              </Card>
+            )}
+          </div>
+
+          <DeliveryNoteWizardFooter
+            step={dnStep}
+            onBack={handleDnBack}
+            onNext={handleDnNext}
+            saving={saving}
+            context={
+              dnStep === 4
+                ? `${selectedCustomer?.name || "ยังไม่ได้เลือกลูกค้า"} · ${dnNamedItemCount} รายการ · ${dnAmountTitle}`
+                : selectedCustomer
+                  ? `${selectedCustomer.name} · ${dnNamedItemCount} รายการ`
+                  : "ยังไม่ได้เลือกลูกค้า"
+            }
+            finalAction={{
+              label: dnSaveLabel,
+              onClick: handleSave,
+              loading: saving,
+              disabled: !canSave || saving,
+            }}
+          />
+        </div>
+
+        <Modal
+          open={pendingAmount != null}
+          onClose={() => setPendingAmount(null)}
+          title="แสดงราคาใน PDF?"
+        >
+          <p className="text-body text-ink-700">
+            PDF ใบส่งของจะแสดงราคาและยอดรวมให้ผู้รับเห็น คุณแน่ใจหรือไม่?
+          </p>
+          <div className="mt-4 flex justify-end gap-2">
+            <Button variant="secondary" onClick={() => setPendingAmount(null)}>
+              ยกเลิก
+            </Button>
+            <Button
+              onClick={() => {
+                if (pendingAmount != null) applyDnAmountDisplay(pendingAmount);
+                setPendingAmount(null);
+              }}
+            >
+              แสดงราคา
+            </Button>
+          </div>
+        </Modal>
+
+        <Modal
+          open={showConfirmModal}
+          onClose={() => setShowConfirmModal(false)}
+          title="ยืนยันการบันทึก"
+        >
+          <div className="space-y-4">
+            <div className="rounded-control border border-card-border bg-paper-field p-3 text-body">
+              <div className="flex justify-between">
+                <span className="text-ink-500">ประเภท</span>
+                <span className="font-medium text-ink-900">
+                  {DOC_TYPE_LABELS[type]?.th || type}
+                </span>
+              </div>
+              <div className="mt-1.5 flex justify-between">
+                <span className="text-ink-500">เลขที่เอกสาร</span>
+                <span className="font-medium text-ink-900">
+                  {docNumberOverride.trim() || "สร้างอัตโนมัติ"}
+                </span>
+              </div>
+              <div className="mt-1.5 flex justify-between">
+                <span className="text-ink-500">วันที่ส่งของ</span>
+                <span className="font-medium text-ink-900">
+                  {issueDate ? docDate.date(issueDate) : "-"}
+                  {issueDate && !isIssueDateToday && (
+                    <span className="ml-2 rounded-full bg-warning-soft px-2 py-0.5 text-label font-medium text-warning-text">
+                      {issueDate > todayString() ? "ล่วงหน้า" : "ย้อนหลัง"}
+                    </span>
+                  )}
+                </span>
+              </div>
+              <div className="mt-1.5 flex justify-between">
+                <span className="text-ink-500">ลูกค้า</span>
+                <span className="text-right font-medium text-ink-900">
+                  {selectedCustomer?.name}
+                </span>
+              </div>
+            </div>
+
+            {duplicateWarning && duplicateWarning.length > 0 && (
+              <div className="rounded-control border border-warning-border bg-warning-soft p-3 text-label leading-5 text-warning-text">
+                <p className="font-medium">พบใบแจ้งหนี้ที่อาจซ้ำกัน — โปรดตรวจสอบก่อนบันทึก</p>
+                <ul className="ml-4 mt-1 list-disc">
+                  {duplicateWarning.map((line) => (
+                    <li key={line}>{line}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <div className="rounded-control border border-card-border p-3 text-body">
+              <div className="mb-2 text-label text-ink-500">
+                รายการ ({lineItems.filter((li) => li.item_name.trim()).length})
+              </div>
+              <div className="space-y-2">
+                {lineItems
+                  .filter((li) => li.item_name.trim())
+                  .map((li) => (
+                    <div key={li.id} className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="truncate font-medium text-ink-900">{li.item_name}</div>
+                        <div className="text-label text-ink-500">
+                          {li.quantity} {li.unit || li.base_unit} × ฿
+                          {li.unit_price.toLocaleString(undefined, {
+                            minimumFractionDigits: 2,
+                          })}
+                        </div>
+                      </div>
+                      <div className="shrink-0 font-medium text-ink-900">
+                        ฿
+                        {lineItemAmount(li).toLocaleString(undefined, {
+                          minimumFractionDigits: 2,
+                        })}
+                      </div>
+                    </div>
+                  ))}
+              </div>
+            </div>
+
+            <div className="space-y-1.5 rounded-control border border-card-border bg-paper-field p-3 text-body">
+              <div className="flex justify-between">
+                <span className="text-ink-500">ก่อน VAT</span>
+                <span className="font-medium text-ink-900">
+                  ฿{tax.subtotal.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                </span>
+              </div>
+              {vatRegistered && tax.vatAmount > 0 && (
+                <div className="flex justify-between">
+                  <span className="text-ink-500">VAT {vatRate}%</span>
+                  <span className="font-medium text-ink-900">
+                    ฿{tax.vatAmount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                  </span>
+                </div>
+              )}
+              {vatRegistered && tax.vatAmount > 0 && (
+                <div className="flex justify-between">
+                  <span className="text-ink-500">ยอดรวม</span>
+                  <span className="font-medium text-ink-900">
+                    ฿
+                    {(tax.subtotal + tax.vatAmount).toLocaleString(undefined, {
+                      minimumFractionDigits: 2,
+                    })}
+                  </span>
+                </div>
+              )}
+              {tax.whtAmount > 0 && (
+                <div className="flex justify-between">
+                  <span className="text-ink-500">หัก ณ ที่จ่าย</span>
+                  <span className="font-medium text-danger">
+                    -฿{tax.whtAmount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                  </span>
+                </div>
+              )}
+              <div className="mt-1.5 flex justify-between border-t border-card-border pt-1.5">
+                <span className="font-medium text-ink-700">ยอดสุทธิ</span>
+                <span className="font-semibold text-ink-900">
+                  ฿{tax.netPayable.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                </span>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button
+                variant="secondary"
+                onClick={() => setShowConfirmModal(false)}
+                disabled={saving}
+              >
+                ยกเลิก
+              </Button>
+              <Button onClick={executeSave} loading={saving}>
+                บันทึก
+              </Button>
+            </div>
+          </div>
+        </Modal>
+
+        <ItemCreateModal
+          open={itemCreateModal.open}
+          initialName={
+            itemCreateModal.targetLineId
+              ? (lineItems.find((line) => line.id === itemCreateModal.targetLineId)?.item_name ??
+                "")
+              : ""
+          }
+          onClose={() => setItemCreateModal({ open: false, targetLineId: null })}
+          onCreated={handleFullCreateItem}
+        />
+        {(() => {
+          const target = lineItems.find((l) => l.id === priceHistoryLineId) || null;
+          const targetItem = target?.item_id ? items.find((c) => c.id === target.item_id) : null;
+          if (!target || !targetItem || !userId) return null;
+          return (
+            <PriceHistorySheet
+              open
+              onClose={() => setPriceHistoryLineId(null)}
+              userId={userId}
+              itemId={targetItem.id}
+              itemName={targetItem.name}
+              customerId={selectedCustomer?.id ?? null}
+              customerName={selectedCustomer?.name ?? null}
+              excludeDocumentId={documentId || null}
+              currentPrice={target.unit_price}
+              onApply={(price) => {
+                updateLineItem(target.id, "unit_price", price);
+                setPriceHistoryLineId(null);
+              }}
+            />
+          );
+        })()}
+      </AppShell>
+    );
+  }
+
+
   return (
     <AppShell title={label} showBack>
       {!isClassicMode && (
@@ -2267,18 +3358,19 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
           <div className="mt-4 flex flex-wrap gap-2 text-label text-ink-500">
             <span className="rounded-full bg-page-bg px-2.5 py-1">1 ลูกค้า</span>
             <span className="rounded-full bg-page-bg px-2.5 py-1">2 วันที่</span>
-            {isDeliveryNote && (
-              <span className="rounded-full bg-page-bg px-2.5 py-1">3 จำนวนเงินใน PDF</span>
+            <span className="rounded-full bg-page-bg px-2.5 py-1">3 รายการ</span>
+            {isDeliveryNote ? (
+              <>
+                <span className="rounded-full bg-page-bg px-2.5 py-1">4 รูปแบบใบส่งของ</span>
+                <span className="rounded-full bg-page-bg px-2.5 py-1">5 รายละเอียด</span>
+                <span className="rounded-full bg-page-bg px-2.5 py-1">6 ตรวจสอบและบันทึก</span>
+              </>
+            ) : (
+              <>
+                <span className="rounded-full bg-page-bg px-2.5 py-1">4 รายละเอียด</span>
+                <span className="rounded-full bg-page-bg px-2.5 py-1">5 ตรวจสอบและบันทึก</span>
+              </>
             )}
-            <span className="rounded-full bg-page-bg px-2.5 py-1">
-              {isDeliveryNote ? "4 รายการ" : "3 รายการ"}
-            </span>
-            <span className="rounded-full bg-page-bg px-2.5 py-1">
-              {isDeliveryNote ? "5 รายละเอียด" : "4 รายละเอียด"}
-            </span>
-            <span className="rounded-full bg-page-bg px-2.5 py-1">
-              {isDeliveryNote ? "6 ตรวจสอบและบันทึก" : "5 ตรวจสอบและบันทึก"}
-            </span>
           </div>
         </div>
       )}
@@ -2354,12 +3446,11 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                         {selectedCustomer.address}
                       </p>
                     )}
-                    {type !== "delivery_note" &&
-                      (!selectedCustomer.tax_id || !selectedCustomer.address) && (
-                        <p className="mt-1 text-label text-warning-text">
-                          ข้อมูลลูกค้ายังไม่ครบสำหรับเอกสารภาษี
-                        </p>
-                      )}
+                    {(!selectedCustomer.tax_id || !selectedCustomer.address) && (
+                      <p className="mt-1 text-label text-warning-text">
+                        ข้อมูลลูกค้ายังไม่ครบสำหรับเอกสารภาษี
+                      </p>
+                    )}
                   </div>
                   <Button variant="ghost" size="sm" onClick={() => setCustomerPickerOpen(true)}>
                     เปลี่ยน
@@ -2383,7 +3474,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                 open={customerPickerOpen}
                 customers={customers}
                 selectedCustomerId={selectedCustomer?.id}
-                taxSensitive={type !== "delivery_note"}
+                taxSensitive
                 onClose={() => setCustomerPickerOpen(false)}
                 onSelect={(customer) => {
                   setSelectedCustomer(customer);
@@ -2747,16 +3838,15 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                       onChange={toggleGrouping}
                       label={
                         <>
-                          ส่งของหลาย SO ในใบเดียว{" "}
+                          แยกหัวข้อกลุ่มในใบส่งของ{" "}
                           <span className="font-normal text-ink-400">
-                            (เพิ่มหัวข้อกลุ่มเหนือรายการ)
+                            (เมื่อส่งหลายงานในใบเดียว)
                           </span>
                         </>
                       }
                     />
                     <p className="mt-1 text-label leading-4 text-ink-400">
-                      เปิดเพื่อเพิ่มหัวข้อกลุ่มเหนือรายการ — ใบส่งของจะพิมพ์แยกกลุ่มตามหัวข้อ
-                      ปิดจะลบหัวข้อทั้งหมด (รายการสินค้าไม่หาย)
+                      เปิดเพื่อเพิ่มหัวข้อกลุ่มเหนือรายการ — ปิดจะลบหัวข้อทั้งหมด (รายการสินค้าไม่หาย)
                     </p>
                     {legacyHeaderConverted && groupingEnabled && (
                       <p className="mt-1 text-label leading-4 text-ink-500">
@@ -3130,7 +4220,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                       className="w-full inline-flex items-center justify-center gap-1.5 rounded-control border border-dashed border-card-border bg-paper-soft/60 px-3 py-1.5 text-label font-medium text-ink-600 transition-colors hover:border-primary hover:text-primary-deep active:translate-y-[1px]"
                     >
                       <PlusCircle className="h-4 w-4" />
-                      เพิ่มหัวข้อกลุ่ม (SO ของลูกค้า)
+                      เพิ่มหัวข้อกลุ่ม
                     </button>
                   )}
                 </div>
@@ -3200,14 +4290,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
             )}
 
             {isDeliveryNote && (
-              <FormStep
-                id="deal-print"
-                number={4}
-                title="สิ่งที่พิมพ์บนใบส่งของ"
-                description="บังคับเลือก 1 แบบก่อนบันทึก — มีผลกับ PDF เท่านั้น ยอดในระบบยังอยู่ครบ"
-                status={printEff ? "done" : dnStepPrintDone ? "waiting" : "todo"}
-                active={linesEff && !dnStepPrintDone}
-              >
+              <FormStep id="deal-print" number={4} title="รูปแบบใบส่งของ" description="เลือกว่าจะให้ PDF แสดงราคาอย่างไร">
                 <DnAmountDisplayPicker
                   value={amountDisplay}
                   showError={amountDisplaySubmitAttempted}

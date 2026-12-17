@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Check, CheckCircle2, Eye, EyeOff, PenLine } from "lucide-react";
+import { Check, Eye, EyeOff, PenLine } from "lucide-react";
 import { Card } from "../ui/Card";
 import type { StepStatus } from "./FormStep";
 
@@ -207,8 +207,6 @@ export function writeLastDnAmount(
 type DnAmountDisplayCopy = {
   title: string;
   description: string;
-  footnote: string;
-  badge?: string;
 };
 
 /**
@@ -217,21 +215,28 @@ type DnAmountDisplayCopy = {
  */
 export const DN_AMOUNT_DISPLAY_COPY: Record<DnAmountDisplay, DnAmountDisplayCopy> = {
   full: {
-    title: "แสดงจำนวนเงิน",
-    description: "PDF แสดงราคาต่อหน่วย ส่วนลด และยอดรวมตามปกติ",
-    footnote: "ผู้รับจะเห็นราคาและยอดรวมทั้งหมด",
+    title: "แสดงราคาตามปกติ",
+    description: "PDF มีราคา ส่วนลด และยอดรวม",
   },
   hidden: {
-    title: "ซ่อนจำนวนเงิน",
-    description: "PDF แสดงเฉพาะชื่อสินค้า จำนวน และหน่วย",
-    footnote: "ซ่อนราคา ส่วนลด และยอดรวม — ยอดในระบบยังอยู่ครบไว้ออกบิลต่อ",
+    title: "ซ่อนราคา",
+    description: "PDF แสดงเฉพาะรายการ จำนวน และหน่วย",
   },
   blank: {
-    title: "ฟอร์มเปล่า — เขียนมือหน้างาน",
-    description: "PDF เว้นช่องจำนวนและราคาให้กรอกด้วยมือ",
-    footnote: "ตัวเลขในระบบยังอยู่ครบสำหรับออกบิลภายหลัง",
+    title: "เว้นช่องให้เขียนด้วยมือ",
+    description: "PDF ไม่พิมพ์จำนวนและราคา",
   },
 };
+
+/** Shown once under the mode list — the same reassurance for every option. */
+export const DN_AMOUNT_REASSURANCE =
+  "ใช้กับ PDF เท่านั้น — ตัวเลขในระบบยังอยู่ครบสำหรับออกบิลต่อ";
+
+/** Validation copy — shown only after a save/next attempt with no choice. */
+export const DN_AMOUNT_REQUIRED_ERROR = "กรุณาเลือกรูปแบบใบส่งของก่อนบันทึก";
+
+/** Quiet per-customer hint on the option chosen last time (never preselects). */
+export const DN_AMOUNT_LAST_HINT = "ครั้งก่อนกับลูกค้านี้";
 
 const DN_AMOUNT_DISPLAY_ORDER: DnAmountDisplay[] = ["full", "hidden", "blank"];
 
@@ -243,10 +248,10 @@ function DnAmountDisplayIcon({ value }: { value: DnAmountDisplay }) {
 }
 
 /**
- * Required single-choice radio-cards for the delivery-note amount-display
- * mode. Every option stays visible with its consequence up front, so the
- * choice never reads as a bare label. Real radios in a fieldset — keyboard
- * and screen-reader correct.
+ * Required single-choice radio list for the delivery-note amount-display
+ * mode. Compact rows — every option stays visible with its consequence and
+ * the reassurance appears once below the list. Real radios in a fieldset —
+ * keyboard and screen-reader correct.
  */
 export function DnAmountDisplayPicker({
   value,
@@ -257,27 +262,28 @@ export function DnAmountDisplayPicker({
 }: {
   value: DnAmountDisplay | null;
   onChange: (value: DnAmountDisplay) => void;
-  /** True once a save was attempted with nothing chosen — turns the hint red. */
+  /** True once a save/next was attempted with nothing chosen — shows the error. */
   showError?: boolean;
   name?: string;
-  /** Last mode explicitly chosen for this customer — shown as a tag, never preselected. */
+  /** Last mode explicitly chosen for this customer — shown as a quiet hint, never preselected. */
   hintValue?: DnAmountDisplay | null;
 }) {
   const missing = value == null;
   return (
-    <div className="py-3 first:pt-0 last:pb-0">
+    <div>
       <fieldset>
-        <legend className="sr-only">การแสดงจำนวนเงินใน PDF (บังคับเลือก 1 แบบ)</legend>
+        <legend className="sr-only">รูปแบบการแสดงราคาใน PDF</legend>
         <div className="space-y-2">
           {DN_AMOUNT_DISPLAY_ORDER.map((optionValue) => {
             const copy = DN_AMOUNT_DISPLAY_COPY[optionValue];
             const active = value === optionValue;
+            const showHint = !active && hintValue === optionValue;
             return (
               <label
                 key={optionValue}
-                className={`flex cursor-pointer items-start gap-3 rounded-control border p-3 transition-colors ${
+                className={`flex cursor-pointer items-center gap-3 rounded-control border px-3 py-2.5 transition-colors ${
                   active
-                    ? "border-success-border bg-white"
+                    ? "border-primary bg-primary-soft/40"
                     : "border-card-border bg-white hover:border-line-strong"
                 }`}
               >
@@ -286,35 +292,22 @@ export function DnAmountDisplayPicker({
                   name={name}
                   checked={active}
                   onChange={() => onChange(optionValue)}
-                  className="mt-1 h-4 w-4 shrink-0 accent-primary"
+                  className="h-4 w-4 shrink-0 accent-primary"
                 />
-                <span className={`mt-0.5 ${active ? "text-paid-text" : "text-ink-400"}`}>
+                <span className={active ? "text-primary-deep" : "text-ink-400"}>
                   <DnAmountDisplayIcon value={optionValue} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                     <span className="text-body font-medium text-ink-900">{copy.title}</span>
-                    {copy.badge ? (
-                      <span className="rounded-full bg-primary-soft px-2 py-0.5 text-label font-medium text-primary-deep">
-                        {copy.badge}
-                      </span>
-                    ) : null}
-                    {active ? (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-paid-bg px-2 py-0.5 text-label font-medium text-paid-text">
-                        <CheckCircle2 className="h-3 w-3" />
-                        เลือกแล้ว
-                      </span>
-                    ) : hintValue === optionValue ? (
-                      <span className="rounded-full bg-ink-50 px-2 py-0.5 text-label font-medium text-ink-500">
-                        ครั้งก่อนกับลูกค้านี้
+                    {showHint ? (
+                      <span className="text-label font-normal text-ink-400">
+                        {DN_AMOUNT_LAST_HINT}
                       </span>
                     ) : null}
                   </span>
-                  <span className="mt-0.5 block text-label leading-5 text-ink-600">
+                  <span className="mt-0.5 block text-label leading-5 text-ink-500">
                     {copy.description}
-                  </span>
-                  <span className="mt-0.5 block text-label leading-5 text-ink-400">
-                    {copy.footnote}
                   </span>
                 </span>
               </label>
@@ -322,18 +315,15 @@ export function DnAmountDisplayPicker({
           })}
         </div>
       </fieldset>
-      {missing ? (
+      {missing && showError ? (
         <p
-          className={`mt-2 text-label leading-5 ${showError ? "font-medium text-danger-text" : "text-ink-400"}`}
-          role={showError ? "alert" : undefined}
+          className="mt-2 text-label font-medium leading-5 text-danger-text"
+          role="alert"
         >
-          กรุณาเลือก 1 แบบก่อนบันทึก — มีผลกับ PDF เท่านั้น
+          {DN_AMOUNT_REQUIRED_ERROR}
         </p>
-      ) : (
-        <p className="mt-2 text-label leading-5 text-ink-400">
-          ยอดในระบบยังบันทึกเต็มไว้ใช้ออกใบแจ้งหนี้ต่อได้ ไม่ว่าคุณจะเลือกแบบไหน
-        </p>
-      )}
+      ) : null}
+      <p className="mt-2 text-label leading-5 text-ink-400">{DN_AMOUNT_REASSURANCE}</p>
     </div>
   );
 }

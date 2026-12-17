@@ -8,6 +8,11 @@ interface EditableDocNumberProps {
   placeholder?: string;
   autoGenerate?: () => Promise<string>;
   disabled?: boolean;
+  /** Delivery-note wizard: available to every officer, not only in dev mode. */
+  forceEnabled?: boolean;
+  /** Quiet neutral styling for the collapsed advanced area. */
+  quiet?: boolean;
+  ariaLabel?: string;
 }
 
 export function EditableDocNumber({
@@ -17,11 +22,20 @@ export function EditableDocNumber({
   placeholder = "เลขที่เอกสาร",
   autoGenerate,
   disabled = false,
+  forceEnabled = false,
+  quiet = false,
+  ariaLabel,
 }: EditableDocNumberProps) {
   const { isDevMode } = useDevMode();
   const [generating, setGenerating] = useState(false);
 
-  if (!isDevMode) return null;
+  if (!isDevMode && !forceEnabled) return null;
+  const inputClass = quiet
+    ? "w-full rounded-control border border-card-border bg-white px-2.5 py-1.5 text-body font-mono text-ink-900 placeholder:text-ink-400 focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+    : "w-full rounded-control border border-warning-border bg-warning-soft px-2.5 py-1.5 text-body font-mono text-ink-900 placeholder:text-ink-400 focus:border-warning focus:outline-none focus:ring-1 focus:ring-warning/20";
+  const buttonClass = quiet
+    ? "shrink-0 rounded-control border border-card-border bg-white px-2.5 py-1.5 text-label font-medium text-ink-600 transition-colors hover:border-line-strong hover:text-ink-900 disabled:opacity-50"
+    : "shrink-0 rounded-control border border-warning-border bg-warning-soft px-2.5 py-1.5 text-label font-medium text-warning-text hover:bg-warning-soft disabled:opacity-50";
 
   async function handleGenerate() {
     if (!autoGenerate || disabled) return;
@@ -42,14 +56,15 @@ export function EditableDocNumber({
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
         disabled={disabled}
-        className="w-full rounded-control border border-warning-border bg-warning-soft px-2.5 py-1.5 text-body font-mono text-ink-900 placeholder:text-ink-400 focus:border-warning focus:outline-none focus:ring-1 focus:ring-warning/20"
+        aria-label={ariaLabel}
+        className={inputClass}
       />
       {autoGenerate && (
         <button
           type="button"
           onClick={handleGenerate}
           disabled={generating || disabled}
-          className="shrink-0 rounded-control border border-warning-border bg-warning-soft px-2.5 py-1.5 text-label font-medium text-warning-text hover:bg-warning-soft disabled:opacity-50"
+          className={buttonClass}
         >
           {generating ? "..." : "สร้างเลขที่"}
         </button>

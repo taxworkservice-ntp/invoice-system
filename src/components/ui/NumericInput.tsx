@@ -39,6 +39,8 @@ export interface NumericInputProps {
   disabled?: boolean;
   autoFocus?: boolean;
   id?: string;
+  /** Accessible name for compact inline fields without a visible label. */
+  ariaLabel?: string;
   className?: string;
   /** Fraction digits kept while typing (default 2). */
   maxFractionDigits?: number;
@@ -64,6 +66,7 @@ export function NumericInput({
   disabled,
   autoFocus,
   id,
+  ariaLabel,
   className = "",
   maxFractionDigits = 2,
   minFractionDigits = 0,
@@ -142,6 +145,7 @@ export function NumericInput({
       <input
         ref={inputRef}
         id={id}
+        aria-label={ariaLabel}
         value={text}
         onChange={handleChange}
         onFocus={handleFocus}
@@ -160,6 +164,7 @@ export function NumericInput({
     <Input
       ref={inputRef}
       id={id}
+      aria-label={ariaLabel}
       label={label}
       error={error}
       value={text}

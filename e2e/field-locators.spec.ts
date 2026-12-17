@@ -5,9 +5,10 @@ import { api } from "./helpers/env";
  * The fields the journeys type into.
  *
  * The shared line editor (components/documents/LineItemEditorModal.tsx) moved
- * the name, the price and the quantity out of the grids and into a modal, and
- * the numeric fields became text fields with `inputMode="decimal"` (a
- * native number input cannot show the grouping the app uses). The specs that
+ * the name, the price and the details into a modal (delivery-note quantities
+ * stay inline on the row), and the numeric fields became text fields with
+ * `inputMode="decimal"` (a native number input cannot show the grouping the
+ * app uses). The specs that
  * need a service-role key cannot run everywhere, so this spec guards the
  * locators themselves: when a field moves again, it fails here first — with
  * a message that says where the field went.
@@ -154,17 +155,19 @@ test.describe.serial("field locators · the fields the journeys type into", () =
     await expect(page.getByText(`Locator Item ${stamp}`)).toBeVisible();
   });
 
-  test("the delivery-note form: the quantity lives in the line editor", async ({ page }) => {
+  test("the delivery-note form: the quantity edits inline on the row", async ({ page }) => {
     await page.goto(`/documents/new?type=delivery_note_from_quotation&quotationId=${quotationId}`);
-    await page.getByTitle("แก้ไขจำนวน").first().click();
+    // Step 1: explicit delivery date → step 2 lists the quotation line.
+    await page
+      .getByRole("group", { name: "เลือกวันที่ส่งของ" })
+      .getByRole("button", { name: "วันนี้" })
+      .click();
+    await page.getByRole("button", { name: "ถัดไป" }).click();
 
-    const editor = modal(page, "แก้ไขรายการ");
-    await expect(editor).toBeVisible();
-    const qty = editor.getByLabel("จำนวนส่ง");
+    const qty = page.getByLabel(/จำนวนส่ง/).first();
+    await expect(qty).toBeVisible();
     await qty.fill("4");
     await expect(qty).toHaveValue("4");
-    await editor.getByRole("button", { name: "บันทึก", exact: true }).click();
-    await expect(editor).toBeHidden();
   });
 
   test("the invoice-from-DN grid: the quantity is a decimal text field", async ({ page }) => {
