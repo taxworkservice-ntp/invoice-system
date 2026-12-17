@@ -60,6 +60,22 @@ export function addDaysIso(iso: string, days: number): string {
   return `${y}-${m}-${d}`;
 }
 
+/** True when `value` is a real calendar date in ISO `yyyy-mm-dd` form. */
+export function isValidIsoDate(value: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value || ""));
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  return (
+    parsed.getUTCFullYear() === year &&
+    parsed.getUTCMonth() === month - 1 &&
+    parsed.getUTCDate() === day
+  );
+}
+
 export type DeliveryDateMode = "today" | "tomorrow" | "custom";
 
 /**
@@ -133,7 +149,9 @@ export function validateDnWizardStep(
       if (input.requireCustomer && !String(input.customerName || "").trim()) {
         return fail("customer", DN_WIZARD_ERRORS.customer);
       }
-      if (!input.issueDate) return fail("date", DN_WIZARD_ERRORS.date);
+      if (!input.issueDate || !isValidIsoDate(input.issueDate)) {
+        return fail("date", DN_WIZARD_ERRORS.date);
+      }
       return OK;
     }
     case 2: {

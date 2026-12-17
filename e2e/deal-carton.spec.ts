@@ -41,7 +41,7 @@ test.describe("deal form — carton line", () => {
 
     try {
       await page.goto(`/deals/new?type=delivery_note&customer_id=${customerId}`);
-      await expect(page.getByText(customerName)).toBeVisible();
+      await expect(page.locator("#deal-customer").getByText(customerName)).toBeVisible();
 
       // Step 1: explicit delivery date → step 2 holds the lines.
       await page

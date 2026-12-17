@@ -25,10 +25,10 @@ import { DnOptionalDetails } from "../../../components/documents/DnOptionalDetai
 import { DnLineRowActions } from "../../../components/documents/DnLineRowActions";
 import {
   adjacentDnWizardStep,
+  isValidIsoDate,
   validateDnWizardStep,
   type DnWizardStep,
 } from "../../../lib/dnWizard";
-import { useDevMode } from "../../../hooks/useDevMode";
 import {
   FormProgress,
   FormStep,
@@ -488,7 +488,6 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   });
   const userId = profile?.id;
   const { clientProfile } = useClientProfile(userId);
-  const { isDevMode } = useDevMode();
   const { hasFeature } = useClientFeatures(userId);
   const { customers, loading: customersLoading, addCustomer } = useCustomers(userId);
   const { items, addItem, refetch: refetchItems } = useItems(userId);
@@ -592,6 +591,21 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   const [dnStepError, setDnStepError] = useState<string | null>(null);
   const [dnDetailsOpen, setDnDetailsOpen] = useState(false);
   const [dnAdvancedOpen, setDnAdvancedOpen] = useState(false);
+  const dnStepMountedRef = useRef(false);
+  useEffect(() => {
+    if (!dnStepMountedRef.current) {
+      dnStepMountedRef.current = true;
+      return;
+    }
+    const anchorId = (
+      { 1: "deal-customer", 2: "deal-lines", 3: "deal-print", 4: "deal-review" } as const
+    )[dnStep];
+    const anchor = document.getElementById(anchorId);
+    if (!anchor) return;
+    anchor.setAttribute("tabindex", "-1");
+    anchor.scrollIntoView({ behavior: "smooth", block: "start" });
+    anchor.focus({ preventScroll: true });
+  }, [dnStep]);
   // Last mode explicitly chosen for this customer — a quiet hint, never a default.
   const [amountHint, setAmountHint] = useState<DnAmountDisplay | null>(null);
   useEffect(() => {
@@ -670,16 +684,6 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   const [docNumberOverride, setDocNumberOverride] = useState("");
   const [error, setError] = useState<string | null>(null);
   const toast = useToast();
-
-  useEffect(() => {
-    if (documentId) return;
-    const realToday = businessTodayString(null);
-    if (issueDate === realToday) setIssueDate(businessToday);
-    if (utilityPeriodEnd === realToday) setUtilityPeriodEnd(businessToday);
-    if (utilityPeriodStart === getMonthStartString(realToday)) {
-      setUtilityPeriodStart(getMonthStartString(businessToday));
-    }
-  }, [businessToday, documentId, issueDate, utilityPeriodEnd, utilityPeriodStart]);
 
   const serviceItems = useMemo(() => items.filter((item) => item.item_type === "service"), [items]);
   const jobDetailServiceItems = useMemo(
@@ -1298,6 +1302,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
     field: keyof LineItemForm,
     value: string | number | boolean,
   ) => {
+    setDnStepError(null);
     setLineItems((prev) =>
       prev.map((lineItem) => {
         if (lineItem.id !== id) return lineItem;
@@ -1341,6 +1346,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   };
 
   const addLineItem = () => {
+    setDnStepError(null);
     const line = createEmptyLine();
     newLineIdsRef.current.add(line.id);
     setLineItems((prev) => [...prev, line]);
@@ -1348,6 +1354,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   };
 
   const closeLineEditor = () => {
+    setDnStepError(null);
     const id = editingLineId;
     setEditingLineId(null);
     if (!id || !newLineIdsRef.current.has(id)) return;
@@ -1360,6 +1367,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   };
 
   const removeLineItem = (id: string) => {
+    setDnStepError(null);
     newLineIdsRef.current.delete(id);
     setEditingLineId((current) => (current === id ? null : current));
     setLineItems((prev) => removeLine(prev, id));
@@ -1368,6 +1376,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   const editingLine = lineItems.find((lineItem) => lineItem.id === editingLineId) ?? null;
 
   const moveLineItem = (id: string, direction: "up" | "down") => {
+    setDnStepError(null);
     setLineItems((prev) => moveLine(prev, id, direction));
   };
 
@@ -1400,6 +1409,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   }, [isDeliveryNote, groupingEnabled, lineItems]);
 
   const toggleGrouping = (on: boolean) => {
+    setDnStepError(null);
     // Turning off deletes the headers (with confirmation) — hidden markers
     // that still affect the printout would be worse than asking once.
     if (!on && lineItems.some((lineItem) => lineItem.isSectionMarker)) {
@@ -1414,6 +1424,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   };
 
   const addSectionMarker = () => {
+    setDnStepError(null);
     const marker = createSectionMarker("");
     setLineItems((prev) => {
       // Don't stack empty headers — finish the current one first.
@@ -1426,6 +1437,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
 
   /** Insert a blank header directly above a line — no append-then-shuffle. */
   const insertSectionMarkerAbove = (lineId: string) => {
+    setDnStepError(null);
     const marker = createSectionMarker("");
     setLineItems((prev) => {
       const index = findInsertIndexAboveLine(prev, lineId);
@@ -1439,6 +1451,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
 
   /** Append a blank item at the end of a marker's section. */
   const addItemToSection = (markerId: string) => {
+    setDnStepError(null);
     const line = createEmptyLine();
     newLineIdsRef.current.add(line.id);
     setLineItems((prev) => {
@@ -1487,6 +1500,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   };
 
   const selectCatalogItem = (lineItemId: string, catalogItem: Item) => {
+    setDnStepError(null);
     setLineItems((prev) =>
       prev.map((lineItem) => {
         if (lineItem.id !== lineItemId) return lineItem;
@@ -1499,6 +1513,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   // picker list, then fill the target line — or, for the section-level entry,
   // the last still-empty line, appending a fresh pre-filled line otherwise.
   const handleFullCreateItem = (created: Item) => {
+    setDnStepError(null);
     void refetchItems();
     const targetLineId = itemCreateModal.targetLineId;
     if (targetLineId) {
@@ -1720,6 +1735,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
     if (!selectedCustomer || !userId) return;
 
     setError(null);
+    if (isDeliveryNote) setDnStepError(null);
 
     if (!permissions.canCreateEditDocuments) {
       setError("คุณไม่มีสิทธิ์จัดทำเอกสาร");
@@ -1734,7 +1750,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
       return;
     }
     // No-default date: the officer must pick explicitly (pre-filled dates get skipped).
-    if (!issueDate) {
+    if (!issueDate || !isValidIsoDate(issueDate)) {
       if (isDeliveryNote) {
         setDnStep(1);
         setDnStepError("กรุณาเลือกวันที่ส่งของ");
@@ -2278,7 +2294,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   // the top alert only carries errors that have no field of their own.
   const showDnTopStepError = Boolean(
     dnStepError &&
-      !(dnStep === 1 && selectedCustomer && !issueDate) &&
+      !(dnStep === 1 && selectedCustomer && !isValidIsoDate(issueDate)) &&
       !(dnStep === 3 && amountDisplay == null),
   );
   const handleDnNext = () => {
@@ -2445,7 +2461,9 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                     setDnStepError(null);
                   }}
                   error={
-                    dnStepError && !issueDate && selectedCustomer ? dnStepError : undefined
+                    dnStepError && !isValidIsoDate(issueDate) && selectedCustomer
+                      ? dnStepError
+                      : undefined
                   }
                   max={addDaysString(businessToday, 365)}
                 />
@@ -2508,7 +2526,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                       onClick={goToNextUnconfirmedPrice}
                       className="ml-auto min-h-11 rounded-control px-2 text-label font-medium text-warning-text underline underline-offset-2 transition-opacity hover:opacity-80 md:min-h-0"
                     >
-                      ถัดไป
+                      ไปรายการที่ต้องยืนยัน
                     </button>
                   </div>
                 )}
@@ -2821,6 +2839,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                   priceHint={editingLine ? renderPriceHint(editingLine) : null}
                   onPatch={(patch) => {
                     if (!editingLine) return;
+                    setDnStepError(null);
                     setLineItems((prev) =>
                       prev.map((lineItem) =>
                         lineItem.id === editingLine.id
@@ -2959,7 +2978,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                     <div className="min-w-0">
                       <div className="text-label text-ink-500">วันที่ส่งของ</div>
                       <div className="mt-0.5 text-body font-medium text-ink-900">
-                        {issueDate ? (
+                        {issueDate && isValidIsoDate(issueDate) ? (
                           <>
                             {docDate.date(issueDate)}
                             <span className="ml-2 font-normal text-ink-500">
@@ -3018,6 +3037,14 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                       แก้ไข
                     </button>
                   </div>
+                  <div className="flex items-start justify-between gap-3 px-3 py-2.5">
+                    <div className="min-w-0">
+                      <div className="text-label text-ink-500">เลขที่เอกสาร</div>
+                      <div className="mt-0.5 text-body font-medium text-ink-900">
+                        {docNumberOverride.trim() || "สร้างอัตโนมัติ"}
+                      </div>
+                    </div>
+                  </div>
                   <div className="px-3 py-2.5">
                     <div className="text-label text-ink-500">ยอดสุทธิในระบบ</div>
                     <div className="mt-0.5 text-body font-medium tabular-nums text-ink-900">
@@ -3026,13 +3053,62 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                   </div>
                 </div>
 
-                {isDevMode && !experience.isSimpleMode && (
+                <div className="rounded-control border border-card-border bg-paper-soft/60 px-3 py-2.5">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="text-label text-ink-500">ข้อมูลเพิ่มเติม</div>
+                    <button
+                      type="button"
+                      onClick={() => goToDnStep(3)}
+                      aria-label="แก้ไขข้อมูลเพิ่มเติม"
+                      className="min-h-11 shrink-0 rounded-control px-2 py-1 text-label font-medium text-primary-deep hover:bg-primary-soft md:min-h-0"
+                    >
+                      แก้ไข
+                    </button>
+                  </div>
+                  <div className="mt-2 grid gap-x-4 gap-y-1.5 sm:grid-cols-2">
+                    <div className="flex justify-between gap-2 text-label">
+                      <span className="text-ink-500">ชื่อโครงการ</span>
+                      <span className="text-right font-medium text-ink-900">
+                        {taskName.trim() || "ไม่มี"}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2 text-label">
+                      <span className="text-ink-500">เลขที่ใบสั่งซื้อ (PO)</span>
+                      <span className="text-right font-medium text-ink-900">
+                        {customerPo.trim() || "ไม่มี"}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2 text-label">
+                      <span className="text-ink-500">VAT</span>
+                      <span className="text-right font-medium text-ink-900">
+                        {vatRegistered ? `${vatRate}%` : "ไม่มี"}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2 text-label">
+                      <span className="text-ink-500">หัก ณ ที่จ่าย</span>
+                      <span className="text-right font-medium text-ink-900">
+                        {parseFloat(whtRate) > 0 ? `${whtRate}%` : "ไม่มี"}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2 text-label sm:col-span-2">
+                      <span className="shrink-0 text-ink-500">หมายเหตุ</span>
+                      <span className="line-clamp-2 whitespace-pre-line text-right font-medium text-ink-900">
+                        {note.trim() || "ไม่มี"}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {!experience.isSimpleMode && (
                   <DnOptionalDetails
                     open={dnAdvancedOpen}
                     onToggle={() => setDnAdvancedOpen((v) => !v)}
                     title="ตัวเลือกเลขที่เอกสาร (ขั้นสูง)"
                   >
                     <EditableDocNumber
+                      forceEnabled
+                      quiet
+                      ariaLabel="เลขที่เอกสาร"
                       value={docNumberOverride}
                       onChange={setDocNumberOverride}
                       placeholder="เลขที่เอกสาร (เว้นว่าง = สร้างอัตโนมัติ)"

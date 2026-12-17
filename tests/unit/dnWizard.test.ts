@@ -10,6 +10,7 @@ import {
   dnWizardStepMeta,
   dnWizardStepName,
   isEarlierDnStepIncomplete,
+  isValidIsoDate,
   validateDnWizardStep,
   type DnWizardValidationInput,
 } from "../../src/lib/dnWizard";
@@ -76,12 +77,24 @@ describe("delivery date presets", () => {
     expect(addDaysIso("2028-02-28", 1)).toBe("2028-02-29");
     expect(addDaysIso("not-a-date", 1)).toBe("");
   });
+
+  it("validates real calendar ISO dates", () => {
+    expect(isValidIsoDate("2026-12-17")).toBe(true);
+    expect(isValidIsoDate("2028-02-29")).toBe(true);
+    expect(isValidIsoDate("2026-99-99")).toBe(false);
+    expect(isValidIsoDate("2026-02-30")).toBe(false);
+    expect(isValidIsoDate("2026-2-3")).toBe(false);
+    expect(isValidIsoDate("")).toBe(false);
+  });
 });
 
 describe("wizard step validation", () => {
   it("step 1 checks customer only when the form owns the picker, then the date", () => {
     expect(validateDnWizardStep(1, { ...validInput, customerName: "" }).code).toBe("customer");
     expect(validateDnWizardStep(1, { ...validInput, issueDate: "" }).code).toBe("date");
+    expect(validateDnWizardStep(1, { ...validInput, issueDate: "2026-99-99" }).code).toBe(
+      "date",
+    );
     // Form A carries the customer from the quotation.
     expect(
       validateDnWizardStep(1, {

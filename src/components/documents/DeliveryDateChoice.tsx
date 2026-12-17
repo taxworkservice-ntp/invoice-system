@@ -4,6 +4,7 @@ import { DateInput } from "../ui/DateInput";
 import {
   addDaysIso,
   deliveryDateMode,
+  isValidIsoDate,
   type DeliveryDateMode,
 } from "../../lib/dnWizard";
 
@@ -34,7 +35,8 @@ export function DeliveryDateChoice({
   // "เลือกวันที่" stays highlighted while the custom field is open, even when
   // its current value happens to equal today/tomorrow.
   const selected: DeliveryDateMode | null = customOpen ? "custom" : mode;
-  const weekday = value
+  const validDate = value !== "" && isValidIsoDate(value);
+  const weekday = validDate
     ? new Date(`${value}T00:00:00`).toLocaleDateString("th-TH", { weekday: "long" })
     : "";
   const tomorrow = addDaysIso(today, 1);
@@ -66,10 +68,16 @@ export function DeliveryDateChoice({
           <div className="text-label text-ink-500">วันที่ที่จะพิมพ์บนใบส่งของ</div>
           <div className="mt-0.5 text-body font-semibold text-ink-900">
             {value ? (
-              <>
-                {docDate.date(value)}
-                {weekday ? <span className="ml-2 font-normal text-ink-500">{weekday}</span> : null}
-              </>
+              validDate ? (
+                <>
+                  {docDate.date(value)}
+                  {weekday ? (
+                    <span className="ml-2 font-normal text-ink-500">{weekday}</span>
+                  ) : null}
+                </>
+              ) : (
+                <span className="font-normal text-danger-text">วันที่ไม่ถูกต้อง</span>
+              )
             ) : (
               <span className="font-normal text-ink-400">ยังไม่ได้เลือกวันที่</span>
             )}
