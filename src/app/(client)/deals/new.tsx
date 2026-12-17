@@ -51,6 +51,7 @@ import { calculateLineAmounts, calculateTax } from "../../../lib/tax";
 import {
   DN_SECTION_TAG,
   countSectionItems,
+  findAddSectionMarkerIndex,
   findInsertIndexAboveLine,
   findSectionEndIndex,
   getDnSectionDisplayNumbers,
@@ -1415,7 +1416,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
     if (!on && lineItems.some((lineItem) => lineItem.isSectionMarker)) {
       const count = lineItems.filter((lineItem) => lineItem.isSectionMarker).length;
       const ok = window.confirm(
-        `ปิดการจัดกลุ่มจะลบหัวข้อกลุ่มทั้ง ${count} หัวข้อ — รายการสินค้าคงอยู่ครบและเรียงต่อเนื่องแบบปกติ ยืนยันหรือไม่?`,
+        `ปิดการจัดกลุ่มจะลบหัวข้อ SO ทั้ง ${count} หัวข้อ — รายการสินค้ายังอยู่ครบ ยืนยันหรือไม่?`,
       );
       if (!ok) return;
       setLineItems((prev) => prev.filter((lineItem) => !lineItem.isSectionMarker));
@@ -1427,10 +1428,9 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
     setDnStepError(null);
     const marker = createSectionMarker("");
     setLineItems((prev) => {
-      // Don't stack empty headers — finish the current one first.
-      const last = prev[prev.length - 1];
-      if (last && last.isSectionMarker && !last.item_name.trim()) return prev;
-      return [...prev, marker];
+      const index = findAddSectionMarkerIndex(prev);
+      if (index == null) return prev;
+      return [...prev.slice(0, index), marker, ...prev.slice(index)];
     });
     focusLineInput(marker.id);
   };
@@ -1803,7 +1803,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
         // and markers alone are not a delivery.
         if (lineItems.some((lineItem) => lineItem.isSectionMarker && !lineItem.item_name.trim())) {
           setDnStep(2);
-          setDnStepError("กรุณากรอกชื่อหัวข้อกลุ่มให้ครบทุกหัวข้อ");
+          setDnStepError("กรุณาระบุเลข SO หรือชื่อหัวข้อให้ครบทุกหัวข้อ");
           const firstEmpty = lineItems.find(
             (lineItem) => lineItem.isSectionMarker && !lineItem.item_name.trim(),
           );
@@ -2498,15 +2498,15 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                     onChange={toggleGrouping}
                     label={
                       <>
-                        แยกหัวข้อกลุ่มในใบส่งของ{" "}
+                        จัดกลุ่มรายการตามเลข SO{" "}
                         <span className="font-normal text-ink-400">
-                          (เมื่อส่งหลายงานในใบเดียว)
+                          (ใช้เมื่อส่งหลายงานในใบส่งของเดียว)
                         </span>
                       </>
                     }
                   />
                   <p className="mt-1 text-label leading-4 text-ink-400">
-                    เปิดเพื่อเพิ่มหัวข้อกลุ่มเหนือรายการ — ปิดจะลบหัวข้อทั้งหมด (รายการสินค้าไม่หาย)
+                    เปิดเพื่อเพิ่มหัวข้อ SO — แต่ละหัวข้อจะพิมพ์เหนือรายการที่อยู่ถัดลงไป
                   </p>
                   {legacyHeaderConverted && groupingEnabled && (
                     <p className="mt-1 text-label leading-4 text-ink-500">
@@ -2755,7 +2755,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                       onClick={addSectionMarker}
                     >
                       <PlusCircle className="mr-1.5 h-4 w-4" />
-                      เพิ่มหัวข้อกลุ่ม
+                      เพิ่มหัวข้อ SO
                     </Button>
                   )}
                 </div>
@@ -3838,15 +3838,15 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                       onChange={toggleGrouping}
                       label={
                         <>
-                          แยกหัวข้อกลุ่มในใบส่งของ{" "}
+                          จัดกลุ่มรายการตามเลข SO{" "}
                           <span className="font-normal text-ink-400">
-                            (เมื่อส่งหลายงานในใบเดียว)
+                            (ใช้เมื่อส่งหลายงานในใบส่งของเดียว)
                           </span>
                         </>
                       }
                     />
                     <p className="mt-1 text-label leading-4 text-ink-400">
-                      เปิดเพื่อเพิ่มหัวข้อกลุ่มเหนือรายการ — ปิดจะลบหัวข้อทั้งหมด (รายการสินค้าไม่หาย)
+                      เปิดเพื่อเพิ่มหัวข้อ SO — แต่ละหัวข้อจะพิมพ์เหนือรายการที่อยู่ถัดลงไป
                     </p>
                     {legacyHeaderConverted && groupingEnabled && (
                       <p className="mt-1 text-label leading-4 text-ink-500">
@@ -4098,8 +4098,8 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                                   <button
                                     type="button"
                                     onClick={() => insertSectionMarkerAbove(item.id)}
-                                    aria-label="เพิ่มหัวข้อกลุ่มเหนือรายการนี้"
-                                    title="เพิ่มหัวข้อกลุ่มเหนือรายการนี้"
+                                    aria-label="แทรกหัวข้อ SO เหนือรายการนี้"
+                                    title="แทรกหัวข้อ SO เหนือรายการนี้"
                                     className="mt-0.5 flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-control text-ink-400 transition-colors hover:text-primary md:h-auto md:w-auto md:px-1"
                                   >
                                     <Heading className="h-4 w-4" />
@@ -4220,7 +4220,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                       className="w-full inline-flex items-center justify-center gap-1.5 rounded-control border border-dashed border-card-border bg-paper-soft/60 px-3 py-1.5 text-label font-medium text-ink-600 transition-colors hover:border-primary hover:text-primary-deep active:translate-y-[1px]"
                     >
                       <PlusCircle className="h-4 w-4" />
-                      เพิ่มหัวข้อกลุ่ม
+                      เพิ่มหัวข้อ SO
                     </button>
                   )}
                 </div>

@@ -33,7 +33,7 @@ export function nextStepMessage(state: NextStepState): string | null {
         : state.kind === "fill-quantities"
           ? "ใส่จำนวนส่งอย่างน้อย 1 รายการ"
           : state.kind === "fill-markers"
-            ? `กรอกชื่อหัวข้อกลุ่มให้ครบ (${state.count} หัวข้อ)`
+            ? `ระบุเลข SO / ชื่อหัวข้อให้ครบ (${state.count} หัวข้อ)`
             : state.kind === "pick-amount"
               ? "เลือกการแสดงจำนวนเงิน 1 แบบ"
               : `ยืนยันราคาอีก ${state.count} รายการ`;
