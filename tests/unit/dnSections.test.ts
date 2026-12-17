@@ -7,6 +7,7 @@ import {
   DN_SECTION_TAG,
   filterDnRefMarkers,
   filterDnRenderLines,
+  findAddSectionMarkerIndex,
   findInsertIndexAboveLine,
   findSectionEndIndex,
   getDnLineSectionMap,
@@ -425,5 +426,38 @@ describe("section insertion helpers", () => {
     expect(countSectionItems(lines, "m1")).toBe(1);
     expect(countSectionItems(lines, "m2")).toBe(0);
     expect(countSectionItems(lines, "nope")).toBe(0);
+  });
+
+  it("places a new top-level heading above the first item when no headings exist", () => {
+    const lines = [formLine("a"), formLine("b")];
+    const index = findAddSectionMarkerIndex(lines);
+    expect(index).toBe(0);
+    const inserted = [
+      ...lines.slice(0, index!),
+      formLine("m", true, "SO-2026-001"),
+      ...lines.slice(index!),
+    ];
+    expect(countSectionItems(inserted, "m")).toBe(2);
+    expect(findSectionEndIndex(inserted, "m")).toBe(3);
+  });
+
+  it("appends a new heading when the list is empty or headings already exist", () => {
+    expect(findAddSectionMarkerIndex([])).toBe(0);
+    const lines = [
+      formLine("m1", true, "SO-1"),
+      formLine("a"),
+      formLine("m2", true, "SO-2"),
+      formLine("b"),
+    ];
+    expect(findAddSectionMarkerIndex(lines)).toBe(lines.length);
+  });
+
+  it("refuses to stack a new heading under a trailing blank heading", () => {
+    const lines = [
+      formLine("m1", true, "SO-1"),
+      formLine("a"),
+      formLine("blank", true, "   "),
+    ];
+    expect(findAddSectionMarkerIndex(lines)).toBeNull();
   });
 });

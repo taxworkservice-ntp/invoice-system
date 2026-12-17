@@ -82,14 +82,10 @@ export function DnSectionMarkerRow({
   itemCount,
   onAddItem,
 }: DnSectionMarkerRowProps) {
-  // A blank heading is not a section yet (no number, no printout), so it needs
-  // its own prompt rather than the "no children" warning.
+  // A blank heading is not a section yet (no number, no printout), so it gets
+  // a neutral prompt rather than the amber "no children" warning.
   const isBlank = !value.trim();
-  const warning = isBlank
-    ? "ยังไม่ได้กรอกชื่อหัวข้อกลุ่ม"
-    : warnEmpty
-      ? "หัวข้อนี้ยังไม่มีรายการอยู่ข้างใต้ — จะไม่พิมพ์บนใบส่งของ"
-      : null;
+  const warning = !isBlank && warnEmpty;
   const sections: ActionMenuSection[] = [
     {
       key: "section",
@@ -108,7 +104,7 @@ export function DnSectionMarkerRow({
         },
         {
           key: "remove",
-          label: "ลบหัวข้อกลุ่มนี้",
+          label: "ลบหัวข้อ SO นี้",
           icon: <Trash2 className="h-3.5 w-3.5 shrink-0" />,
           danger: true,
           onSelect: onRemove,
@@ -130,25 +126,40 @@ export function DnSectionMarkerRow({
         ) : null}
         <div className="min-w-0 flex-1">
           <Input
-            label="ชื่อหัวข้อกลุ่ม"
+            label="เลข SO / ชื่อหัวข้อกลุ่ม"
             value={value}
             onChange={(event) => onChange(event.target.value)}
-            placeholder="เช่น ชื่อกลุ่มงานหรือเลขอ้างอิงของลูกค้า"
+            placeholder="เช่น SO-2026-001"
           />
+          <p className="mt-1 text-label leading-4 text-ink-400">
+            พิมพ์เลข SO ของลูกค้า เช่น SO-2026-001 — หัวข้อนี้จะพิมพ์เหนือรายการด้านล่างจนถึงหัวข้อถัดไป
+            · ถ้าไม่มีเลข SO ใช้ชื่อกลุ่มงานได้
+          </p>
         </div>
         <div className="mt-5">
           <ActionMenu
-            triggerLabel={`ตัวเลือกหัวข้อกลุ่ม ${value.trim() || sectionNumber || ""}`.trim()}
+            triggerLabel={`ตัวเลือกหัวข้อ SO ${value.trim() || sectionNumber || ""}`.trim()}
             sections={sections}
             align="right"
           />
         </div>
       </div>
       {warning ? (
-        <p className="mt-1 text-label leading-4 font-medium text-warning-text">{warning}</p>
+        <>
+          <p className="mt-1 text-label leading-4 font-medium text-warning-text">
+            หัวข้อนี้ยังไม่มีรายการด้านล่าง — จะไม่พิมพ์บนใบส่งของ
+          </p>
+          <p className="mt-1 text-label leading-4 text-ink-500">
+            กด "เพิ่มรายการในกลุ่มนี้" ด้านล่างเพื่อเพิ่มรายการใต้หัวข้อนี้
+          </p>
+        </>
+      ) : isBlank ? (
+        <p className="mt-1 text-label leading-4 text-ink-500">
+          ยังไม่ได้ระบุเลข SO / ชื่อหัวข้อ
+        </p>
       ) : itemCount != null && itemCount > 0 ? (
         <p className="mt-1 text-label leading-4 text-ink-400">
-          หัวข้อนี้มี {itemCount} รายการ
+          มี {itemCount} รายการในหัวข้อนี้
         </p>
       ) : null}
       {onAddItem ? (

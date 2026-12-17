@@ -476,6 +476,25 @@ export function findInsertIndexAboveLine<T extends { id: string }>(
 }
 
 /**
+ * Placement for the top-level "add heading" action.
+ *
+ * - Existing item lines with no headings yet: insert above the first item so
+ *   those items immediately fall under the new heading instead of sitting
+ *   orphaned above an empty trailing heading.
+ * - Empty list or headings already present: append at the end (new section).
+ * - Trailing blank heading: `null` — don't stack empty headings.
+ */
+export function findAddSectionMarkerIndex<
+  T extends { isSectionMarker: boolean; item_name: string },
+>(lines: T[]): number | null {
+  const last = lines[lines.length - 1];
+  if (last && last.isSectionMarker && !last.item_name.trim()) return null;
+  if (lines.length === 0) return 0;
+  if (lines.some((line) => line.isSectionMarker)) return lines.length;
+  return 0;
+}
+
+/**
  * Index at which a new item goes to land at the end of the section led by
  * `markerId` (just before the next marker, or the end of the list).
  * Falls back to the end when the marker is unknown.

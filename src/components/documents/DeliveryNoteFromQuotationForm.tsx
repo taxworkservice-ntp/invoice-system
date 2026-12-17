@@ -24,6 +24,8 @@ import { resolveDocNumber } from "../../lib/docNumber";
 import {
   DN_SECTION_TAG,
   countSectionItems,
+  findAddSectionMarkerIndex,
+  findInsertIndexAboveLine,
   findSectionEndIndex,
   getDnSectionDisplayNumbers,
   getDnSectionMarkersWithoutChildren,
@@ -879,10 +881,24 @@ export function DeliveryNoteFromQuotationForm({
     setSaveError("");
     const marker = deliverySectionMarker();
     setLines((current) => {
-      // Don't stack empty headers — finish the current one first.
-      const last = current[current.length - 1];
-      if (last && last.isSectionMarker && !last.item_name.trim()) return current;
-      return [...current, marker];
+      const index = findAddSectionMarkerIndex(current);
+      if (index == null) return current;
+      return [...current.slice(0, index), marker, ...current.slice(index)];
+    });
+    focusLineInput(marker.id);
+  };
+
+  /** Insert a blank header directly above a line — no append-then-shuffle. */
+  const insertSectionMarkerAbove = (lineId: string) => {
+    setStepError(null);
+    setSaveError("");
+    const marker = deliverySectionMarker();
+    setLines((current) => {
+      const index = findInsertIndexAboveLine(current, lineId);
+      // Don't stack two blank headers — finish the current one first.
+      const prevLine = current[index - 1];
+      if (prevLine && prevLine.isSectionMarker && !prevLine.item_name.trim()) return current;
+      return [...current.slice(0, index), marker, ...current.slice(index)];
     });
     focusLineInput(marker.id);
   };
@@ -973,7 +989,7 @@ export function DeliveryNoteFromQuotationForm({
         (line) => line.isSectionMarker && !line.item_name.trim(),
       );
       setStep(2);
-      setStepError("กรุณากรอกชื่อหัวข้อกลุ่มให้ครบทุกหัวข้อ");
+      setStepError("กรุณาระบุเลข SO หรือชื่อหัวข้อให้ครบทุกหัวข้อ");
       if (firstEmpty) setEditingLineId(firstEmpty.id);
       return;
     }
@@ -1550,6 +1566,7 @@ export function DeliveryNoteFromQuotationForm({
                                     ? () => setPriceHistoryLineId(line.id)
                                     : undefined
                                 }
+                                onInsertSectionAbove={() => insertSectionMarkerAbove(line.id)}
                                 onMoveUp={() => moveLine(line.id, "up")}
                                 onMoveDown={() => moveLine(line.id, "down")}
                                 onDelete={() => removeLine(line.id)}
@@ -1646,6 +1663,7 @@ export function DeliveryNoteFromQuotationForm({
                           onPriceHistory={
                             line.item_id ? () => setPriceHistoryLineId(line.id) : undefined
                           }
+                          onInsertSectionAbove={() => insertSectionMarkerAbove(line.id)}
                           onMoveUp={() => moveLine(line.id, "up")}
                           onMoveDown={() => moveLine(line.id, "down")}
                           onDelete={() => removeLine(line.id)}
@@ -1736,7 +1754,7 @@ export function DeliveryNoteFromQuotationForm({
                   onClick={addSectionMarker}
                 >
                   <Plus className="mr-1.5 h-4 w-4" />
-                  เพิ่มหัวข้อกลุ่ม
+                  เพิ่มหัวข้อ SO
                 </Button>
               </div>
 

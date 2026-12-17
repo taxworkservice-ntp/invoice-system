@@ -58,7 +58,7 @@ export function DnLineRowActions({
           ? [
               {
                 key: "insert-section",
-                label: "เพิ่มหัวข้อกลุ่มเหนือรายการนี้",
+                label: "แทรกหัวข้อ SO เหนือรายการนี้",
                 icon: <Heading className="h-3.5 w-3.5 shrink-0" />,
                 onSelect: onInsertSectionAbove,
               },
