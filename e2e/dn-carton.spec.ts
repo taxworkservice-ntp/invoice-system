@@ -92,12 +92,14 @@ test.describe("delivery note from quotation — sell by carton", () => {
       const editor = page.locator("div.fixed.inset-0");
       await expect(editor.getByText("แก้ไขรายการ")).toBeVisible();
 
-      // Price history is reachable here too — it no longer hides behind the
-      // delivery-note price-review control.
+      // Price controls live in the collapsible price section.
+      await editor.getByRole("button", { name: /ราคาและส่วนลด/ }).click();
       await expect(
         editor.getByRole("button", { name: "ประวัติราคาขาย" }),
       ).toBeVisible();
 
+      // Carton/unit control lives in the collapsible details section.
+      await editor.getByRole("button", { name: /รายละเอียดเพิ่มเติม/ }).click();
       await editor.getByRole("button", { name: "ขายเป็น ลัง" }).click();
       await expect(editor.getByText("1 ลัง = 12 ชิ้น")).toBeVisible();
 

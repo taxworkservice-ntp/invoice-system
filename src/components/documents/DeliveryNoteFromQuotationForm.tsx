@@ -216,6 +216,9 @@ export function DeliveryNoteFromQuotationForm({
   const [hideCompleted, setHideCompleted] = useState(false);
   // Line currently open in the editor modal (null = modal closed).
   const [editingLineId, setEditingLineId] = useState<string | null>(null);
+  // Baseline of the line when its editor opened — Cancel restores it and drops
+  // a still-blank new line (DN draft semantics).
+  const lineEditSnapshotRef = useRef<{ id: string; line: DeliveryLine } | null>(null);
   // Line whose price-history sheet is open (null = closed).
   const [priceHistoryLineId, setPriceHistoryLineId] = useState<string | null>(null);
   // Ids created via the add buttons this session — the modal offers
@@ -236,8 +239,8 @@ export function DeliveryNoteFromQuotationForm({
   // Pending hidden→full switch awaiting modal confirmation (reveals prices to
   // the recipient — never a silent switch).
   const [pendingAmount, setPendingAmount] = useState<DnAmountDisplay | null>(null);
-  // Four-step guided flow. One step on screen at a time; Back/Next only
-  // validates on Next and never drops entered data.
+  // One-page four-step accordion: all steps visible, only the active one
+  // expanded. Back/Next only validates on Next and never drops entered data.
   const [step, setStep] = useState<DnWizardStep>(1);
   const [stepError, setStepError] = useState<string | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -259,6 +262,17 @@ export function DeliveryNoteFromQuotationForm({
     anchor.scrollIntoView({ behavior: "smooth", block: "start" });
     anchor.focus({ preventScroll: true });
   }, [step]);
+
+  // Capture the editor's opening baseline once per opened line.
+  useEffect(() => {
+    if (editingLineId == null) {
+      lineEditSnapshotRef.current = null;
+      return;
+    }
+    if (lineEditSnapshotRef.current?.id === editingLineId) return;
+    const line = lines.find((item) => item.id === editingLineId);
+    if (line) lineEditSnapshotRef.current = { id: line.id, line: { ...line } };
+  }, [editingLineId, lines]);
 
   const applyAmountDisplay = (value: DnAmountDisplay) => {
     setAmountDisplaySubmitAttempted(false);
@@ -969,21 +983,40 @@ export function DeliveryNoteFromQuotationForm({
     setStepError(null);
     setSaveError("");
     newLineIdsRef.current.delete(lineId);
+    if (lineEditSnapshotRef.current?.id === lineId) lineEditSnapshotRef.current = null;
     setEditingLineId((current) => (current === lineId ? null : current));
     setLines((current) => removeLineFromList(current, lineId));
   };
 
-  /** Close the editor modal — a still-empty new line is discarded. */
+  /** Save from the editor: keep the live draft edits and close. */
+  const handleEditorSave = () => {
+    lineEditSnapshotRef.current = null;
+    setStepError(null);
+    setSaveError("");
+    setEditingLineId(null);
+  };
+
+  /** Cancel/close the editor: discard draft edits; drop a new line that
+   * started blank. */
   const closeEditor = () => {
     setStepError(null);
     setSaveError("");
     const id = editingLineId;
+    const snapshot = lineEditSnapshotRef.current;
+    lineEditSnapshotRef.current = null;
     setEditingLineId(null);
-    if (!id || !newLineIdsRef.current.has(id)) return;
-    const line = lines.find((item) => item.id === id);
-    if (line && !line.item_name.trim() && line.quantity === 0) {
+    if (!id) return;
+    const isNewLine = newLineIdsRef.current.has(id);
+    const baseline = snapshot && snapshot.id === id ? snapshot.line : null;
+    if (isNewLine && (!baseline || !baseline.item_name.trim())) {
       newLineIdsRef.current.delete(id);
       setLines((current) => current.filter((item) => item.id !== id));
+      return;
+    }
+    if (baseline) {
+      setLines((current) =>
+        current.map((item) => (item.id === id ? { ...baseline } : item)),
+      );
     }
   };
 
@@ -1990,6 +2023,7 @@ export function DeliveryNoteFromQuotationForm({
               </div>
 
               <LineItemEditorModal
+                dnMode
                 open={editingLine != null}
                 line={editingLine}
                 isNew={editingLine != null && newLineIdsRef.current.has(editingLine.id)}
@@ -1999,6 +2033,7 @@ export function DeliveryNoteFromQuotationForm({
                 requirePriceReview={requirePriceReview}
                 pricesInternalOnly={amountDisplay !== null && amountDisplay !== "full"}
                 onClose={closeEditor}
+                onSave={handleEditorSave}
                 onPatch={(patch) => {
                   if (editingLine) updateLine(editingLine.id, patch);
                 }}

@@ -539,6 +539,19 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   // lines are still new (an untouched new line is dropped on close).
   const [editingLineId, setEditingLineId] = useState<string | null>(null);
   const newLineIdsRef = useRef<Set<string>>(new Set());
+  // Baseline of a DN line when its editor opened — Cancel restores it and
+  // drops a line whose session started blank.
+  const lineEditSnapshotRef = useRef<{ id: string; line: LineItemForm } | null>(null);
+  useEffect(() => {
+    if (!isDeliveryNote) return;
+    if (editingLineId == null) {
+      lineEditSnapshotRef.current = null;
+      return;
+    }
+    if (lineEditSnapshotRef.current?.id === editingLineId) return;
+    const line = lineItems.find((lineItem) => lineItem.id === editingLineId);
+    if (line) lineEditSnapshotRef.current = { id: line.id, line: { ...line } };
+  }, [isDeliveryNote, editingLineId, lineItems]);
   // Last-price hints (เคยขาย…) — shared with the delivery-note form.
   const priceHints = usePriceHints({
     userId,
@@ -1375,19 +1388,45 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   const closeLineEditor = () => {
     setDnStepError(null);
     const id = editingLineId;
+    const snapshot = lineEditSnapshotRef.current;
+    lineEditSnapshotRef.current = null;
     setEditingLineId(null);
-    if (!id || !newLineIdsRef.current.has(id)) return;
-    newLineIdsRef.current.delete(id);
-    // An untouched new line is not a line — drop it so rows never pile up empty.
-    const line = lineItems.find((lineItem) => lineItem.id === id);
-    if (line && !line.item_name.trim()) {
-      setLineItems((prev) => removeLine(prev, id));
+    if (!id) return;
+    if (!isDeliveryNote) {
+      if (!newLineIdsRef.current.has(id)) return;
+      newLineIdsRef.current.delete(id);
+      // An untouched new line is not a line — drop it so rows never pile up empty.
+      const line = lineItems.find((lineItem) => lineItem.id === id);
+      if (line && !line.item_name.trim()) {
+        setLineItems((prev) => removeLine(prev, id));
+      }
+      return;
     }
+    const isNewLine = newLineIdsRef.current.has(id);
+    const baseline = snapshot && snapshot.id === id ? snapshot.line : null;
+    if (isNewLine && (!baseline || !baseline.item_name.trim())) {
+      newLineIdsRef.current.delete(id);
+      setLineItems((prev) => removeLine(prev, id));
+      return;
+    }
+    if (baseline) {
+      setLineItems((prev) =>
+        prev.map((lineItem) => (lineItem.id === id ? { ...baseline } : lineItem)),
+      );
+    }
+  };
+
+  /** DN editor save keeps the live draft edits and closes. */
+  const handleDnLineEditorSave = () => {
+    lineEditSnapshotRef.current = null;
+    setDnStepError(null);
+    setEditingLineId(null);
   };
 
   const removeLineItem = (id: string) => {
     setDnStepError(null);
     newLineIdsRef.current.delete(id);
+    if (lineEditSnapshotRef.current?.id === id) lineEditSnapshotRef.current = null;
     setEditingLineId((current) => (current === id ? null : current));
     setLineItems((prev) => removeLine(prev, id));
   };
@@ -3073,6 +3112,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                 </div>
 
                 <LineItemEditorModal
+                  dnMode
                   open={editingLine != null}
                   line={editingLine}
                   isNew={editingLine != null && newLineIdsRef.current.has(editingLine.id)}
@@ -3084,6 +3124,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                   items={items}
                   sourceSummary={null}
                   onClose={closeLineEditor}
+                  onSave={handleDnLineEditorSave}
                   onOpenPriceHistory={
                     editingLine?.item_id
                       ? () => setPriceHistoryLineId(editingLine.id)
@@ -3145,7 +3186,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
               id="deal-print"
               active={dnStep === 3}
               done={dnStep3Done}
-              summary={dnAmountTitle}
+              summary={amountDisplay ? dnAmountTitle : "ยังไม่เลือก"}
               onOpen={() => handleDnStepOpen(3)}
             >
               <div className="space-y-3">

@@ -8,6 +8,8 @@ interface ModalProps {
   children: React.ReactNode;
   className?: string;
   size?: "md" | "lg" | "xl" | "full";
+  /** Opt-in mobile bottom-sheet alignment (used by the DN line editor). */
+  sheetOnMobile?: boolean;
 }
 
 let openModalCount = 0;
@@ -19,7 +21,15 @@ const sizeClasses: Record<NonNullable<ModalProps["size"]>, string> = {
   full: "max-w-full",
 };
 
-export function Modal({ open, onClose, title, children, className = "", size = "md" }: ModalProps) {
+export function Modal({
+  open,
+  onClose,
+  title,
+  children,
+  className = "",
+  size = "md",
+  sheetOnMobile = false,
+}: ModalProps) {
   const wasOpen = useRef(false);
 
   useEffect(() => {
@@ -56,14 +66,18 @@ export function Modal({ open, onClose, title, children, className = "", size = "
 
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center"
+      className={`fixed inset-0 z-50 flex justify-center ${
+        sheetOnMobile ? "items-end md:items-center" : "items-center"
+      }`}
       role="dialog"
       aria-modal="true"
       aria-label={title}
     >
       <div className="absolute inset-0 bg-black/30 animate-overlay-in" onClick={onClose} />
       <div
-        className={`relative bg-white border-[0.5px] border-card-border rounded-t-card md:rounded-card w-full ${sizeClasses[size]} max-h-[85vh] overflow-y-auto p-5 shadow-overlay animate-modal-in ${className}`}
+        className={`relative bg-white border-[0.5px] border-card-border rounded-t-card md:rounded-card w-full ${sizeClasses[size]} ${
+          sheetOnMobile ? "max-h-[92vh] md:max-h-[85vh]" : "max-h-[85vh]"
+        } overflow-y-auto p-5 shadow-overlay animate-modal-in ${className}`}
       >
         {title && (
           <div className="flex items-center justify-between mb-4">
