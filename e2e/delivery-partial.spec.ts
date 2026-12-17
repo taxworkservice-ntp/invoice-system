@@ -51,15 +51,21 @@ test.describe.serial("partial delivery journey", () => {
 
   test("partial DN: deliver 4 of 10", async ({ page }) => {
     await openDnForm(page);
-    // The delivered quantity lives in the shared line editor.
-    await page.getByTitle("แก้ไขจำนวน").first().click();
-    const editor = page.locator("div.fixed.inset-0").filter({
-      has: page.getByRole("heading", { name: "แก้ไขรายการ" }),
-    });
-    await expect(editor).toBeVisible();
-    await editor.getByLabel("จำนวนส่ง").fill("4");
-    await editor.getByRole("button", { name: "บันทึก", exact: true }).click();
-    await expect(editor).toBeHidden();
+    // Step 1: explicit delivery date.
+    await page
+      .getByRole("group", { name: "เลือกวันที่ส่งของ" })
+      .getByRole("button", { name: "วันนี้" })
+      .click();
+    await page.getByRole("button", { name: "ถัดไป" }).click();
+    // Step 2: the delivered quantity is inline on the row.
+    const qty = page.getByLabel(/จำนวนส่ง/).first();
+    await expect(qty).toBeVisible();
+    await qty.fill("4");
+    await qty.blur();
+    await page.getByRole("button", { name: "ถัดไป" }).click();
+    // Step 3: required print mode; step 4: save.
+    await page.getByText("แสดงราคาตามปกติ", { exact: true }).click();
+    await page.getByRole("button", { name: "ถัดไป" }).click();
     await page.getByRole("button", { name: "สร้างใบส่งของฉบับร่าง" }).click();
     await page.waitForURL(
       /\/deals\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i,
@@ -74,7 +80,16 @@ test.describe.serial("partial delivery journey", () => {
 
   test("second DN covers the remainder", async ({ page }) => {
     await openDnForm(page);
-    // remaining quantity (6) prefilled
+    // Step 1: explicit delivery date; step 2: remaining quantity (6) prefilled.
+    await page
+      .getByRole("group", { name: "เลือกวันที่ส่งของ" })
+      .getByRole("button", { name: "วันนี้" })
+      .click();
+    await page.getByRole("button", { name: "ถัดไป" }).click();
+    await page.getByRole("button", { name: "ถัดไป" }).click();
+    // Step 3: required print mode; step 4: save.
+    await page.getByText("แสดงราคาตามปกติ", { exact: true }).click();
+    await page.getByRole("button", { name: "ถัดไป" }).click();
     await page.getByRole("button", { name: "สร้างใบส่งของฉบับร่าง" }).click();
     await page.waitForURL(
       /\/deals\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i,

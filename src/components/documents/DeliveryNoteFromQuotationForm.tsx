@@ -1,17 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { AlertTriangle, Check, PackageCheck, Pencil, Plus, Trash2 } from "lucide-react";
+import { AlertTriangle, Check, Plus } from "lucide-react";
 import { AppShell } from "../layout/AppShell";
 import { Card } from "../ui/Card";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
-import { DateInput } from "../ui/DateInput";
 import { Spinner } from "../ui/Spinner";
 import { EmptyState } from "../ui/EmptyState";
+import { NumericInput } from "../ui/NumericInput";
 import { LineItemEditorModal } from "./LineItemEditorModal";
 import { PriceHistorySheet } from "./PriceHistorySheet";
 import { PriceHint } from "./PriceHint";
 import { useAuth, useClientProfile, useWorkspaceRole } from "../../hooks/useAuth";
+import { useDevMode } from "../../hooks/useDevMode";
 import { getWorkspacePermissions } from "../../lib/permissions";
 import { isDiscountEnabled } from "../../lib/discounts";
 import { useCustomerReferenceHistory } from "../../hooks/useCustomerReferenceHistory";
@@ -48,24 +49,25 @@ import { formatCurrency } from "../../lib/format";
 import type { Customer, Document, DocumentLineItem, DocumentStatus, Item } from "../../types";
 import { EditableDocNumber } from "./EditableDocNumber";
 import {
+  DN_AMOUNT_DISPLAY_COPY,
   DnAmountDisplayPicker,
   readLastDnAmount,
   writeLastDnAmount,
   type DnAmountDisplay,
 } from "./DocumentOptions";
-import {
-  FormProgress,
-  FormStep,
-  FormStepRail,
-  useScrollSpy,
-  type FormProgressStep,
-  type StepStatus,
-} from "./FormStep";
 import { Modal } from "../ui/Modal";
-import { NextStepBanner, type NextStepState } from "./NextStepBanner";
 import { PoTaskFields } from "./PoTaskFields";
-import { DnSectionMarkerRow, LineMoveButtons } from "./DnSectionMarkerRow";
-import { FormActionBar } from "./FormActionBar";
+import { DnSectionMarkerRow } from "./DnSectionMarkerRow";
+import { DeliveryNoteStepHeader } from "./DeliveryNoteStepHeader";
+import { DeliveryNoteWizardFooter } from "./DeliveryNoteWizardFooter";
+import { DeliveryDateChoice } from "./DeliveryDateChoice";
+import { DnOptionalDetails } from "./DnOptionalDetails";
+import { DnLineRowActions } from "./DnLineRowActions";
+import {
+  adjacentDnWizardStep,
+  validateDnWizardStep,
+  type DnWizardStep,
+} from "../../lib/dnWizard";
 
 type QuotationWithCustomer = Document & { customer?: Customer };
 
@@ -198,9 +200,17 @@ export function DeliveryNoteFromQuotationForm({
   // Pending hidden→full switch awaiting modal confirmation (reveals prices to
   // the recipient — never a silent switch).
   const [pendingAmount, setPendingAmount] = useState<DnAmountDisplay | null>(null);
+  // Four-step guided flow. One step on screen at a time; Back/Next only
+  // validates on Next and never drops entered data.
+  const [step, setStep] = useState<DnWizardStep>(1);
+  const [stepError, setStepError] = useState<string | null>(null);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const { isDevMode } = useDevMode();
 
   const applyAmountDisplay = (value: DnAmountDisplay) => {
     setAmountDisplaySubmitAttempted(false);
+    setStepError(null);
     setAmountDisplay(value);
     writeLastDnAmount(quotation?.customer_id, value);
     setAmountHint(value);
@@ -561,11 +571,7 @@ export function DeliveryNoteFromQuotationForm({
     [lines],
   );
 
-  // Guided-save state: once a save fails, missing spots stay amber-highlighted
-  // until fixed (same pattern as amountDisplaySubmitAttempted).
-  const [saveAttempted, setSaveAttempted] = useState(false);
-
-  // Live step completion — pills only, steps never lock.
+  // Live wizard inputs — each step validates only its own requirements.
   const emptyMarkerIds = useMemo(
     () =>
       selectedLines
@@ -586,66 +592,28 @@ export function DeliveryNoteFromQuotationForm({
         : [],
     [requirePriceReview, selectedLines],
   );
-  const step1Done = itemLineCount > 0 && emptyMarkerIds.length === 0;
-  const step2Done = amountDisplay != null;
-  // Ordered flow state: a step counts as done only with all previous steps
-  // done. waiting = choice stored but blocked — honest about data, strict about order.
-  const dateDone = issueDate !== "";
-  const s1Eff = dateDone && step1Done;
-  const s2Eff = s1Eff && step2Done;
-  const s1Status: StepStatus = s1Eff ? "done" : step1Done ? "waiting" : "todo";
-  const s2Status: StepStatus = s2Eff ? "done" : step2Done ? "waiting" : "todo";
-  // Shared by the mobile strip and the desktop rail — one ordered truth.
-  const guideSteps: FormProgressStep[] = [
-    {
-      label: "วันที่ส่งของ",
-      state: dateDone ? "done" : "current",
-      targetId: "dn-step-date",
-    },
-    {
-      label: "รายการ",
-      state: s1Eff ? "done" : step1Done ? "waiting" : dateDone ? "current" : "todo",
-      targetId: "dn-step-lines",
-    },
-    {
-      label: "การพิมพ์",
-      state: s2Eff ? "done" : step2Done ? "waiting" : s1Eff ? "current" : "todo",
-      targetId: "dn-step-print",
-    },
-  ];
-  const spyActive = useScrollSpy(["dn-step-date", "dn-step-lines", "dn-step-print"]);
-  const nextStep: NextStepState = !issueDate
-    ? { kind: "pick-date" }
-    : itemLineCount === 0
-      ? { kind: "fill-quantities" }
-      : emptyMarkerIds.length > 0
-        ? { kind: "fill-markers", count: emptyMarkerIds.length }
-        : amountDisplay == null
-          ? { kind: "pick-amount" }
-          : pricePendingIds.length > 0
-            ? { kind: "confirm-prices", count: pricePendingIds.length }
-            : {
-                kind: "ready",
-                saveLabel: isEditing ? "บันทึกร่างใบส่งของ" : "สร้างใบส่งของฉบับร่าง",
-              };
-  // First blocker in save order — the guided-save jump target.
-  const firstBlockerTarget = !issueDate
-    ? "dn-step-date"
-    : itemLineCount === 0
-      ? "dn-step-lines"
-      : emptyMarkerIds.length > 0
-        ? `dn-line-${emptyMarkerIds[0]}`
-        : amountDisplay == null
-          ? "dn-step-print"
-          : pricePendingIds.length > 0
-            ? `dn-line-${pricePendingIds[0]}`
-            : null;
-
-  const scrollToId = (id: string) => {
-    window.setTimeout(() => {
-      document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "center" });
-    }, 30);
-  };
+  const wizardValidation = useMemo(
+    () => ({
+      requireCustomer: false,
+      customerName: quotation?.customer?.name ?? null,
+      issueDate,
+      itemCount: itemLineCount,
+      emptyMarkerCount: emptyMarkerIds.length,
+      pendingPriceReviewCount: pricePendingIds.length,
+      amountDisplay,
+    }),
+    [
+      quotation?.customer?.name,
+      issueDate,
+      itemLineCount,
+      emptyMarkerIds.length,
+      pricePendingIds.length,
+      amountDisplay,
+    ],
+  );
+  const allRequiredStepsValid = ([1, 2, 3] as DnWizardStep[]).every(
+    (current) => validateDnWizardStep(current, wizardValidation).ok,
+  );
 
   // Line currently open in the editor modal (null = closed).
   const editingLine =
@@ -897,38 +865,64 @@ export function DeliveryNoteFromQuotationForm({
     }
   };
 
+  const handleWizardNext = () => {
+    const result = validateDnWizardStep(step, wizardValidation);
+    if (!result.ok) {
+      setStepError(result.error);
+      if (result.code === "print-mode") setAmountDisplaySubmitAttempted(true);
+      if (result.code === "price-review" && pricePendingIds.length > 0) {
+        setStepError(`กรุณายืนยันราคาอีก ${pricePendingIds.length} รายการก่อนไปขั้นตอนถัดไป`);
+        setEditingLineId(pricePendingIds[0]);
+      }
+      return;
+    }
+    setStepError(null);
+    if (step === 2) closeEditor();
+    setStep((current) => adjacentDnWizardStep(current, "next"));
+  };
+
+  const handleWizardBack = () => {
+    if (step === 2) closeEditor();
+    setStepError(null);
+    setStep((current) => adjacentDnWizardStep(current, "back"));
+  };
+
+  /** Jump back from the review summary's แก้ไข buttons. */
+  const goToStep = (next: DnWizardStep) => {
+    if (step === 2) closeEditor();
+    setStepError(null);
+    setStep(next);
+  };
+
   const handleSave = async () => {
     if (!quotation || !userId || selectedLines.length === 0) return;
     // No-default date: the officer must pick explicitly.
     if (!issueDate) {
-      setSaveAttempted(true);
-      setError("กรุณาเลือกวันที่ส่งของ");
-      scrollToId("dn-step-date");
+      setStep(1);
+      setStepError("กรุณาเลือกวันที่ส่งของ");
       return;
     }
     // Section markers carry no goods — they still need their header text,
     // and a DN of markers alone is not a delivery.
     if (!selectedLines.some((line) => !line.isSectionMarker)) {
-      setSaveAttempted(true);
-      setError("กรุณาเพิ่มรายการสินค้าอย่างน้อย 1 รายการ");
-      scrollToId("dn-step-lines");
+      setStep(2);
+      setStepError("กรุณาเพิ่มรายการสินค้าอย่างน้อย 1 รายการ");
       return;
     }
     if (selectedLines.some((line) => line.isSectionMarker && !line.item_name.trim())) {
-      setSaveAttempted(true);
-      setError("กรุณากรอกชื่อหัวข้อกลุ่มให้ครบทุกหัวข้อ");
       const firstEmpty = selectedLines.find(
         (line) => line.isSectionMarker && !line.item_name.trim(),
       );
-      if (firstEmpty) scrollToId(`dn-line-${firstEmpty.id}`);
+      setStep(2);
+      setStepError("กรุณากรอกชื่อหัวข้อกลุ่มให้ครบทุกหัวข้อ");
+      if (firstEmpty) setEditingLineId(firstEmpty.id);
       return;
     }
     // Required print mode — never pre-selected, the officer picks every time.
     if (amountDisplay == null) {
       setAmountDisplaySubmitAttempted(true);
-      setSaveAttempted(true);
-      setError("กรุณาเลือกรูปแบบใบส่งของก่อนบันทึก");
-      scrollToId("dn-step-print");
+      setStep(3);
+      setStepError("กรุณาเลือกรูปแบบใบส่งของก่อนบันทึก");
       return;
     }
     // Mandatory price review (opt-in): block save until every line price
@@ -937,17 +931,15 @@ export function DeliveryNoteFromQuotationForm({
     if (requirePriceReview) {
       const pending = pendingPriceReviewLines(selectedLines, { namedOnly: false });
       if (pending.length > 0) {
-        setSaveAttempted(true);
-        setError(`กรุณายืนยันราคาทุกรายการก่อนบันทึกใบส่งของ (เหลือ ${pending.length} รายการ)`);
+        setStep(2);
+        setStepError(`กรุณายืนยันราคาทุกรายการก่อนบันทึกใบส่งของ (เหลือ ${pending.length} รายการ)`);
         // Open the first pending line in the editor so the confirm control is visible.
         setEditingLineId(pending[0].id);
-        scrollToId(`dn-line-${pending[0].id}`);
         return;
       }
     }
     setSaving(true);
     setError("");
-    setSaveAttempted(false);
 
     let createdDocId: string | null = null;
 
@@ -1159,144 +1151,101 @@ export function DeliveryNoteFromQuotationForm({
     );
   }
 
+  const issueWeekday = issueDate
+    ? new Date(`${issueDate}T00:00:00`).toLocaleDateString("th-TH", { weekday: "long" })
+    : "";
+  const headerTitle = isEditing ? "แก้ไขร่างใบส่งของ" : "ออกใบส่งของ";
+  const amountDisplayTitle = amountDisplay
+    ? DN_AMOUNT_DISPLAY_COPY[amountDisplay].title
+    : "ยังไม่ได้เลือก";
+
   return (
-    <AppShell title={isEditing ? "แก้ไขร่างใบส่งของ" : "ออกใบส่งของจากใบเสนอราคา"} showBack>
-      {error && (
-        <div className="mb-4 rounded-control border border-danger-border bg-danger-soft p-3 text-body text-danger-text">
-          {error}
-        </div>
-      )}
+    <AppShell title={headerTitle} showBack>
+      <div className="pb-4">
+        <DeliveryNoteStepHeader title={headerTitle} step={step} />
 
-      {existingDraft && (
-        <div className="mb-4 flex items-start gap-3 rounded-control border border-warning-border bg-warning-soft p-3 text-body text-warning-text">
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-          <div className="flex-1">
-            <p className="font-medium">
-              มีร่างใบส่งของที่ยังไม่ได้ส่ง
-              {existingDraft.doc_number ? ` (${existingDraft.doc_number})` : ""}
-            </p>
-            <p className="mt-0.5 text-label leading-5">
-              เปิดร่างเดิมเพื่อแก้ไขหรือยืนยันส่งของ ก่อนสร้างร่างใหม่
-            </p>
-          </div>
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => navigate(`/documents/${existingDraft.id}`)}
+        {error && (
+          <div
+            role="alert"
+            className="mt-4 rounded-control border border-danger-border bg-danger-soft p-3 text-body text-danger-text"
           >
-            เปิดร่าง
-          </Button>
-        </div>
-      )}
-
-      <div className="space-y-4">
-        <Card>
-          <div className="text-label font-medium text-ink-500">อ้างอิงใบเสนอราคา</div>
-          <div className="mt-1 text-subtitle font-semibold text-ink-900">
-            {quotation.doc_number || "-"}
+            {error}
           </div>
-          <div className="mt-1 text-body text-ink-500">{quotation.customer?.name || "ลูกค้า"}</div>
-          <div className="mt-2 text-label leading-5 text-ink-500">
-            เสนอ {formatQty(deliveryProgress.quoted)} · ส่งแล้ว{" "}
-            {formatQty(deliveryProgress.delivered)} · รอบนี้ {formatQty(deliveryProgress.thisRound)}{" "}
-            · ใบเสนอราคาลงวันที่ {docDate.date(quotation.issue_date)}
-          </div>
-        </Card>
+        )}
 
-        <Card id="dn-step-date" tone={issueDate ? "success" : undefined}>
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-body font-medium text-ink-900">
-                  วันที่ส่งของ <span className="text-danger">*</span>
-                </span>
-                {issueDate ? (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-paid-bg px-2 py-0.5 text-label font-medium text-paid-text">
-                    <Check className="h-3 w-3" />
-                    เลือกแล้ว
-                  </span>
-                ) : (
-                  <span className="rounded-full bg-pending-bg px-2 py-0.5 text-label font-medium text-pending-text">
-                    จำเป็น — ยังไม่เลือก
-                  </span>
-                )}
-              </div>
-              <div className="mt-0.5 text-label leading-5 text-ink-500">
-                {issueDate ? (
-                  <>
-                    {docDate.date(issueDate)} ·{" "}
-                    {new Date(`${issueDate}T00:00:00`).toLocaleDateString("th-TH", {
-                      weekday: "long",
-                    })}
-                  </>
-                ) : (
-                  "แตะปฏิทินเพื่อเลือกวันส่งของจริง — ต้องเลือกก่อนบันทึก"
-                )}
-              </div>
-            </div>
-            <div className="w-full sm:w-56">
-              <DateInput
-                value={issueDate}
-                onChange={(event) => setIssueDate(event.target.value)}
-                aria-label="วันที่ส่งของ"
-              />
-            </div>
-          </div>
-        </Card>
-
-        <NextStepBanner
-          state={nextStep}
-          onFillAll={fillAllRemaining}
-          onGoto={() => {
-            if (firstBlockerTarget) scrollToId(firstBlockerTarget);
-          }}
-        />
-
-        <div className="lg:hidden">
-          <FormProgress steps={guideSteps} onSelect={(id) => scrollToId(id)} />
-        </div>
-
-        <div className="lg:grid lg:grid-cols-[auto_minmax(0,1fr)] lg:gap-4">
-          <FormStepRail steps={guideSteps} onSelect={(id) => scrollToId(id)} activeId={spyActive} />
-          <div className="min-w-0 space-y-4">
-            {overDeliveryLines.length > 0 && (
-              <div className="mb-3 flex items-start gap-2 rounded-control border border-warning-border bg-warning-soft/60 px-3 py-2 text-label leading-5 text-warning-text">
+        <div className="mt-4">
+          {stepError &&
+            !(step === 1 && !issueDate) &&
+            !(step === 3 && amountDisplay == null) && (
+              <div
+                role="alert"
+                className="mb-3 flex items-start gap-2 rounded-control border border-danger-border bg-danger-soft px-3 py-2 text-label font-medium leading-5 text-danger-text"
+              >
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                <p className="font-medium">มีรายการที่เกินจำนวนคงเหลือจากใบเสนอราคา — ตรวจสอบก่อนส่ง</p>
+                <p>{stepError}</p>
               </div>
             )}
 
-            <FormStep
-              id="dn-step-lines"
-              number={1}
-              title="รายการที่จะส่งรอบนี้"
-              description="ตรวจจำนวนส่งให้ตรงของจริง กดทั้งหมดหากส่งครบคงเหลือ ใส่ 0 หากยังไม่ส่งรอบนี้"
-              status={s1Status}
-              active={s1Status === "todo" && dateDone}
-              right={
-                <span className="rounded-full bg-paper-soft border border-card-border px-2.5 py-1 text-label font-medium text-ink-600">
-                  ส่ง {itemLineCount} รายการ
-                </span>
-              }
-            >
-              {saveAttempted && !step1Done && (
-                <div className="mb-3 flex items-start gap-2 rounded-control border border-warning-border bg-warning-soft/60 px-3 py-2 text-label leading-5 text-warning-text">
+          {step === 1 && (
+            <Card id="dn-step-date" className="space-y-4">
+              <div className="rounded-control border border-card-border bg-paper-soft p-3">
+                <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
+                  <div className="min-w-0">
+                    <div className="text-label text-ink-500">ลูกค้า</div>
+                    <div className="mt-0.5 flex items-center gap-1.5 text-body font-medium text-ink-900">
+                      <Check className="h-4 w-4 shrink-0 text-success-text" />
+                      {quotation.customer?.name || "ลูกค้า"}
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <div className="text-label text-ink-500">อ้างอิงใบเสนอราคา</div>
+                    <div className="mt-0.5 text-body font-semibold text-ink-900">
+                      {quotation.doc_number || "-"}
+                    </div>
+                  </div>
+                </div>
+                <p className="mt-2 text-label leading-5 text-ink-600">
+                  เสนอ {formatQty(deliveryProgress.quoted)} · ส่งแล้ว{" "}
+                  {formatQty(deliveryProgress.delivered)} · รอบนี้{" "}
+                  {formatQty(deliveryProgress.thisRound)}
+                </p>
+                <p className="mt-0.5 text-label leading-5 text-ink-400">
+                  ใบเสนอราคาลงวันที่ {docDate.date(quotation.issue_date)}
+                </p>
+              </div>
+
+              <DeliveryDateChoice
+                value={issueDate}
+                today={businessToday}
+                onChange={(value) => {
+                  setIssueDate(value);
+                  setStepError(null);
+                }}
+                error={stepError && !issueDate ? stepError : undefined}
+              />
+            </Card>
+          )}
+
+          {step === 2 && (
+            <Card id="dn-step-lines" className="space-y-3">
+              {overDeliveryLines.length > 0 && (
+                <div className="flex items-start gap-2 rounded-control border border-warning-border bg-warning-soft/60 px-3 py-2 text-label leading-5 text-warning-text">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                  <p className="font-medium">
-                    {itemLineCount === 0
-                      ? "ยังไม่มีรายการส่ง — ใส่จำนวนส่งอย่างน้อย 1 รายการ"
-                      : "กรอกข้อความหัวข้อกลุ่มให้ครบทุกหัวข้อ"}
+                  <p>
+                    <span className="font-medium">มีรายการที่เกินจำนวนคงเหลือจากใบเสนอราคา</span>{" "}
+                    — บันทึกได้ แต่ควรตรวจสอบกับลูกค้าก่อนส่งของ
                   </p>
                 </div>
               )}
-              <div className="mb-3 flex flex-wrap items-center gap-2">
+
+              <div className="flex flex-wrap items-center gap-2">
                 <Button variant="secondary" size="sm" onClick={fillAllRemaining}>
                   ใส่คงเหลือทั้งหมด
                 </Button>
                 <Button variant="secondary" size="sm" onClick={clearZeroLines}>
                   ลบรายการ 0 ออก
                 </Button>
-                <label className="ml-auto inline-flex cursor-pointer items-center gap-2 text-label text-ink-500">
+                <label className="ml-auto inline-flex min-h-11 cursor-pointer items-center gap-2 text-label text-ink-500 md:min-h-0">
                   <input
                     type="checkbox"
                     checked={hideCompleted}
@@ -1307,48 +1256,41 @@ export function DeliveryNoteFromQuotationForm({
                   {hiddenCompletedCount > 0 ? ` (${hiddenCompletedCount})` : ""}
                 </label>
               </div>
+
               {amountDisplay !== null && amountDisplay !== "full" && (
-                <p className="mb-3 text-label leading-5 text-ink-500">
+                <p className="text-label leading-5 text-ink-500">
                   PDF จะไม่พิมพ์ราคา — ตัวเลขในหน้านี้เก็บไว้สำหรับออกบิลต่อ
                 </p>
               )}
               {legacyHeaderConverted && (
-                <p className="mb-3 rounded-control border border-line bg-paper-field px-3 py-2 text-label leading-5 text-ink-500">
-                  แปลงหัวข้อ SO เดี่ยวเดิมเป็นบรรทัดหัวข้อนี้แล้ว — ตรวจสอบและบันทึกเพื่อยืนยัน
+                <p className="text-label leading-5 text-ink-500">
+                  แปลงหัวข้อกลุ่มเดิมเป็นหัวข้อกลุ่มนี้แล้ว — ตรวจสอบก่อนบันทึก
                 </p>
               )}
-              <div className="overflow-x-auto rounded-card border border-card-border">
+
+              <div className="hidden rounded-card border border-card-border md:block">
                 <table className="w-full text-body">
                   <thead>
                     <tr className="border-b border-card-border bg-paper-soft/60 text-left text-label text-ink-500">
-                      <th scope="col" className="w-10 px-2 py-2 font-medium">
-                        <span className="sr-only">สถานะ</span>
-                      </th>
-                      <th scope="col" className="px-2 py-2 font-medium">
+                      <th scope="col" className="px-3 py-2 font-medium">
                         รายการ
                       </th>
-                      <th scope="col" className="px-2 py-2 text-right font-medium">
+                      <th scope="col" className="w-40 px-2 py-2 text-right font-medium">
                         จำนวนส่ง
                       </th>
-                      <th scope="col" className="hidden px-2 py-2 font-medium sm:table-cell">
+                      <th scope="col" className="w-16 px-2 py-2 font-medium">
                         หน่วย
                       </th>
-                      <th
-                        scope="col"
-                        className="hidden px-2 py-2 text-right font-medium md:table-cell"
-                      >
+                      <th scope="col" className="w-24 px-2 py-2 text-right font-medium">
                         ราคา/หน่วย
                       </th>
-                      <th
-                        scope="col"
-                        className="hidden px-2 py-2 text-right font-medium md:table-cell"
-                      >
+                      <th scope="col" className="w-16 px-2 py-2 text-right font-medium">
                         ส่วนลด
                       </th>
-                      <th scope="col" className="px-2 py-2 text-right font-medium">
+                      <th scope="col" className="w-28 px-2 py-2 text-right font-medium">
                         ยอดเงิน
                       </th>
-                      <th scope="col" className="px-2 py-2">
+                      <th scope="col" className="w-12 px-2 py-2">
                         <span className="sr-only">จัดการ</span>
                       </th>
                     </tr>
@@ -1360,46 +1302,20 @@ export function DeliveryNoteFromQuotationForm({
                         const markerNumber = lineNumbers.get(line.id);
                         return (
                           <tr key={line.id} id={`dn-line-${line.id}`}>
-                            <td colSpan={8} className="px-2 py-2">
-                              <div className="flex gap-2">
-                                {markerNumber ? (
-                                  <div
-                                    className={`flex-shrink-0 w-6 h-6 mt-0.5 rounded-full border flex items-center justify-center leading-none ${
-                                      line.item_name.trim()
-                                        ? "border-success-border bg-paid-bg text-paid-text"
-                                        : "border-primary-border bg-primary-soft text-primary"
-                                    }`}
-                                    title={
-                                      line.item_name.trim() ? "กรอกหัวข้อแล้ว" : "ยังไม่กรอกหัวข้อ"
-                                    }
-                                  >
-                                    {line.item_name.trim() ? (
-                                      <Check className="h-3.5 w-3.5" />
-                                    ) : (
-                                      <span className="text-label font-semibold">
-                                        {markerNumber}
-                                      </span>
-                                    )}
-                                  </div>
-                                ) : (
-                                  <div className="flex-shrink-0 w-6" aria-hidden />
-                                )}
-                                <div className="flex-1 min-w-0">
-                                  <DnSectionMarkerRow
-                                    value={line.item_name}
-                                    onChange={(value) => updateLine(line.id, { item_name: value })}
-                                    onRemove={() => removeLine(line.id)}
-                                    onMoveUp={() => moveLine(line.id, "up")}
-                                    onMoveDown={() => moveLine(line.id, "down")}
-                                    canMoveUp={index > 0}
-                                    canMoveDown={index < lines.length - 1}
-                                    warnEmpty={emptySectionIds.has(line.id)}
-                                    sectionNumber={markerNumber ?? undefined}
-                                    itemCount={countSectionItems(lines, line.id)}
-                                    onAddItem={() => addItemToSection(line.id)}
-                                  />
-                                </div>
-                              </div>
+                            <td colSpan={7} className="px-3 py-2">
+                              <DnSectionMarkerRow
+                                value={line.item_name}
+                                onChange={(value) => updateLine(line.id, { item_name: value })}
+                                onRemove={() => removeLine(line.id)}
+                                onMoveUp={() => moveLine(line.id, "up")}
+                                onMoveDown={() => moveLine(line.id, "down")}
+                                canMoveUp={index > 0}
+                                canMoveDown={index < lines.length - 1}
+                                warnEmpty={emptySectionIds.has(line.id)}
+                                sectionNumber={markerNumber ?? undefined}
+                                itemCount={countSectionItems(lines, line.id)}
+                                onAddItem={() => addItemToSection(line.id)}
+                              />
                             </td>
                           </tr>
                         );
@@ -1407,6 +1323,7 @@ export function DeliveryNoteFromQuotationForm({
                       const remaining = line.source
                         ? round3(line.source.quantity - line.delivered - line.pending)
                         : null;
+                      const fullTarget = remaining != null ? Math.max(0, remaining) : null;
                       const over = remaining !== null && line.quantity > Math.max(0, remaining);
                       const lineCalc = calculateLineAmounts({
                         unit_price: line.unit_price,
@@ -1418,166 +1335,139 @@ export function DeliveryNoteFromQuotationForm({
                       const openEditor = () => setEditingLineId(line.id);
 
                       return (
-                        <tr
-                          key={line.id}
-                          id={`dn-line-${line.id}`}
-                          className={
-                            over ? "bg-warning-soft/60" : done ? "bg-success-soft/40" : undefined
-                          }
-                        >
-                          <td className="px-2 py-2 align-top">
-                            <div
-                              className={`flex h-6 w-6 rounded-full border items-center justify-center leading-none ${
-                                done
-                                  ? "border-success-border bg-paid-bg text-paid-text"
-                                  : "border-primary-border bg-primary-soft text-primary"
-                              }`}
-                              title={done ? "ใส่จำนวนแล้ว" : "ยังไม่ใส่จำนวน"}
-                            >
-                              {done ? (
-                                <Check className="h-3.5 w-3.5" />
-                              ) : (
-                                <span className="text-label font-semibold">
-                                  {lineNumbers.get(line.id) ?? index + 1}
-                                </span>
-                              )}
-                            </div>
-                          </td>
+                        <tr key={line.id} id={`dn-line-${line.id}`}>
                           <td
-                            className={`min-w-0 px-2 py-2 align-top ${inSectionIds.has(line.id) ? "pl-7" : ""}`}
+                            className={`min-w-0 px-3 py-2 align-top ${inSectionIds.has(line.id) ? "pl-6" : ""}`}
                           >
-                            <button
-                              type="button"
-                              onClick={openEditor}
-                              className="block min-w-0 text-left"
-                              title="แก้ไขรายการ"
-                            >
-                              <span className="block text-body font-medium text-ink-900">
-                                {line.item_name || (
-                                  <span className="font-normal text-ink-400">
-                                    ยังไม่ระบุชื่อ — แตะเพื่อเพิ่ม
-                                  </span>
+                            <div className="flex items-start gap-2">
+                              <span
+                                className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-label font-semibold leading-none ${
+                                  done
+                                    ? "border-success-border bg-paid-bg text-paid-text"
+                                    : "border-primary-border bg-primary-soft text-primary"
+                                }`}
+                                title={done ? "ใส่จำนวนแล้ว" : "ยังไม่ได้ใส่จำนวน"}
+                              >
+                                {done ? (
+                                  <Check className="h-3 w-3" />
+                                ) : (
+                                  (lineNumbers.get(line.id) ?? index + 1)
                                 )}
                               </span>
-                              {line.source?.item_sku && (
-                                <span className="block text-label text-ink-500">
-                                  SKU: {line.source.item_sku}
-                                </span>
-                              )}
-                              {line.line_note.trim() && (
-                                <span className="block line-clamp-2 text-label text-ink-500">
-                                  {line.line_note}
-                                </span>
-                              )}
-                            </button>
-                            {over && (
-                              <button
-                                type="button"
-                                onClick={openEditor}
-                                className="mt-0.5 block text-left text-label font-medium text-warning-text"
-                              >
-                                เกินคงเหลือ{" "}
-                                {formatQty(round3(line.quantity - Math.max(0, remaining!)))}{" "}
-                                {line.source!.unit} — แตะเพื่อแก้ไข
-                              </button>
-                            )}
-                            {needsPrice && (
-                              <button
-                                type="button"
-                                onClick={openEditor}
-                                className="mt-0.5 block text-left text-label font-medium text-warning-text"
-                              >
-                                รอการยืนยันราคา — แตะเพื่อยืนยัน
-                              </button>
-                            )}
-                            {line.hide_amounts_on_print && (
-                              <span className="mt-0.5 block text-label text-ink-400">
-                                ซ่อนราคาใน PDF
-                              </span>
-                            )}
+                              <div className="min-w-0 flex-1">
+                                <button
+                                  type="button"
+                                  onClick={openEditor}
+                                  title="แก้ไขรายการ"
+                                  className="block min-w-0 text-left"
+                                >
+                                  <span className="block text-body font-medium text-ink-900">
+                                    {line.item_name || (
+                                      <span className="font-normal text-ink-400">
+                                        ยังไม่ระบุชื่อ — แตะเพื่อเพิ่ม
+                                      </span>
+                                    )}
+                                  </span>
+                                </button>
+                                {line.source?.item_sku && (
+                                  <span className="block text-label text-ink-500">
+                                    SKU: {line.source.item_sku}
+                                  </span>
+                                )}
+                                {line.line_note.trim() && (
+                                  <span className="block line-clamp-2 text-label text-ink-500">
+                                    {line.line_note}
+                                  </span>
+                                )}
+                                {over && (
+                                  <button
+                                    type="button"
+                                    onClick={openEditor}
+                                    className="mt-0.5 block text-left text-label font-medium text-warning-text"
+                                  >
+                                    เกินคงเหลือ{" "}
+                                    {formatQty(round3(line.quantity - Math.max(0, remaining!)))}{" "}
+                                    {line.unit} — ตรวจสอบก่อนส่ง
+                                  </button>
+                                )}
+                                {needsPrice && (
+                                  <button
+                                    type="button"
+                                    onClick={openEditor}
+                                    className="mt-0.5 block text-left text-label font-medium text-warning-text"
+                                  >
+                                    รอการยืนยันราคา — แตะเพื่อยืนยัน
+                                  </button>
+                                )}
+                                {line.hide_amounts_on_print && (
+                                  <span className="mt-0.5 block text-label text-ink-400">
+                                    ซ่อนราคาใน PDF
+                                  </span>
+                                )}
+                              </div>
+                            </div>
                           </td>
-                          <td className="whitespace-nowrap px-2 py-2 align-top text-right tabular-nums">
-                            <button
-                              type="button"
-                              onClick={openEditor}
-                              className="hover:text-primary-deep hover:underline"
-                              title="แก้ไขจำนวน"
-                            >
-                              <span className="font-medium text-ink-800">
-                                {formatQty(line.quantity)}
-                              </span>
-                              <span className="text-label font-normal text-ink-500 sm:hidden">
-                                {" "}
-                                {line.unit || "—"}
-                              </span>
-                            </button>
-                            {remaining != null && remaining > 0 && (
-                              <div className="mt-0.5 text-label text-ink-400">
-                                คงเหลือให้ส่ง {formatQty(remaining)}
+                          <td className="px-2 py-2 align-top">
+                            <div className="flex items-center justify-end gap-1.5">
+                              <NumericInput
+                                bare
+                                ariaLabel={`จำนวนส่ง ${line.item_name || `รายการที่ ${index + 1}`}`}
+                                value={line.quantity}
+                                maxFractionDigits={3}
+                                onValueChange={(next) => updateQuantity(line.id, String(next))}
+                                className="min-h-11 w-20 rounded-control border border-card-border bg-white px-2 py-1 text-right text-body tabular-nums text-ink-900 focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20 md:min-h-0"
+                              />
+                              {fullTarget != null && fullTarget > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setQuantityToRemaining(line.id)}
+                                  disabled={line.quantity === fullTarget}
+                                  title={`ใส่คงเหลือทั้งหมด ${formatQty(fullTarget)} ${line.unit}`.trim()}
+                                  className={`rounded-control border px-2 py-1 text-label font-medium transition-colors ${
+                                    line.quantity === fullTarget
+                                      ? "cursor-default border-card-border bg-white text-ink-300"
+                                      : "border-primary-border bg-primary-soft text-primary-deep hover:bg-primary-soft/70"
+                                  }`}
+                                >
+                                  เต็ม
+                                </button>
+                              )}
+                            </div>
+                            {remaining != null && (
+                              <div className="mt-0.5 text-right text-label text-ink-500">
+                                คงเหลือ {formatQty(Math.max(0, remaining))}
                               </div>
                             )}
                           </td>
-                          <td className="hidden whitespace-nowrap px-2 py-2 align-top sm:table-cell">
-                            <button
-                              type="button"
-                              onClick={openEditor}
-                              className="hover:text-primary-deep hover:underline"
-                              title="แก้ไขหน่วย"
-                            >
-                              {line.unit || "—"}
-                            </button>
+                          <td className="whitespace-nowrap px-2 py-2 align-top text-ink-600">
+                            {line.unit || "—"}
                           </td>
-                          <td className="hidden whitespace-nowrap px-2 py-2 text-right align-top tabular-nums md:table-cell">
-                            <button
-                              type="button"
-                              onClick={openEditor}
-                              className="hover:text-primary-deep hover:underline"
-                              title="แก้ไขราคา"
-                            >
-                              ฿{formatCurrency(line.unit_price)}
-                            </button>
+                          <td className="whitespace-nowrap px-2 py-2 text-right align-top tabular-nums text-ink-700">
+                            ฿{formatCurrency(line.unit_price)}
                           </td>
-                          <td className="hidden whitespace-nowrap px-2 py-2 text-right align-top tabular-nums md:table-cell">
-                            <button
-                              type="button"
-                              onClick={openEditor}
-                              className="hover:text-primary-deep hover:underline"
-                              title="แก้ไขส่วนลด"
-                            >
-                              {line.discount_percent ? `${formatQty(line.discount_percent)}%` : "—"}
-                            </button>
+                          <td className="whitespace-nowrap px-2 py-2 text-right align-top tabular-nums text-ink-600">
+                            {line.discount_percent ? `${formatQty(line.discount_percent)}%` : "—"}
                           </td>
-                          <td className="whitespace-nowrap px-2 py-2 text-right align-top tabular-nums">
-                            <div className="font-medium text-ink-800">
-                              ฿{formatCurrency(lineCalc.lineTotal)}
-                            </div>
+                          <td className="whitespace-nowrap px-2 py-2 text-right align-top font-medium tabular-nums text-ink-900">
+                            ฿{formatCurrency(lineCalc.lineTotal)}
                           </td>
-                          <td className="whitespace-nowrap px-2 py-2 align-top">
-                            <div className="flex items-center justify-end gap-1">
-                              <button
-                                type="button"
-                                onClick={openEditor}
-                                aria-label={`แก้ไข ${line.item_name || `รายการที่ ${index + 1}`}`}
-                                title="แก้ไขทั้งหมด"
-                                className="flex h-8 w-8 items-center justify-center rounded-control border border-card-border text-ink-400 transition-colors hover:border-primary hover:text-primary"
-                              >
-                                <Pencil className="h-4 w-4" />
-                              </button>
-                              <LineMoveButtons
-                                onMoveUp={() => moveLine(line.id, "up")}
-                                onMoveDown={() => moveLine(line.id, "down")}
+                          <td className="px-2 py-2 align-top">
+                            <div className="flex justify-end">
+                              <DnLineRowActions
+                                itemName={line.item_name}
+                                position={index + 1}
                                 canMoveUp={index > 0}
                                 canMoveDown={index < lines.length - 1}
+                                onEdit={openEditor}
+                                onPriceHistory={
+                                  line.item_id
+                                    ? () => setPriceHistoryLineId(line.id)
+                                    : undefined
+                                }
+                                onMoveUp={() => moveLine(line.id, "up")}
+                                onMoveDown={() => moveLine(line.id, "down")}
+                                onDelete={() => removeLine(line.id)}
                               />
-                              <button
-                                type="button"
-                                onClick={() => removeLine(line.id)}
-                                aria-label={`ลบรายการ ${line.item_name || index + 1}`}
-                                title="ลบรายการนี้"
-                                className="flex h-8 w-8 items-center justify-center rounded-control border border-card-border text-ink-400 transition-colors hover:border-danger-border hover:text-danger-text"
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </button>
                             </div>
                           </td>
                         </tr>
@@ -1585,7 +1475,7 @@ export function DeliveryNoteFromQuotationForm({
                     })}
                     {visibleLines.length === 0 && (
                       <tr>
-                        <td colSpan={8} className="px-4 py-6 text-center text-label text-ink-400">
+                        <td colSpan={7} className="px-4 py-6 text-center text-label text-ink-400">
                           ยังไม่มีรายการ — กดปุ่มเพิ่มสินค้าด้านล่าง
                         </td>
                       </tr>
@@ -1594,33 +1484,172 @@ export function DeliveryNoteFromQuotationForm({
                 </table>
               </div>
 
-              <div className="mt-2 flex flex-col gap-2">
+              <div className="space-y-2 md:hidden">
+                {visibleLines.map((line) => {
+                  const index = lines.findIndex((item) => item.id === line.id);
+                  if (line.isSectionMarker) {
+                    const markerNumber = lineNumbers.get(line.id);
+                    return (
+                      <DnSectionMarkerRow
+                        key={line.id}
+                        value={line.item_name}
+                        onChange={(value) => updateLine(line.id, { item_name: value })}
+                        onRemove={() => removeLine(line.id)}
+                        onMoveUp={() => moveLine(line.id, "up")}
+                        onMoveDown={() => moveLine(line.id, "down")}
+                        canMoveUp={index > 0}
+                        canMoveDown={index < lines.length - 1}
+                        warnEmpty={emptySectionIds.has(line.id)}
+                        sectionNumber={markerNumber ?? undefined}
+                        itemCount={countSectionItems(lines, line.id)}
+                        onAddItem={() => addItemToSection(line.id)}
+                      />
+                    );
+                  }
+                  const remaining = line.source
+                    ? round3(line.source.quantity - line.delivered - line.pending)
+                    : null;
+                  const fullTarget = remaining != null ? Math.max(0, remaining) : null;
+                  const over = remaining !== null && line.quantity > Math.max(0, remaining);
+                  const lineCalc = calculateLineAmounts({
+                    unit_price: line.unit_price,
+                    quantity: line.quantity,
+                    discount_percent: line.discount_percent,
+                  });
+                  const needsPrice = requirePriceReview && !line.price_confirmed;
+                  const openEditor = () => setEditingLineId(line.id);
+                  return (
+                    <div
+                      key={line.id}
+                      className={`rounded-card border border-card-border bg-white p-3 ${inSectionIds.has(line.id) ? "ml-4" : ""}`}
+                    >
+                      <div className="flex items-start gap-2">
+                        <div className="min-w-0 flex-1">
+                          <button
+                            type="button"
+                            onClick={openEditor}
+                            className="block min-w-0 text-left"
+                          >
+                            <span className="block text-body font-medium text-ink-900">
+                              {line.item_name || (
+                                <span className="font-normal text-ink-400">
+                                  ยังไม่ระบุชื่อ — แตะเพื่อเพิ่ม
+                                </span>
+                              )}
+                            </span>
+                          </button>
+                          <div className="mt-0.5 text-label text-ink-500">
+                            {remaining != null
+                              ? `คงเหลือ ${formatQty(Math.max(0, remaining))} ${line.unit || ""}`.trim()
+                              : line.unit || "—"}
+                          </div>
+                          {line.line_note.trim() && (
+                            <div className="line-clamp-2 text-label text-ink-500">
+                              {line.line_note}
+                            </div>
+                          )}
+                        </div>
+                        <DnLineRowActions
+                          itemName={line.item_name}
+                          position={index + 1}
+                          canMoveUp={index > 0}
+                          canMoveDown={index < lines.length - 1}
+                          onEdit={openEditor}
+                          onPriceHistory={
+                            line.item_id ? () => setPriceHistoryLineId(line.id) : undefined
+                          }
+                          onMoveUp={() => moveLine(line.id, "up")}
+                          onMoveDown={() => moveLine(line.id, "down")}
+                          onDelete={() => removeLine(line.id)}
+                        />
+                      </div>
+
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        <NumericInput
+                          bare
+                          ariaLabel={`จำนวนส่ง ${line.item_name || `รายการที่ ${index + 1}`}`}
+                          value={line.quantity}
+                          maxFractionDigits={3}
+                          onValueChange={(next) => updateQuantity(line.id, String(next))}
+className="min-h-11 w-24 rounded-control border border-card-border bg-white px-3 py-2 text-right text-body tabular-nums text-ink-900 focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20 md:min-h-0"
+                        />
+                        <span className="text-label text-ink-500">{line.unit || "—"}</span>
+                        {fullTarget != null && fullTarget > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setQuantityToRemaining(line.id)}
+                            disabled={line.quantity === fullTarget}
+                            title={`ใส่คงเหลือทั้งหมด ${formatQty(fullTarget)} ${line.unit}`.trim()}
+                            className={`min-h-11 rounded-control border px-3 py-2 text-label font-medium transition-colors ${
+                              line.quantity === fullTarget
+                                ? "cursor-default border-card-border bg-white text-ink-300"
+                                : "border-primary-border bg-primary-soft text-primary-deep hover:bg-primary-soft/70"
+                            }`}
+                          >
+                            เต็ม
+                          </button>
+                        )}
+                        <span className="ml-auto text-right text-label tabular-nums text-ink-600">
+                          ฿{formatCurrency(line.unit_price)} ·{" "}
+                          <span className="font-medium text-ink-900">
+                            ฿{formatCurrency(lineCalc.lineTotal)}
+                          </span>
+                        </span>
+                      </div>
+
+                      {over && (
+                        <button
+                          type="button"
+                          onClick={openEditor}
+                          className="mt-1.5 block text-left text-label font-medium text-warning-text"
+                        >
+                          เกินคงเหลือ{" "}
+                          {formatQty(round3(line.quantity - Math.max(0, remaining!)))}{" "}
+                          {line.unit} — ตรวจสอบก่อนส่ง
+                        </button>
+                      )}
+                      {needsPrice && (
+                        <button
+                          type="button"
+                          onClick={openEditor}
+                          className="mt-1 block text-left text-label font-medium text-warning-text"
+                        >
+                          รอการยืนยันราคา — แตะเพื่อยืนยัน
+                        </button>
+                      )}
+                      {line.hide_amounts_on_print && (
+                        <span className="mt-1 block text-label text-ink-400">
+                          ซ่อนราคาใน PDF
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+                {visibleLines.length === 0 && (
+                  <div className="rounded-control border border-dashed border-card-border px-4 py-6 text-center text-label text-ink-400">
+                    ยังไม่มีรายการ — กดปุ่มเพิ่มสินค้าด้านล่าง
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-col gap-2 sm:flex-row">
                 <Button
                   variant="secondary"
-                  size="sm"
-                  className="w-full justify-center"
+                  className="w-full justify-center sm:w-auto"
                   onClick={() => setEditingLineId(addCustomLine())}
                 >
-                  <Plus className="h-4 w-4 mr-1.5" />
+                  <Plus className="mr-1.5 h-4 w-4" />
                   เพิ่มสินค้าหรือบริการ
                 </Button>
                 <Button
                   variant="secondary"
-                  size="sm"
-                  className="w-full justify-center"
+                  className="w-full justify-center sm:w-auto"
                   onClick={addSectionMarker}
                 >
-                  <Plus className="h-4 w-4 mr-1.5" />
+                  <Plus className="mr-1.5 h-4 w-4" />
                   เพิ่มหัวข้อกลุ่ม
                 </Button>
               </div>
-              <button
-                type="button"
-                onClick={() => scrollToId("dn-step-print")}
-                className="mt-1 w-full text-center text-label font-medium text-primary-deep hover:underline"
-              >
-                ไปเลือกการแสดงผล ↓
-              </button>
 
               <LineItemEditorModal
                 open={editingLine != null}
@@ -1676,19 +1705,23 @@ export function DeliveryNoteFromQuotationForm({
                 }
                 priceHint={editingLine ? renderPriceHint(editingLine) : null}
               />
-            </FormStep>
+            </Card>
+          )}
 
-            <FormStep
-              id="dn-step-print"
-              number={2}
-              title="รูปแบบใบส่งของ"
-              description="เลือกว่าจะให้ PDF แสดงราคาอย่างไร"
-            >
+          {step === 3 && (
+            <Card id="dn-step-print" className="space-y-3">
+              <div>
+                <h2 className="text-title font-semibold text-ink-900">รูปแบบใบส่งของ</h2>
+                <p className="mt-0.5 text-label text-ink-500">
+                  เลือกว่าจะให้ PDF แสดงราคาอย่างไร
+                </p>
+              </div>
               <DnAmountDisplayPicker
                 value={amountDisplay}
                 showError={amountDisplaySubmitAttempted}
                 hintValue={amountHint}
                 onChange={(value) => {
+                  setStepError(null);
                   if (amountDisplay === "hidden" && value === "full") {
                     setPendingAmount(value);
                     return;
@@ -1696,7 +1729,7 @@ export function DeliveryNoteFromQuotationForm({
                   applyAmountDisplay(value);
                 }}
               />
-              <div className="mt-3 border-t border-card-border pt-3">
+              <DnOptionalDetails open={detailsOpen} onToggle={() => setDetailsOpen((v) => !v)}>
                 <PoTaskFields
                   taskName={taskName}
                   onTaskNameChange={setTaskName}
@@ -1710,156 +1743,221 @@ export function DeliveryNoteFromQuotationForm({
                       : null
                   }
                 />
-                <div className="mt-3">
-                  <Input
-                    label="บันทึกบนใบส่งของ"
-                    value={note}
-                    onChange={(event) => setNote(event.target.value)}
-                    placeholder="เช่น ส่งบางส่วนจากใบเสนอราคา"
-                  />
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => scrollToId("dn-step-review")}
-                className="mt-3 text-label font-medium text-primary-deep hover:underline"
-              >
-                ไปตรวจสอบ ↓
-              </button>
-            </FormStep>
-
-            <FormStep id="dn-step-review" number={3} title="ตรวจสอบและบันทึก" active={s2Eff}>
-              <div className="space-y-3">
-                <div className="rounded-card border border-card-border bg-paper-soft p-3 text-body">
-                  <div className="mb-2 flex items-center gap-2 text-label font-medium text-ink-500">
-                    <PackageCheck className="h-3.5 w-3.5" />
-                    สรุปภายในระบบ
-                  </div>
-                  <div className="flex justify-between">
-                    <span>จำนวนรายการที่จะสร้าง</span>
-                    <span>
-                      {selectedLines.filter((line) => !line.isSectionMarker).length} รายการ
-                    </span>
-                  </div>
-                  <div className="mt-1 flex justify-between">
-                    <span>ยอดรวมในระบบ</span>
-                    <span className="tabular-nums">฿{formatCurrency(tax.total)}</span>
-                  </div>
-                  {amountDisplay === "full" ? (
-                    <p className="mt-2 text-label leading-5 text-primary-deep">
-                      PDF ใบส่งของจะแสดงราคาและยอดรวมตามปกติ
-                    </p>
-                  ) : amountDisplay === "blank" ? (
-                    <p className="mt-2 text-label leading-5 text-ink-500">
-                      PDF ใบส่งของจะไม่พิมพ์จำนวนและราคา — ยอดนี้เก็บไว้ในระบบ
-                    </p>
-                  ) : amountDisplay === "hidden" ? (
-                    <p className="mt-2 text-label leading-5 text-ink-500">
-                      PDF ใบส่งของจะแสดงเฉพาะรายการ จำนวน และหน่วย
-                    </p>
-                  ) : (
-                    <p className="mt-2 text-label leading-5 text-ink-400">
-                      เลือกรูปแบบใบส่งของในขั้นตอนที่ 2 ก่อนบันทึก
-                    </p>
-                  )}
-                </div>
-                <EditableDocNumber
-                  value={docNumberOverride}
-                  onChange={setDocNumberOverride}
-                  placeholder="เลขที่ใบส่งของ (เว้นว่าง = สร้างอัตโนมัติ)"
-                  autoGenerate={async () =>
-                    userId
-                      ? await resolveDocNumber(
-                          userId,
-                          "delivery_note",
-                          issueDate,
-                          undefined,
-                          documentId,
-                        )
-                      : ""
-                  }
-                  className="mb-3"
+                <Input
+                  label="หมายเหตุบนใบส่งของ"
+                  value={note}
+                  onChange={(event) => setNote(event.target.value)}
+                  placeholder="เช่น ส่งบางส่วนจากใบเสนอราคา"
                 />
-              </div>
-            </FormStep>
+              </DnOptionalDetails>
+            </Card>
+          )}
 
-            <FormActionBar
-              contextLabel={`${quotation?.customer?.name || ""} · ส่ง ${itemLineCount} รายการ`}
-              totalLabel="ยอดรวมในระบบ"
-              total={tax.total}
-              hint={
-                !issueDate
-                  ? "เลือกวันที่ส่งของ"
-                  : itemLineCount === 0
-                    ? "ใส่จำนวนส่งอย่างน้อย 1 รายการ"
-                    : emptyMarkerIds.length > 0
-                      ? "กรอกชื่อหัวข้อกลุ่มให้ครบ"
-                      : amountDisplay == null
-                        ? "เลือกรูปแบบใบส่งของในขั้นตอนที่ 2"
-                        : pricePendingIds.length > 0
-                          ? `ยืนยันราคาอีก ${pricePendingIds.length} รายการ`
-                          : null
-              }
-              hintOnClick={firstBlockerTarget ? () => scrollToId(firstBlockerTarget) : null}
-              primary={{
-                label: isEditing ? "บันทึกร่างใบส่งของ" : "สร้างใบส่งของฉบับร่าง",
-                onClick: handleSave,
-                loading: saving,
-                // Readiness gate: never clickable while anything is missing —
-                // the hint above names the blocker and jumps to it.
-                disabled: firstBlockerTarget != null || saving,
-              }}
-            />
-          </div>
+          {step === 4 && (
+            <Card id="dn-step-review" className="space-y-3">
+              {existingDraft && (
+                <div className="flex items-start gap-3 rounded-control border border-warning-border bg-warning-soft px-3 py-2.5 text-body text-warning-text">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <div className="min-w-0 flex-1">
+                    <p className="font-medium">
+                      มีร่างใบส่งของที่ยังไม่ได้ส่ง
+                      {existingDraft.doc_number ? ` (${existingDraft.doc_number})` : ""}
+                    </p>
+                    <p className="mt-0.5 text-label leading-5">
+                      เปิดร่างเดิมเพื่อแก้ไขหรือยืนยันส่งของ ก่อนสร้างร่างใหม่
+                    </p>
+                  </div>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => navigate(`/documents/${existingDraft.id}`)}
+                  >
+                    เปิดร่าง
+                  </Button>
+                </div>
+              )}
+
+              <div className="divide-y divide-line-faint rounded-control border border-card-border bg-paper-soft/60">
+                <div className="flex items-start justify-between gap-3 px-3 py-2.5">
+                  <div className="min-w-0">
+                    <div className="text-label text-ink-500">ลูกค้า</div>
+                    <div className="mt-0.5 text-body font-medium text-ink-900">
+                      {quotation.customer?.name || "ลูกค้า"}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-start justify-between gap-3 px-3 py-2.5">
+                  <div className="min-w-0">
+                    <div className="text-label text-ink-500">อ้างอิงใบเสนอราคา</div>
+                    <div className="mt-0.5 text-body font-medium text-ink-900">
+                      {quotation.doc_number || "-"}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-start justify-between gap-3 px-3 py-2.5">
+                  <div className="min-w-0">
+                    <div className="text-label text-ink-500">วันที่ส่งของ</div>
+                    <div className="mt-0.5 text-body font-medium text-ink-900">
+                      {issueDate ? (
+                        <>
+                          {docDate.date(issueDate)}
+                          {issueWeekday ? (
+                            <span className="ml-2 font-normal text-ink-500">{issueWeekday}</span>
+                          ) : null}
+                        </>
+                      ) : (
+                        <span className="font-normal text-danger-text">ยังไม่ได้เลือก</span>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => goToStep(1)}
+                    aria-label="แก้ไขวันที่ส่งของ"
+                    className="min-h-11 rounded-control px-2 py-1 text-label font-medium text-primary-deep hover:bg-primary-soft md:min-h-0"
+                  >
+                    แก้ไข
+                  </button>
+                </div>
+                <div className="flex items-start justify-between gap-3 px-3 py-2.5">
+                  <div className="min-w-0">
+                    <div className="text-label text-ink-500">รายการที่จะส่ง</div>
+                    <div className="mt-0.5 text-body font-medium text-ink-900">
+                      {itemLineCount} รายการ
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => goToStep(2)}
+                    aria-label="แก้ไขรายการที่จะส่ง"
+                    className="min-h-11 rounded-control px-2 py-1 text-label font-medium text-primary-deep hover:bg-primary-soft md:min-h-0"
+                  >
+                    แก้ไข
+                  </button>
+                </div>
+                <div className="flex items-start justify-between gap-3 px-3 py-2.5">
+                  <div className="min-w-0">
+                    <div className="text-label text-ink-500">รูปแบบใบส่งของ</div>
+                    <div className="mt-0.5 text-body font-medium text-ink-900">
+                      {amountDisplay ? (
+                        amountDisplayTitle
+                      ) : (
+                        <span className="font-normal text-danger-text">ยังไม่ได้เลือก</span>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => goToStep(3)}
+                    aria-label="แก้ไขรูปแบบใบส่งของ"
+                    className="min-h-11 rounded-control px-2 py-1 text-label font-medium text-primary-deep hover:bg-primary-soft md:min-h-0"
+                  >
+                    แก้ไข
+                  </button>
+                </div>
+                <div className="flex items-start justify-between gap-3 px-3 py-2.5">
+                  <div className="min-w-0">
+                    <div className="text-label text-ink-500">ยอดรวมในระบบ</div>
+                    <div className="mt-0.5 text-body font-medium tabular-nums text-ink-900">
+                      ฿{formatCurrency(tax.total)}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {isDevMode && (
+                <DnOptionalDetails
+                  open={advancedOpen}
+                  onToggle={() => setAdvancedOpen((v) => !v)}
+                  title="ตัวเลือกเลขที่เอกสาร (ขั้นสูง)"
+                >
+                  <EditableDocNumber
+                    value={docNumberOverride}
+                    onChange={setDocNumberOverride}
+                    placeholder="เลขที่ใบส่งของ (เว้นว่าง = สร้างอัตโนมัติ)"
+                    autoGenerate={async () =>
+                      userId
+                        ? await resolveDocNumber(
+                            userId,
+                            "delivery_note",
+                            issueDate,
+                            undefined,
+                            documentId,
+                          )
+                        : ""
+                    }
+                  />
+                </DnOptionalDetails>
+              )}
+            </Card>
+          )}
         </div>
 
-        <Modal
-          open={pendingAmount != null}
-          onClose={() => setPendingAmount(null)}
-          title="แสดงราคาใน PDF?"
-        >
-          <p className="text-body text-ink-700">
-            PDF ใบส่งของจะแสดงราคาและยอดรวมให้ผู้รับเห็น คุณแน่ใจหรือไม่?
-          </p>
-          <div className="mt-4 flex justify-end gap-2">
-            <Button variant="secondary" onClick={() => setPendingAmount(null)}>
-              ยกเลิก
-            </Button>
-            <Button
-              onClick={() => {
-                if (pendingAmount != null) applyAmountDisplay(pendingAmount);
-                setPendingAmount(null);
-              }}
-            >
-              แสดงราคา
-            </Button>
-          </div>
-        </Modal>
-        {(() => {
-          const target = lines.find((line) => line.id === priceHistoryLineId) || null;
-          const targetItem = target?.item_id
-            ? catalogItems.find((item) => item.id === target.item_id)
-            : null;
-          if (!target || !targetItem || !userId) return null;
-          return (
-            <PriceHistorySheet
-              open
-              onClose={() => setPriceHistoryLineId(null)}
-              userId={userId}
-              itemId={targetItem.id}
-              itemName={targetItem.name}
-              customerId={quotation?.customer_id ?? null}
-              customerName={quotation?.customer?.name ?? null}
-              excludeDocumentId={documentId || null}
-              currentPrice={target.unit_price}
-              onApply={(price) => {
-                updateLine(target.id, { unit_price: price, price_confirmed: true });
-                setPriceHistoryLineId(null);
-              }}
-            />
-          );
-        })()}
+        <DeliveryNoteWizardFooter
+          step={step}
+          onBack={handleWizardBack}
+          onNext={handleWizardNext}
+          saving={saving}
+          context={
+            step === 4
+              ? `${quotation.customer?.name || "ลูกค้า"} · ${itemLineCount} รายการ · ${amountDisplayTitle}`
+              : `${quotation.customer?.name || "ลูกค้า"} · ส่ง ${itemLineCount} รายการ`
+          }
+          finalAction={{
+            label: isEditing ? "บันทึกร่างใบส่งของ" : "สร้างใบส่งของฉบับร่าง",
+            onClick: handleSave,
+            loading: saving,
+            disabled: saving || !allRequiredStepsValid,
+          }}
+        />
       </div>
+
+      <Modal
+        open={pendingAmount != null}
+        onClose={() => setPendingAmount(null)}
+        title="แสดงราคาใน PDF?"
+      >
+        <p className="text-body text-ink-700">
+          PDF ใบส่งของจะแสดงราคาและยอดรวมให้ผู้รับเห็น คุณแน่ใจหรือไม่?
+        </p>
+        <div className="mt-4 flex justify-end gap-2">
+          <Button variant="secondary" onClick={() => setPendingAmount(null)}>
+            ยกเลิก
+          </Button>
+          <Button
+            onClick={() => {
+              if (pendingAmount != null) applyAmountDisplay(pendingAmount);
+              setPendingAmount(null);
+            }}
+          >
+            แสดงราคา
+          </Button>
+        </div>
+      </Modal>
+      {(() => {
+        const target = lines.find((line) => line.id === priceHistoryLineId) || null;
+        const targetItem = target?.item_id
+          ? catalogItems.find((item) => item.id === target.item_id)
+          : null;
+        if (!target || !targetItem || !userId) return null;
+        return (
+          <PriceHistorySheet
+            open
+            onClose={() => setPriceHistoryLineId(null)}
+            userId={userId}
+            itemId={targetItem.id}
+            itemName={targetItem.name}
+            customerId={quotation?.customer_id ?? null}
+            customerName={quotation?.customer?.name ?? null}
+            excludeDocumentId={documentId || null}
+            currentPrice={target.unit_price}
+            onApply={(price) => {
+              updateLine(target.id, { unit_price: price, price_confirmed: true });
+              setPriceHistoryLineId(null);
+            }}
+          />
+        );
+      })()}
     </AppShell>
   );
 }

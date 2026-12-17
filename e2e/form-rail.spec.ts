@@ -1,11 +1,10 @@
 import { expect, test } from "@playwright/test";
 
 /**
- * The guide rail must behave the same on every deal-form mode.
- *
- * It used to exist only for delivery notes; quotation/invoice/utility showed a
- * non-clickable chip row instead. Now one step list drives the rail, the mobile
- * strip and the green "done" borders on every mode.
+ * Non-delivery-note deal-form modes keep the guide rail (same steps and
+ * states on quotation, invoice and utility bill). Delivery notes moved to
+ * the calmer 4-step wizard — its own compact header replaces the rail and
+ * the mobile strip.
  */
 test.describe("deal form — guide rail on every mode", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
@@ -14,7 +13,6 @@ test.describe("deal form — guide rail on every mode", () => {
     { type: "quotation", steps: ["ลูกค้า", "วันที่", "รายการ"] },
     { type: "invoice", steps: ["ลูกค้า", "วันที่", "รายการ"] },
     { type: "utility_bill", steps: ["ลูกค้า", "รอบบิล", "รายการ"] },
-    { type: "delivery_note", steps: ["ลูกค้า", "วันที่", "รายการ", "การพิมพ์"] },
   ];
 
   for (const { type, steps } of expected) {
@@ -35,6 +33,15 @@ test.describe("deal form — guide rail on every mode", () => {
         .toBeGreaterThan(0);
     });
   }
+
+  test("delivery_note: compact wizard header replaces the rail", async ({ page }) => {
+    await page.goto("/deals/new?type=delivery_note");
+
+    await expect(page.getByText("ขั้นที่ 1 จาก 4 · ใครและเมื่อไร")).toBeVisible();
+    await expect(page.getByRole("progressbar", { name: "ขั้นตอนใบส่งของ" })).toBeVisible();
+    await expect(page.getByRole("navigation", { name: "ขั้นตอน" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "ถัดไป" })).toBeVisible();
+  });
 
   test("mobile shows the strip instead of the rail", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });

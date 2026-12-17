@@ -84,7 +84,14 @@ test.describe("delivery note from quotation — price warning", () => {
         `/documents/new?type=delivery_note_from_quotation&quotationId=${quotationId}`,
       );
 
-      // Step 1 lists the quotation line; tapping its name opens the line editor.
+      // Step 1: explicit delivery date → step 2 lists the quotation line.
+      await page
+        .getByRole("group", { name: "เลือกวันที่ส่งของ" })
+        .getByRole("button", { name: "วันนี้" })
+        .click();
+      await page.getByRole("button", { name: "ถัดไป" }).click();
+
+      // Tapping the line name opens the shared editor (price deviation hint).
       await page.getByTitle("แก้ไขรายการ").first().click();
 
       const editor = page.locator("div.fixed.inset-0");

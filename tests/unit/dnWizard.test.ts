@@ -19,6 +19,7 @@ import {
   DN_AMOUNT_REASSURANCE,
   DN_AMOUNT_REQUIRED_ERROR,
 } from "../../src/components/documents/DocumentOptions";
+import { DN_OPTIONAL_DETAILS_TITLE } from "../../src/components/documents/DnOptionalDetails";
 
 const validInput: DnWizardValidationInput = {
   requireCustomer: true,
@@ -175,5 +176,6 @@ describe("delivery-note amount-display copy", () => {
     );
     expect(DN_AMOUNT_LAST_HINT).toBe("ครั้งก่อนกับลูกค้านี้");
     expect(DN_AMOUNT_REQUIRED_ERROR).toBe("กรุณาเลือกรูปแบบใบส่งของก่อนบันทึก");
+    expect(DN_OPTIONAL_DETAILS_TITLE).toBe("ข้อมูลเพิ่มเติม (PO / ชื่องาน / หมายเหตุ)");
   });
 });

@@ -79,6 +79,14 @@ test.describe("delivery note from quotation — sell by carton", () => {
         `/documents/new?type=delivery_note_from_quotation&quotationId=${quotationId}`,
       );
 
+      // Step 1: the delivery date is explicit — pick a custom day.
+      await page
+        .getByRole("group", { name: "เลือกวันที่ส่งของ" })
+        .getByRole("button", { name: "เลือกวันที่" })
+        .click();
+      await page.getByPlaceholder("dd/mm/yyyy").fill("18/10/2026");
+      await page.getByRole("button", { name: "ถัดไป" }).click();
+
       // --- line editor: switch the line to sell by the carton ----
       await page.getByTitle("แก้ไขรายการ").first().click();
       const editor = page.locator("div.fixed.inset-0");
@@ -104,9 +112,10 @@ test.describe("delivery note from quotation — sell by carton", () => {
       if (await confirm.count()) await confirm.first().click();
       await editor.getByRole("button", { name: "บันทึก", exact: true }).click();
 
-      // --- required steps: delivery date, then the print mode ----
-      await page.getByPlaceholder("dd/mm/yyyy").fill("18/10/2026");
+      // --- step 3: required print mode; step 4: save ----
+      await page.getByRole("button", { name: "ถัดไป" }).click();
       await page.getByText("แสดงราคาตามปกติ", { exact: true }).click();
+      await page.getByRole("button", { name: "ถัดไป" }).click();
 
       const save = page.getByRole("button", { name: "สร้างใบส่งของฉบับร่าง" });
       await expect(save).toBeEnabled();

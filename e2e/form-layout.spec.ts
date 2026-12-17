@@ -3,16 +3,17 @@ import { expect, test } from "@playwright/test";
 /**
  * Form width regression.
  *
- * The deal form is a two-column grid (guide rail + content). The content column
- * must stay pinned to column 2 — otherwise, in modes without a rail (quotation,
- * invoice), it lands in the shrink-to-fit `auto` column and the whole form
- * collapses to ~570px on a wide monitor.
+ * The non-DN deal forms are a two-column grid (guide rail + content). The
+ * content column must stay pinned to column 2 — otherwise, in modes without
+ * the rail disabled, it lands in the shrink-to-fit `auto` column and the
+ * whole form collapses to ~570px on a wide monitor. Delivery notes use the
+ * single-column wizard (no rail) and must still fill the page.
  */
 const MODES = [
   { type: "quotation", rail: true },
   { type: "invoice", rail: true },
   { type: "utility_bill", rail: true },
-  { type: "delivery_note", rail: true },
+  { type: "delivery_note", rail: false },
 ];
 
 test.describe("deal form — desktop width", () => {
