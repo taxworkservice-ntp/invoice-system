@@ -1,12 +1,12 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { useNavigate } from "react-router-dom";
+import { TriangleAlert } from "lucide-react";
 import { supabase } from "../../lib/supabase";
 import { warmPdfCache } from "../../lib/pdfWarm";
 import { useAuth, useClientProfile } from "../../hooks/useAuth";
 import { useItems } from "../../hooks/useItems";
 import { useToast } from "../../hooks/useToast";
 import { AppShell } from "../layout/AppShell";
-import { Card } from "../ui/Card";
 import { Button } from "../ui/Button";
 import { Select } from "../ui/Input";
 import { NumericInput } from "../ui/NumericInput";
@@ -19,19 +19,28 @@ import { isRefSummaryLine } from "../../lib/refSummary";
 import { businessTodayString } from "../../lib/devDate";
 import { applyQuantityChange, baseQuantityState } from "../../lib/baseQuantity";
 import { calculateLineAmounts, calculateTax } from "../../lib/tax";
-import { returnStockOnCreditNoteIssued } from "../../lib/stock";
 import { useDocDate } from "../YearEraProvider";
-import { DOC_TYPE_LABELS, WHT_RATE_OPTIONS } from "../../constants";
-import type { Document, DocumentLineItem, Customer, Deal } from "../../types";
+import { WHT_RATE_OPTIONS } from "../../constants";
+import type { Document, DocumentLineItem, Customer } from "../../types";
 import { EditableDocNumber } from "./EditableDocNumber";
+import { FormStepHeader } from "./FormStepHeader";
+import { FormAccordionStep } from "./FormAccordionStep";
+import { FormWizardFooter } from "./FormWizardFooter";
 import {
-  FormStep,
-  FormProgress,
-  FormStepRail,
-  useScrollSpy,
-  type FormProgressStep,
-} from "./FormStep";
-import { FormActionBar } from "./FormActionBar";
+  CREDIT_NOTE_WIZARD_ERRORS,
+  CREDIT_NOTE_WIZARD_STEPS,
+  CREDIT_NOTE_WIZARD_TOTAL_STEPS,
+  adjacentCreditNoteWizardStep,
+  creditNoteLinesSummary,
+  creditNoteStep1Summary,
+  creditNoteSummaryStepSummary,
+  creditNoteWizardStepName,
+  navigateCreditNoteWizardStep,
+  validateCreditNoteWizardStep,
+  type CreditNoteWizardIssueCode,
+  type CreditNoteWizardStep,
+} from "../../lib/creditNoteWizard";
+import { focusFormAlert } from "../../lib/formWizardDom";
 
 interface CreditNoteFormProps {
   dealId?: string;
@@ -88,6 +97,12 @@ export function CreditNoteForm({
   const [saving, setSaving] = useState(false);
   const [docNumberOverride, setDocNumberOverride] = useState("");
   const [error, setError] = useState("");
+  const [step, setStep] = useState<CreditNoteWizardStep>(1);
+  const [stepError, setStepError] = useState<string | null>(null);
+  const [visitedSteps, setVisitedSteps] = useState<Set<CreditNoteWizardStep>>(
+    () => new Set<CreditNoteWizardStep>([1]),
+  );
+  const stepMountedRef = useRef(false);
 
   const [customer, setCustomer] = useState<Customer | null>(null);
   const [paidInvoices, setPaidInvoices] = useState<Document[]>([]);
@@ -109,12 +124,36 @@ export function CreditNoteForm({
   const [existingStatus, setExistingStatus] = useState("");
   const isEditing = !!documentId;
   const isReadOnly = isEditing && existingStatus !== "draft";
+  const headerTitle = isEditing ? `แก้ไข${docTitleTh}` : issueVerbTh;
 
   useEffect(() => {
     if (documentId) return;
     const realToday = businessTodayString(null);
     if (issueDate === realToday) setIssueDate(businessToday);
   }, [businessToday, documentId, issueDate]);
+
+  // Scroll/focus the new step on step changes (skip the initial mount).
+  useEffect(() => {
+    if (!stepMountedRef.current) {
+      stepMountedRef.current = true;
+      return;
+    }
+    const anchorId = (
+      {
+        1: "credit-step-customer",
+        2: "credit-step-lines",
+        3: "credit-step-summary",
+      } as const
+    )[step];
+    const anchor = document.getElementById(anchorId);
+    if (!anchor) return;
+    anchor.scrollIntoView({ behavior: "smooth", block: "start" });
+    anchor.focus({ preventScroll: true });
+  }, [step]);
+
+  useEffect(() => {
+    setVisitedSteps((previous) => (previous.has(step) ? previous : new Set(previous).add(step)));
+  }, [step]);
 
   const vatRegistered = clientProfile?.vat_registered ?? false;
   const vatRate = clientProfile?.vat_rate ?? 7.0;
@@ -334,6 +373,8 @@ export function CreditNoteForm({
     field: "quantity" | "unitPrice" | "unit" | "discountPercent",
     value: string,
   ) {
+    setStepError(null);
+    setError("");
     setItems((prev) =>
       prev.map((it) => {
         if (it.key !== key) return it;
@@ -365,12 +406,16 @@ export function CreditNoteForm({
   }
 
   function removeItem(key: string) {
+    setStepError(null);
+    setError("");
     setItems((prev) => prev.filter((it) => it.key !== key));
   }
 
   function handleAddCatalogItem(itemId: string) {
     const cat = catalogItems.find((i) => i.id === itemId);
     if (!cat) return;
+    setStepError(null);
+    setError("");
     setItems((prev) => [
       ...prev,
       {
@@ -393,16 +438,24 @@ export function CreditNoteForm({
 
   async function handleSave(status: "draft" | "issued") {
     if (!userId) {
+      setStepError(null);
       setError("กำลังโหลดข้อมูลผู้ใช้ กรุณาลองอีกครั้ง");
+      focusFormAlert("credit-step-error");
       return;
     }
     if (!customer) {
-      setError("กำลังโหลดข้อมูลลูกค้า กรุณาลองอีกครั้ง");
-      toast.error("กำลังโหลดข้อมูลลูกค้า กรุณาลองอีกครั้ง");
+      setStepError(null);
+      setError(CREDIT_NOTE_WIZARD_ERRORS.customer);
+      setStep(1);
+      toast.error(CREDIT_NOTE_WIZARD_ERRORS.customer);
+      focusFormAlert("credit-step-error");
       return;
     }
     if (items.length === 0) {
-      setError("กรุณาเพิ่มรายการอย่างน้อย 1 รายการ");
+      setStepError(null);
+      setError(CREDIT_NOTE_WIZARD_ERRORS.noItems);
+      setStep(2);
+      focusFormAlert("credit-step-error");
       return;
     }
 
@@ -425,15 +478,18 @@ export function CreditNoteForm({
       const invoiceTotal = Number(refInvoice?.total_amount || 0);
       const remainingCreditable = invoiceTotal - existingCreditTotal;
       if (invoiceTotal > 0 && taxResult.total > remainingCreditable + 0.01) {
+        setStepError(null);
         setError(
           `ยอดใบลดหนี้รวมเกินกว่าที่จะลดได้ — ใบแจ้งหนี้ ${refInvoice?.doc_number || ""} วงเงินคงเหลือที่ลดได้ ฿${remainingCreditable.toLocaleString("th-TH", { minimumFractionDigits: 2 })}`,
         );
+        focusFormAlert("credit-step-error");
         return;
       }
     }
 
     setSaving(true);
     setError("");
+    setStepError(null);
 
     const effectiveIssueDate = issueDate || todayString();
 
@@ -515,20 +571,15 @@ export function CreditNoteForm({
     } catch (err: any) {
       setError(err.message || "เกิดข้อผิดพลาด");
       toast.error(err.message || "เกิดข้อผิดพลาด");
+      focusFormAlert("credit-step-error");
     } finally {
       setSaving(false);
     }
   }
 
-  const spyActive = useScrollSpy([
-    "credit-step-customer",
-    "credit-step-lines",
-    "credit-step-summary",
-  ]);
-
   if (loading) {
     return (
-      <AppShell title={isEditing ? `แก้ไข${docTitleTh}` : issueVerbTh} showBack>
+      <AppShell title={headerTitle} showBack>
         <Spinner />
       </AppShell>
     );
@@ -542,428 +593,542 @@ export function CreditNoteForm({
     );
   }
 
-  const step1Done = Boolean(customer && issueDate);
-  const step2Done = items.length > 0;
-  const guideSteps: FormProgressStep[] = [
-    {
-      label: "ลูกค้า",
-      state: step1Done ? "done" : "current",
-      targetId: "credit-step-customer",
-    },
-    {
-      label: "รายการ",
-      state: step2Done ? "done" : step1Done ? "current" : "todo",
-      targetId: "credit-step-lines",
-    },
-    {
-      label: "สรุป",
-      state: step2Done ? "current" : "todo",
-      targetId: "credit-step-summary",
-    },
-  ];
+  const wizardValidation = {
+    customerId: customer?.id ?? null,
+    issueDate,
+    itemCount: items.length,
+  };
+  const step1Done = validateCreditNoteWizardStep(1, wizardValidation).ok;
+  const step2Done = validateCreditNoteWizardStep(2, wizardValidation).ok;
 
-  const scrollToId = (id: string) => {
-    window.setTimeout(() => {
-      document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "center" });
-    }, 30);
+  const clearStepMessages = () => {
+    setStepError(null);
+    setError("");
   };
 
-  return (
-    <AppShell title={isEditing ? `แก้ไข${docTitleTh}` : issueVerbTh} showBack>
-      <div className="space-y-4">
-        <div className="min-w-0 lg:hidden">
-          <FormProgress steps={guideSteps} onSelect={scrollToId} />
-        </div>
-        <div className="lg:grid lg:grid-cols-[auto_minmax(0,1fr)] lg:gap-4">
-          <FormStepRail steps={guideSteps} onSelect={scrollToId} activeId={spyActive} />
-          <div className="min-w-0 space-y-4">
-            <FormStep id="credit-step-customer" number={1} title="ลูกค้าและการอ้างอิง">
-              <div className="space-y-3">
-                <div>
-                  <span className="text-label text-ink-300">ลูกค้า</span>
-                  <p className="text-body font-medium">{customer?.name || "-"}</p>
-                </div>
+  const failWizardStep = (result: {
+    step: CreditNoteWizardStep;
+    code: CreditNoteWizardIssueCode;
+    error: string;
+  }) => {
+    setError("");
+    setStepError(result.error);
+    if (result.step !== step) setStep(result.step);
+    focusFormAlert("credit-step-error");
+  };
 
-                <div className="rounded-card border border-line-soft bg-paper-field px-4 py-3">
-                  <div className="flex items-center justify-between gap-3">
-                    <div>
-                      <div className="text-label text-ink-500">วันที่ที่ใช้บนเอกสาร</div>
-                      <div className="mt-1 text-body font-semibold text-ink-900">
-                        {docDate.date(issueDate)}
-                      </div>
+  const handleWizardNext = () => {
+    const result = validateCreditNoteWizardStep(step, wizardValidation);
+    if (!result.ok) {
+      failWizardStep({ ...result, step });
+      return;
+    }
+    clearStepMessages();
+    setStep(adjacentCreditNoteWizardStep(step, "next"));
+  };
+
+  const handleWizardBack = () => {
+    clearStepMessages();
+    setStep(adjacentCreditNoteWizardStep(step, "back"));
+  };
+
+  /** Open an accordion step; future steps validate every earlier step first. */
+  const handleStepOpen = (target: CreditNoteWizardStep) => {
+    if (target === step) return;
+    if (target < step) {
+      clearStepMessages();
+      setStep(target);
+      return;
+    }
+    const result = navigateCreditNoteWizardStep(step, target, wizardValidation);
+    if (!result.ok) {
+      failWizardStep(result);
+      return;
+    }
+    clearStepMessages();
+    setStep(result.step);
+  };
+
+  const netPayableLabel = `${isDebit ? "ยอดเพิ่มสุทธิ" : "ยอดเครดิตสุทธิ"} ฿${tax.netPayable.toLocaleString("th-TH", { minimumFractionDigits: 2 })}`;
+  const step1Summary = creditNoteStep1Summary({
+    customerName: customer?.name,
+    issueDateLabel: issueDate ? docDate.date(issueDate) : "ยังไม่เลือกวันที่",
+  });
+  const step2Summary = creditNoteLinesSummary(items.length);
+  const step3Summary = creditNoteSummaryStepSummary(items.length, netPayableLabel);
+  const bannerMessage = stepError || error;
+
+  return (
+    <AppShell title={headerTitle} showBack>
+      <div className="pb-4">
+        <FormStepHeader
+          title={headerTitle}
+          steps={CREDIT_NOTE_WIZARD_STEPS}
+          step={step}
+          progressLabel={`ขั้นตอน${docTitleTh}`}
+        />
+
+        <div className="mt-4 space-y-3">
+          {bannerMessage && (
+            <div
+              id="credit-step-error"
+              role="alert"
+              tabIndex={-1}
+              className="flex items-start gap-2 rounded-control border border-danger-border bg-danger-soft px-3 py-2 text-label font-medium leading-5 text-danger-text focus:outline-none focus-visible:ring-2 focus-visible:ring-danger-border"
+            >
+              <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" />
+              <p>{bannerMessage}</p>
+            </div>
+          )}
+
+          <FormAccordionStep
+            step={1}
+            id="credit-step-customer"
+            title={creditNoteWizardStepName(1)}
+            active={step === 1}
+            done={visitedSteps.has(1) && step1Done}
+            summary={step1Summary}
+            onOpen={() => handleStepOpen(1)}
+          >
+            <div className="space-y-3">
+              <div className="rounded-control border border-card-border bg-paper-soft p-3">
+                <div className="text-label text-ink-500">ลูกค้า</div>
+                <p className="mt-0.5 text-body font-medium text-ink-900">{customer?.name || "-"}</p>
+              </div>
+              <div className="rounded-card border border-line-soft bg-paper-field px-4 py-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-label text-ink-500">วันที่ที่ใช้บนเอกสาร</div>
+                    <div className="mt-1 text-body font-semibold text-ink-900">
+                      {docDate.date(issueDate)}
                     </div>
-                    {!isReadOnly && (
-                      <div className="flex gap-2">
-                        {issueDate !== todayString() && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setIssueDate(todayString());
-                              setShowIssueDatePicker(false);
-                            }}
-                            className="rounded-control border border-line px-3 py-2 text-label font-medium text-ink-500 transition-colors hover:bg-white"
-                          >
-                            ใช้วันนี้
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => setShowIssueDatePicker((prev) => !prev)}
-                          className="rounded-control border border-line bg-white px-3 py-2 text-label font-medium text-ink-900 transition-colors hover:bg-paper-field"
-                        >
-                          {showIssueDatePicker || issueDate !== todayString()
-                            ? "เปลี่ยนวันที่"
-                            : "ออกย้อนหลัง"}
-                        </button>
-                      </div>
-                    )}
                   </div>
-                  {(showIssueDatePicker || issueDate !== todayString()) && !isReadOnly && (
-                    <div className="mt-3 border-t border-line-faint pt-3">
-                      <div className="rounded-card border border-card-border bg-white p-3">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-body font-medium text-ink-900">
-                              วันที่ออกเอกสาร
-                            </span>
-                            {issueDate ? (
-                              <StatusPill label="เลือกแล้ว" tone="paid" />
-                            ) : (
-                              <StatusPill label="จำเป็น — ยังไม่เลือก" tone="pending" />
-                            )}
-                          </div>
-                          {issueDate ? (
-                            <span className="text-label text-ink-500">
-                              {docDate.date(issueDate)} ·{" "}
-                              {new Date(`${issueDate}T00:00:00`).toLocaleDateString("th-TH", {
-                                weekday: "long",
-                              })}
-                            </span>
-                          ) : null}
-                        </div>
-                        <div className="mt-3 flex flex-wrap items-center gap-3">
-                          <div className="min-w-0 flex-1 text-label leading-5 text-ink-500">
-                            ใช้เป็นวันที่ออกเอกสารและวันที่ในเลขที่เอกสาร
-                          </div>
-                          <div className="w-full sm:w-56">
-                            <DateInput
-                              id="creditNoteIssueDate"
-                              value={issueDate}
-                              max={todayString()}
-                              onChange={(e) => setIssueDate(e.target.value)}
-                              aria-label="วันที่ออกเอกสาร"
-                            />
-                          </div>
-                        </div>
-                      </div>
+                  {!isReadOnly && (
+                    <div className="flex flex-wrap gap-2">
+                      {issueDate !== todayString() && (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => {
+                            clearStepMessages();
+                            setIssueDate(todayString());
+                            setShowIssueDatePicker(false);
+                          }}
+                        >
+                          ใช้วันนี้
+                        </Button>
+                      )}
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => setShowIssueDatePicker((prev) => !prev)}
+                      >
+                        {showIssueDatePicker || issueDate !== todayString()
+                          ? "เปลี่ยนวันที่"
+                          : "ออกย้อนหลัง"}
+                      </Button>
                     </div>
                   )}
                 </div>
-
-                {!isEditing && paidInvoices.length > 0 && (
-                  <>
-                    <Select
-                      label="อ้างอิงใบแจ้งหนี้เดิม"
-                      value={refInvoiceId}
-                      onChange={(e) => setRefInvoiceId(e.target.value)}
-                    >
-                      {paidInvoices.map((d) => (
-                        <option key={d.id} value={d.id}>
-                          {d.doc_number} — ฿
-                          {d.total_amount.toLocaleString("th-TH", { minimumFractionDigits: 2 })}
-                        </option>
-                      ))}
-                    </Select>
-                    {!isDebit &&
-                      (() => {
-                        const refInvoice = paidInvoices.find((d) => d.id === refInvoiceId);
-                        const invoiceTotal = Number(refInvoice?.total_amount || 0);
-                        if (!refInvoice || invoiceTotal <= 0) return null;
-                        const remaining = invoiceTotal - existingCreditTotal;
-                        return (
-                          <p
-                            className={`text-label leading-5 ${remaining <= 0 ? "text-warning-text" : "text-ink-500"}`}
-                          >
-                            {remaining > 0
-                              ? `วงเงินคงเหลือที่ลดได้จากใบนี้: ฿${remaining.toLocaleString("th-TH", { minimumFractionDigits: 2 })}`
-                              : "ใบแจ้งหนี้นี้ถูกลดหนี้ครบวงเงินแล้ว"}
-                          </p>
-                        );
-                      })()}
-                  </>
-                )}
-
-                {isEditing && refInvoiceId && (
-                  <div>
-                    <span className="text-label text-ink-300">อ้างอิง</span>
-                    <p className="text-body text-ink-300">
-                      {refInvoiceLines.length > 0
-                        ? paidInvoices.find((d) => d.id === refInvoiceId)?.doc_number ||
-                          refInvoiceId
-                        : refInvoiceId}
-                    </p>
+                {(showIssueDatePicker || issueDate !== todayString()) && !isReadOnly && (
+                  <div className="mt-3 border-t border-line-faint pt-3">
+                    <div className="rounded-card border border-card-border bg-white p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-body font-medium text-ink-900">
+                            วันที่ออกเอกสาร
+                          </span>
+                          {issueDate ? (
+                            <StatusPill label="เลือกแล้ว" tone="paid" />
+                          ) : (
+                            <StatusPill label="จำเป็น — ยังไม่เลือก" tone="pending" />
+                          )}
+                        </div>
+                        {issueDate ? (
+                          <span className="text-label text-ink-500">
+                            {docDate.date(issueDate)} ·{" "}
+                            {new Date(`${issueDate}T00:00:00`).toLocaleDateString("th-TH", {
+                              weekday: "long",
+                            })}
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="mt-3 flex flex-wrap items-center gap-3">
+                        <div className="min-w-0 flex-1 text-label leading-5 text-ink-500">
+                          ใช้เป็นวันที่ออกเอกสารและวันที่ในเลขที่เอกสาร
+                        </div>
+                        <div className="w-full sm:w-56">
+                          <DateInput
+                            id="creditNoteIssueDate"
+                            value={issueDate}
+                            max={todayString()}
+                            onChange={(e) => {
+                              clearStepMessages();
+                              setIssueDate(e.target.value);
+                            }}
+                            aria-label="วันที่ออกเอกสาร"
+                          />
+                        </div>
+                      </div>
+                    </div>
                   </div>
                 )}
               </div>
-            </FormStep>
 
-            {paidInvoices.length === 0 && !isEditing && (
-              <Card>
-                <p className="text-body text-ink-300 text-center py-4">
-                  ไม่มีเอกสารที่ชำระแล้วในงานขายนี้
-                </p>
-              </Card>
+              {!isEditing && paidInvoices.length > 0 && (
+                <>
+                  <Select
+                    label="อ้างอิงใบแจ้งหนี้เดิม"
+                    value={refInvoiceId}
+                    onChange={(e) => {
+                      clearStepMessages();
+                      setRefInvoiceId(e.target.value);
+                    }}
+                  >
+                    {paidInvoices.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.doc_number} — ฿
+                        {d.total_amount.toLocaleString("th-TH", { minimumFractionDigits: 2 })}
+                      </option>
+                    ))}
+                  </Select>
+                  {!isDebit &&
+                    (() => {
+                      const refInvoice = paidInvoices.find((d) => d.id === refInvoiceId);
+                      const invoiceTotal = Number(refInvoice?.total_amount || 0);
+                      if (!refInvoice || invoiceTotal <= 0) return null;
+                      const remaining = invoiceTotal - existingCreditTotal;
+                      return (
+                        <p
+                          className={`text-label leading-5 ${remaining <= 0 ? "text-warning-text" : "text-ink-500"}`}
+                        >
+                          {remaining > 0
+                            ? `วงเงินคงเหลือที่ลดได้จากใบนี้: ฿${remaining.toLocaleString("th-TH", { minimumFractionDigits: 2 })}`
+                            : "ใบแจ้งหนี้นี้ถูกลดหนี้ครบวงเงินแล้ว"}
+                        </p>
+                      );
+                    })()}
+                </>
+              )}
+
+              {!isEditing && paidInvoices.length === 0 && (
+                <div className="rounded-card border border-dashed border-card-border bg-page-bg px-4 py-4">
+                  <div className="text-body font-medium text-ink-900">อ้างอิงใบแจ้งหนี้เดิม</div>
+                  <p className="mt-1 text-body text-ink-500">ไม่มีเอกสารที่ชำระแล้วในงานขายนี้</p>
+                  <p className="mt-1 text-label leading-5 text-ink-400">
+                    ต้องมีใบแจ้งหนี้ที่ชำระแล้วก่อนจึงจะออก{docTitleTh}ได้
+                    หรือเพิ่มรายการจากแค็ตตาล็อกในขั้นถัดไป
+                  </p>
+                </div>
+              )}
+
+              {isEditing && refInvoiceId && (
+                <div className="rounded-control border border-card-border bg-paper-soft p-3">
+                  <span className="text-label text-ink-500">อ้างอิง</span>
+                  <p className="mt-0.5 text-body font-medium text-ink-900">
+                    {refInvoiceLines.length > 0
+                      ? paidInvoices.find((d) => d.id === refInvoiceId)?.doc_number || refInvoiceId
+                      : refInvoiceId}
+                  </p>
+                </div>
+              )}
+            </div>
+          </FormAccordionStep>
+
+          <FormAccordionStep
+            step={2}
+            id="credit-step-lines"
+            title={creditNoteWizardStepName(2)}
+            active={step === 2}
+            done={visitedSteps.has(2) && step2Done}
+            summary={step2Summary}
+            onOpen={() => handleStepOpen(2)}
+          >
+            {items.length === 0 ? (
+              <div className="rounded-card border border-dashed border-card-border bg-page-bg px-4 py-6 text-center text-body text-ink-500">
+                ยังไม่มีรายการ — เลือกอ้างอิงใบแจ้งหนี้ด้านบนหรือเพิ่มรายการจากแค็ตตาล็อก
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-label">
+                  <thead>
+                    <tr className="border-b border-card-border text-ink-500">
+                      <th className="w-8 py-2 pr-1 text-left font-medium">#</th>
+                      <th className="py-2 pr-2 text-left font-medium">รายการ</th>
+                      <th className="w-16 py-2 pr-2 text-right font-medium">จำนวน</th>
+                      <th className="w-20 py-2 pr-2 text-right font-medium">ราคา/หน่วย</th>
+                      <th className="w-20 py-2 pr-2 text-right font-medium">รวม</th>
+                      {!isReadOnly && <th className="w-11" />}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {items.map((it, idx) => (
+                      <tr key={it.key} className="border-b border-card-border/50">
+                        <td className="py-2 pr-1 text-ink-400">{idx + 1}</td>
+                        <td className="py-2 pr-2">
+                          <div className="max-w-[160px] truncate text-body font-medium text-ink-900">
+                            {it.itemName}
+                          </div>
+                          {it.lineNote ? (
+                            <div className="mt-0.5 text-label text-ink-500">{it.lineNote}</div>
+                          ) : null}
+                          <div className="text-label text-ink-400">{it.unit}</div>
+                        </td>
+                        <td className="py-2 pr-2">
+                          {isReadOnly ? (
+                            <span className="block text-right">{it.quantity}</span>
+                          ) : (
+                            <NumericInput
+                              value={it.quantity}
+                              maxFractionDigits={3}
+                              onTextChange={(text) => updateItem(it.key, "quantity", text)}
+                              className="px-1 py-1 text-right text-label"
+                            />
+                          )}
+                        </td>
+                        <td className="py-2 pr-2">
+                          {isReadOnly ? (
+                            <span className="block text-right">
+                              {it.unitPrice.toLocaleString("th-TH", { minimumFractionDigits: 2 })}
+                            </span>
+                          ) : (
+                            <NumericInput
+                              value={it.unitPrice}
+                              maxFractionDigits={2}
+                              minFractionDigits={2}
+                              onTextChange={(text) => updateItem(it.key, "unitPrice", text)}
+                              className="px-1 py-1 text-right text-label"
+                            />
+                          )}
+                        </td>
+                        <td className="py-2 pr-2 text-right font-medium tabular-nums">
+                          {it.lineTotal.toLocaleString("th-TH", { minimumFractionDigits: 2 })}
+                        </td>
+                        {!isReadOnly && (
+                          <td className="py-2 text-center">
+                            <button
+                              type="button"
+                              aria-label={`ลบรายการ ${it.itemName}`}
+                              onClick={() => removeItem(it.key)}
+                              className="inline-flex h-11 w-11 items-center justify-center rounded-control text-label text-danger-text transition-colors hover:bg-danger-soft hover:text-danger-strong md:h-8 md:w-8"
+                            >
+                              ✕
+                            </button>
+                          </td>
+                        )}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             )}
 
-            <FormStep id="credit-step-lines" number={2} title="รายการ">
-              <div className="text-label font-semibold text-ink-300 mb-3">รายการ</div>
+            {!isReadOnly && (
+              <div className="mt-3 flex items-center gap-2">
+                <CatalogAutocomplete
+                  items={catalogItems}
+                  value={addItemInput}
+                  onChange={setAddItemInput}
+                  onSelect={(cat) => {
+                    handleAddCatalogItem(cat.id);
+                    setAddItemInput("");
+                  }}
+                  placeholder="+ เพิ่มรายการจากแค็ตตาล็อก"
+                  onCreate={async (input) => {
+                    const created = await addItem(input);
+                    handleAddCatalogItem(created.id);
+                    setAddItemInput("");
+                    return created;
+                  }}
+                />
+              </div>
+            )}
+          </FormAccordionStep>
 
-              {items.length === 0 ? (
-                <p className="text-body text-ink-300 text-center py-4">
-                  ยังไม่มีรายการ — เลือกอ้างอิงใบแจ้งหนี้ด้านบนหรือเพิ่มรายการจากแค็ตตาล็อก
-                </p>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-label">
-                    <thead>
-                      <tr className="border-b border-card-border text-ink-300">
-                        <th className="text-left py-2 pr-1 w-8">#</th>
-                        <th className="text-left py-2 pr-2">รายการ</th>
-                        <th className="text-right py-2 pr-2 w-16">จำนวน</th>
-                        <th className="text-right py-2 pr-2 w-20">ราคา/หน่วย</th>
-                        <th className="text-right py-2 pr-2 w-20">รวม</th>
-                        {!isReadOnly && <th className="w-6" />}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {items.map((it, idx) => (
-                        <tr key={it.key} className="border-b border-card-border/50">
-                          <td className="py-2 pr-1 text-ink-300">{idx + 1}</td>
-                          <td className="py-2 pr-2">
-                            <div className="text-body font-medium truncate max-w-[160px]">
-                              {it.itemName}
-                            </div>
-                            {it.lineNote ? (
-                              <div className="mt-0.5 text-label text-ink-300">{it.lineNote}</div>
-                            ) : null}
-                            <div className="text-label text-ink-300">{it.unit}</div>
-                          </td>
-                          <td className="py-2 pr-2">
-                            {isReadOnly ? (
-                              <span className="text-right block">{it.quantity}</span>
-                            ) : (
-                              <NumericInput
-                                value={it.quantity}
-                                maxFractionDigits={3}
-                                onTextChange={(text) => updateItem(it.key, "quantity", text)}
-                                className="text-label text-right px-1 py-1"
-                              />
-                            )}
-                          </td>
-                          <td className="py-2 pr-2">
-                            {isReadOnly ? (
-                              <span className="text-right block">
-                                {it.unitPrice.toLocaleString("th-TH", { minimumFractionDigits: 2 })}
-                              </span>
-                            ) : (
-                              <NumericInput
-                                value={it.unitPrice}
-                                maxFractionDigits={2}
-                                minFractionDigits={2}
-                                onTextChange={(text) => updateItem(it.key, "unitPrice", text)}
-                                className="text-label text-right px-1 py-1"
-                              />
-                            )}
-                          </td>
-                          <td className="py-2 pr-2 text-right font-medium">
-                            {it.lineTotal.toLocaleString("th-TH", { minimumFractionDigits: 2 })}
-                          </td>
-                          {!isReadOnly && (
-                            <td className="py-2 text-center">
-                              <button
-                                onClick={() => removeItem(it.key)}
-                                className="text-danger-text hover:text-danger-strong text-label"
-                              >
-                                ✕
-                              </button>
-                            </td>
-                          )}
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-
-              {!isReadOnly && (
-                <div className="mt-3 flex items-center gap-2">
-                  <CatalogAutocomplete
-                    items={catalogItems}
-                    value={addItemInput}
-                    onChange={setAddItemInput}
-                    onSelect={(cat) => {
-                      handleAddCatalogItem(cat.id);
-                      setAddItemInput("");
-                    }}
-                    placeholder="+ เพิ่มรายการจากแค็ตตาล็อก"
-                    onCreate={async (input) => {
-                      const created = await addItem(input);
-                      handleAddCatalogItem(created.id);
-                      setAddItemInput("");
-                      return created;
-                    }}
-                  />
-                </div>
-              )}
-            </FormStep>
-
-            <FormStep id="credit-step-summary" number={3} title="สรุปและบันทึก">
-              <div className="mb-3 text-label font-semibold text-ink-300">สรุปยอดเงิน</div>
-              <div className="space-y-1 text-body">
+          <FormAccordionStep
+            step={3}
+            id="credit-step-summary"
+            title={creditNoteWizardStepName(3)}
+            active={step === 3}
+            done={visitedSteps.has(3) && step1Done && step2Done}
+            summary={step3Summary}
+            onOpen={() => handleStepOpen(3)}
+          >
+            <div className="space-y-1 text-body">
+              <div className="flex justify-between">
+                <span className="text-ink-500">
+                  {isDebit ? "ยอดเพิ่มก่อน VAT" : "ยอดลดก่อน VAT"}
+                </span>
+                <span className="tabular-nums">
+                  ฿{tax.subtotal.toLocaleString("th-TH", { minimumFractionDigits: 2 })}
+                </span>
+              </div>
+              {vatRegistered && (
                 <div className="flex justify-between">
-                  <span className="text-ink-300">
-                    {isDebit ? "ยอดเพิ่มก่อน VAT" : "ยอดลดก่อน VAT"}
+                  <span className="text-ink-500">
+                    {isDebit ? "VAT ที่เพิ่ม" : "VAT ที่ลด"} {vatRate}%
                   </span>
-                  <span>฿{tax.subtotal.toLocaleString("th-TH", { minimumFractionDigits: 2 })}</span>
+                  <span className="tabular-nums">
+                    ฿{tax.vatAmount.toLocaleString("th-TH", { minimumFractionDigits: 2 })}
+                  </span>
                 </div>
-                {vatRegistered && (
+              )}
+              {vatRegistered && (
+                <div className="flex justify-between">
+                  <span className="text-ink-500">
+                    {isDebit ? "ยอดเพิ่มรวม (รวม VAT)" : "ยอดลดรวม (รวม VAT)"}
+                  </span>
+                  <span className="font-semibold tabular-nums">
+                    ฿{tax.total.toLocaleString("th-TH", { minimumFractionDigits: 2 })}
+                  </span>
+                </div>
+              )}
+              {whtConfirmed && tax.whtAmount > 0 && (
+                <>
                   <div className="flex justify-between">
-                    <span className="text-ink-300">
-                      {isDebit ? "VAT ที่เพิ่ม" : "VAT ที่ลด"} {vatRate}%
-                    </span>
-                    <span>
-                      ฿{tax.vatAmount.toLocaleString("th-TH", { minimumFractionDigits: 2 })}
+                    <span className="text-ink-500">WHT ที่เกี่ยวข้อง {whtRate}%</span>
+                    <span className="tabular-nums">
+                      ฿{tax.whtAmount.toLocaleString("th-TH", { minimumFractionDigits: 2 })}
                     </span>
                   </div>
-                )}
-                {vatRegistered && (
-                  <div className="flex justify-between">
-                    <span className="text-ink-300">
-                      {isDebit ? "ยอดเพิ่มรวม (รวม VAT)" : "ยอดลดรวม (รวม VAT)"}
-                    </span>
-                    <span className="font-semibold">
-                      ฿{tax.total.toLocaleString("th-TH", { minimumFractionDigits: 2 })}
-                    </span>
-                  </div>
-                )}
-                {whtConfirmed && tax.whtAmount > 0 && (
-                  <>
-                    <div className="flex justify-between">
-                      <span className="text-ink-300">WHT ที่เกี่ยวข้อง {whtRate}%</span>
-                      <span>
-                        ฿{tax.whtAmount.toLocaleString("th-TH", { minimumFractionDigits: 2 })}
-                      </span>
-                    </div>
-                    <div className="border-t border-card-border pt-1 flex justify-between font-semibold">
-                      <span>{isDebit ? "ยอดเพิ่มสุทธิ" : "ยอดเครดิตสุทธิ"}</span>
-                      <span>
-                        ฿{tax.netPayable.toLocaleString("th-TH", { minimumFractionDigits: 2 })}
-                      </span>
-                    </div>
-                  </>
-                )}
-                {!vatRegistered && (
-                  <div className="border-t border-card-border pt-1 flex justify-between font-semibold">
-                    <span>{isDebit ? "ยอดเพิ่มรวม" : "ยอดลดรวม"}</span>
-                    <span>
+                  <div className="flex justify-between border-t border-card-border pt-1 font-semibold">
+                    <span>{isDebit ? "ยอดเพิ่มสุทธิ" : "ยอดเครดิตสุทธิ"}</span>
+                    <span className="tabular-nums">
                       ฿{tax.netPayable.toLocaleString("th-TH", { minimumFractionDigits: 2 })}
                     </span>
                   </div>
-                )}
-              </div>
-
-              <div className="mt-4">
-                <label className="block text-label font-medium text-ink-600 mb-1">บันทึก</label>
-                <textarea
-                  value={note}
-                  onChange={(e) => setNote(e.target.value)}
-                  placeholder={
-                    isDebit
-                      ? "เหตุผลการเพิ่มหนี้ (เช่น ค่าใช้จ่ายเพิ่มเติมตามข้อตกลง)"
-                      : "เหตุผลการลดหนี้ (เช่น สินค้าเสียหาย, คืนเงินบางส่วน)"
-                  }
-                  rows={3}
-                  disabled={isReadOnly}
-                  className="w-full px-3 py-2 text-body border border-card-border rounded-control bg-white focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 placeholder:text-ink-400 resize-none disabled:bg-paper-field"
-                />
-              </div>
-
-              {!isReadOnly && (
-                <div className="mt-4 rounded-card border border-warning-border bg-warning-soft px-3 py-3">
-                  <label className="flex items-start gap-2 text-label text-warning-text">
-                    <input
-                      type="checkbox"
-                      checked={whtConfirmed}
-                      onChange={(event) => setWhtConfirmed(event.target.checked)}
-                      className="mt-0.5"
-                    />
-                    <span>
-                      <span className="font-medium">มีการหักภาษี ณ ที่จ่ายจริงสำหรับรายการนี้</span>
-                      <span className="mt-0.5 block text-label leading-4 text-warning-text">
-                        เปิดใช้เฉพาะกรณีที่เกี่ยวข้องกับการชำระเงินจริงและมี/จะมีหนังสือรับรองหัก ณ
-                        ที่จ่าย
-                      </span>
-                    </span>
-                  </label>
-                  {whtConfirmed && (
-                    <Select
-                      label="อัตราภาษีหัก ณ ที่จ่าย"
-                      value={String(whtRate)}
-                      onChange={(event) => setWhtRate(Number(event.target.value) || 0)}
-                      className="mt-2"
-                    >
-                      {WHT_RATE_OPTIONS.map((option) => (
-                        <option key={option.value} value={option.value}>
-                          {option.label}
-                        </option>
-                      ))}
-                    </Select>
-                  )}
+                </>
+              )}
+              {!vatRegistered && (
+                <div className="flex justify-between border-t border-card-border pt-1 font-semibold">
+                  <span>{isDebit ? "ยอดเพิ่มรวม" : "ยอดลดรวม"}</span>
+                  <span className="tabular-nums">
+                    ฿{tax.netPayable.toLocaleString("th-TH", { minimumFractionDigits: 2 })}
+                  </span>
                 </div>
               )}
+            </div>
 
-              {error && <p className="text-label text-danger-text">{error}</p>}
-
-              <EditableDocNumber
-                value={docNumberOverride}
-                onChange={setDocNumberOverride}
-                placeholder={`เลขที่${docTitleTh} (เว้นว่าง = สร้างอัตโนมัติ)`}
-                autoGenerate={async () =>
-                  userId && !isEditing
-                    ? await resolveDocNumber(
-                        userId,
-                        docType,
-                        issueDate || todayString(),
-                        undefined,
-                        docId || undefined,
-                      )
-                    : ""
+            <div className="mt-4">
+              <label
+                htmlFor="creditNoteNote"
+                className="mb-1 block text-label font-medium text-ink-600"
+              >
+                บันทึก
+              </label>
+              <textarea
+                id="creditNoteNote"
+                value={note}
+                onChange={(e) => {
+                  clearStepMessages();
+                  setNote(e.target.value);
+                }}
+                placeholder={
+                  isDebit
+                    ? "เหตุผลการเพิ่มหนี้ (เช่น ค่าใช้จ่ายเพิ่มเติมตามข้อตกลง)"
+                    : "เหตุผลการลดหนี้ (เช่น สินค้าเสียหาย, คืนเงินบางส่วน)"
                 }
-                className="mb-3"
+                rows={3}
+                disabled={isReadOnly}
+                className="w-full resize-none rounded-control border border-card-border bg-white px-3 py-2 text-body placeholder:text-ink-400 focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20 disabled:bg-paper-field"
               />
-            </FormStep>
+            </div>
 
             {!isReadOnly && (
-              <FormActionBar
-                contextLabel={`${customer?.name || ""} · ${items.length} รายการ`}
-                totalLabel={isDebit ? "ยอดเพิ่มสุทธิ" : "ยอดลดสุทธิ"}
-                total={tax.netPayable}
-                secondary={{
+              <div className="mt-4 rounded-card border border-warning-border bg-warning-soft px-3 py-3">
+                <label className="flex items-start gap-2 text-label text-warning-text">
+                  <input
+                    type="checkbox"
+                    checked={whtConfirmed}
+                    onChange={(event) => {
+                      clearStepMessages();
+                      setWhtConfirmed(event.target.checked);
+                    }}
+                    className="mt-0.5 h-4 w-4 accent-primary"
+                  />
+                  <span>
+                    <span className="font-medium">มีการหักภาษี ณ ที่จ่ายจริงสำหรับรายการนี้</span>
+                    <span className="mt-0.5 block text-label leading-4 text-warning-text">
+                      เปิดใช้เฉพาะกรณีที่เกี่ยวข้องกับการชำระเงินจริงและมี/จะมีหนังสือรับรองหัก ณ
+                      ที่จ่าย
+                    </span>
+                  </span>
+                </label>
+                {whtConfirmed && (
+                  <Select
+                    label="อัตราภาษีหัก ณ ที่จ่าย"
+                    value={String(whtRate)}
+                    onChange={(event) => {
+                      clearStepMessages();
+                      setWhtRate(Number(event.target.value) || 0);
+                    }}
+                    className="mt-2"
+                  >
+                    {WHT_RATE_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </Select>
+                )}
+              </div>
+            )}
+
+            <EditableDocNumber
+              value={docNumberOverride}
+              onChange={(value) => {
+                if (isReadOnly) return;
+                clearStepMessages();
+                setDocNumberOverride(value);
+              }}
+              placeholder={`เลขที่${docTitleTh} (เว้นว่าง = สร้างอัตโนมัติ)`}
+              autoGenerate={async () =>
+                userId && !isEditing
+                  ? await resolveDocNumber(
+                      userId,
+                      docType,
+                      issueDate || todayString(),
+                      undefined,
+                      docId || undefined,
+                    )
+                  : ""
+              }
+              disabled={isReadOnly}
+              className="mt-3"
+            />
+          </FormAccordionStep>
+        </div>
+
+        <FormWizardFooter
+          step={step}
+          totalSteps={CREDIT_NOTE_WIZARD_TOTAL_STEPS}
+          onBack={handleWizardBack}
+          onNext={handleWizardNext}
+          saving={saving}
+          context={`${customer?.name || ""} · ${items.length} รายการ`}
+          totalLabel={isDebit ? "ยอดเพิ่มสุทธิ" : "ยอดลดสุทธิ"}
+          total={tax.netPayable}
+          finalSecondary={
+            !isReadOnly
+              ? {
                   label: "บันทึกฉบับร่าง",
                   onClick: () => handleSave("draft"),
                   loading: saving,
                   disabled: saving,
-                }}
-                primary={{
+                }
+              : null
+          }
+          finalPrimary={
+            !isReadOnly
+              ? {
                   label: issueVerbTh,
                   onClick: () => handleSave("issued"),
                   loading: saving,
                   disabled: saving,
-                }}
-              />
-            )}
-          </div>
-        </div>
+                }
+              : null
+          }
+        />
       </div>
     </AppShell>
   );

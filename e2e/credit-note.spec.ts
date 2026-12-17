@@ -49,6 +49,9 @@ test.describe.serial("credit note journey", () => {
     await expect(
       page.getByText(new RegExp(`${custName} · [1-9]\\d* รายการ`)),
     ).toBeVisible();
+    // Accordion wizard: step 1 → step 2 (prefilled items) → step 3 summary.
+    await page.getByRole("button", { name: "ถัดไป" }).click();
+    await page.getByRole("button", { name: "ถัดไป" }).click();
     await page.getByRole("button", { name: "ออกใบลดหนี้" }).last().click();
     // Wait for the issued CN's own detail page — /documents/new must not match.
     await page.waitForURL(
