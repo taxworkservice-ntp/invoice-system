@@ -172,7 +172,10 @@ test.describe.serial("field locators · the fields the journeys type into", () =
 
   test("the invoice-from-DN grid: the quantity is a decimal text field", async ({ page }) => {
     await page.goto(`/documents/new?type=invoice_from_delivery_notes&dnId=${dnId}`);
-    await page.getByRole("checkbox", { name: /โหมดอ้างอิง/ }).uncheck();
+    // Accordion wizard: step 1 (customer) → step 2 (delivery note) → step 3 (lines).
+    for (let index = 0; index < 2; index += 1) {
+      await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
+    }
 
     const qty = page.locator('input[inputmode="decimal"]').first();
     await expect(qty).toBeVisible();

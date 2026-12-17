@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { api } from "./helpers/env";
 import {
   createCustomer,
@@ -10,6 +10,13 @@ import {
   today,
   uid,
 } from "./helpers/data";
+
+/** Accordion wizard: click ถัดไป through the steps until the final step. */
+async function advanceWizard(page: Page, clicks: number) {
+  for (let index = 0; index < clicks; index += 1) {
+    await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
+  }
+}
 
 test.describe.serial("invoice from quotation journey", () => {
   let dealId: string;
@@ -59,11 +66,14 @@ test.describe.serial("invoice from quotation journey", () => {
       .single();
     await page.goto(`/documents/new?type=invoice_from_quotation&quotationId=${qt!.id}`);
 
+    await expect(
+      page.getByText("ขั้นที่ 1 จาก 5 · ลูกค้าและรอบเอกสาร", { exact: true }),
+    ).toBeVisible();
     for (const step of [
       "ลูกค้าและรอบเอกสาร",
       "เลือกใบเสนอราคา",
       "รายการที่จะออกบิล",
-      "ตัวเลือกเอกสาร",
+      "ตัวเลือก",
       "สรุปและบันทึก",
     ]) {
       await expect(page.getByText(step).first()).toBeVisible();
@@ -105,9 +115,12 @@ test.describe.serial("invoice from quotation journey", () => {
     ]);
 
     await page.goto(`/documents/new?type=invoice_from_quotation&quotationId=${qt.id}`);
+    // Accordion wizard: step 1 (customer) → step 2 (quotation) → step 3 (lines).
+    await advanceWizard(page, 2);
     const qty = page.locator('input[inputmode="decimal"]').first();
     await qty.fill("3");
     await qty.blur();
+    await advanceWizard(page, 2);
     await page.getByRole("button", { name: "ตรวจสอบและสร้างใบแจ้งหนี้" }).click();
 
     const dialog = page.getByRole("dialog", { name: "ยืนยันสร้างใบแจ้งหนี้" });
@@ -156,6 +169,7 @@ test.describe.serial("invoice from quotation journey", () => {
     ]);
 
     await page.goto(`/documents/new?type=invoice_from_quotation&quotationId=${qt.id}`);
+    await advanceWizard(page, 4);
     await page.getByRole("button", { name: "ตรวจสอบและสร้างใบแจ้งหนี้" }).click();
     const dialog = page.getByRole("dialog", { name: "ยืนยันสร้างใบแจ้งหนี้" });
     await expect(dialog.getByRole("radio", { name: /อ้างอิงใบเสนอราคา/ })).toBeEnabled();
@@ -201,6 +215,7 @@ test.describe.serial("invoice from quotation journey", () => {
       .eq("doc_number", "QT-E2E-INV")
       .single();
     await page.goto(`/documents/new?type=invoice_from_quotation&quotationId=${qt!.id}`);
+    await advanceWizard(page, 4);
     // The review modal confirms detail mode, then the form inserts the
     // invoice with status "sent" (create + send in one tap).
     await page.getByRole("button", { name: "ตรวจสอบและสร้างใบแจ้งหนี้" }).click();

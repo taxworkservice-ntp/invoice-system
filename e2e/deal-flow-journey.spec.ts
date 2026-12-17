@@ -358,6 +358,9 @@ test.describe.serial("deal flow journey · delivery note → invoice → paid", 
 
     // Both notes are preselected in the form.
     await expect(page.getByText(/2 ใบส่งของ/).first()).toBeVisible();
+    // The accordion's collapsed summary shows the count; open step 2 to check
+    // the source-note checkboxes.
+    await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
     await expect(page.locator('input[type="checkbox"][checked]')).toHaveCount(2);
   });
 
@@ -366,6 +369,10 @@ test.describe.serial("deal flow journey · delivery note → invoice → paid", 
     await page.getByRole("button", { name: /ออกใบแจ้งหนี้จากใบส่งของ 2 ใบ/ }).click();
     await page.waitForURL(/invoice_from_delivery_notes/);
     await expect(page.getByText(/2 ใบส่งของ/).first()).toBeVisible();
+    // Accordion wizard: step 1 → step 2 (two notes) → step 3 (lines) → step 4 → step 5.
+    for (let index = 0; index < 4; index += 1) {
+      await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
+    }
 
     await page.getByRole("button", { name: "ตรวจสอบและสร้างใบแจ้งหนี้" }).click();
     await page
@@ -572,6 +579,10 @@ test.describe.serial("deal flow journey · quotation → invoice → paid", () =
     await page.goto(`/deals/${dealId}`);
     await page.getByRole("button", { name: "ออกใบแจ้งหนี้ต่อ" }).click();
     await page.waitForURL(/\/documents\/new\?type=invoice_from_quotation/);
+    // Accordion wizard: step 1 → step 2 (quotation) → step 3 (lines) → step 4 → step 5.
+    for (let index = 0; index < 4; index += 1) {
+      await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
+    }
     await page.getByRole("button", { name: "ตรวจสอบและสร้างใบแจ้งหนี้" }).click();
     await page
       .getByRole("dialog", { name: "ยืนยันสร้างใบแจ้งหนี้" })
