@@ -29,7 +29,9 @@ import { warmPdfCache } from "../../lib/pdfWarm";
 import { useDocDate } from "../YearEraProvider";
 import { assertDocNumberAvailable, resolveDocNumber } from "../../lib/docNumber";
 import {
+  BILLING_NOTE_DRAFT_ONLY_MESSAGE,
   diffBillingNoteSelection,
+  getBillingNoteEditState,
   planBillingNoteInvoiceChanges,
   resolveBillingNoteDealId,
 } from "../../lib/billingNote";
@@ -180,8 +182,9 @@ export function BillingNoteForm({ dealId, documentId, initialCustomerId }: Billi
 
   const initialHydratedRef = useRef(false);
   const customerLocked = Boolean(dealId || existingDocument);
-  const readOnly = existingDocument?.status === "paid";
-  const isDraft = !existingDocument || existingDocument.status === "draft";
+  const editState = getBillingNoteEditState(existingDocument?.status);
+  const readOnly = editState.readOnly;
+  const isDraft = editState.isDraft;
 
   const selectedCustomerId = selectedCustomer?.id || null;
 
@@ -558,10 +561,17 @@ export function BillingNoteForm({ dealId, documentId, initialCustomerId }: Billi
       navigateToDetail?: boolean;
     }) => {
       if (!userId || !selectedCustomerId) return null;
-      if (!validate()) return null;
       // Only drafts are editable. A paid/finalized note is read-only: never
-      // regress its status or rewrite its links from stale form state.
-      if (existingDocument && existingDocument.status !== "draft") return null;
+      // regress its status or rewrite its links from stale form state, and
+      // surface clear feedback when a save is attempted anyway.
+      const editGuard = getBillingNoteEditState(existingDocument?.status);
+      if (!editGuard.canSave) {
+        const message = editGuard.saveBlockedMessage ?? BILLING_NOTE_DRAFT_ONLY_MESSAGE;
+        toast.error(message);
+        setErrors((prev) => ({ ...prev, general: message }));
+        return null;
+      }
+      if (!validate()) return null;
 
       const selectedInvoicesNow = invoiceOptions.filter((invoice) =>
         selectedInvoiceIds.has(invoice.id),
@@ -893,6 +903,12 @@ export function BillingNoteForm({ dealId, documentId, initialCustomerId }: Billi
               </div>
             )}
 
+            {existingDocument && !isDraft && existingDocument.status !== "paid" && (
+              <div className="rounded-card border border-warning-border bg-warning-soft p-4 text-body text-warning-text">
+                <div className="font-medium">{BILLING_NOTE_DRAFT_ONLY_MESSAGE}</div>
+              </div>
+            )}
+
             {errors.general && (
               <div className="rounded-card border border-danger-border bg-danger-soft p-3 text-body text-danger-text">
                 {errors.general}
@@ -911,8 +927,9 @@ export function BillingNoteForm({ dealId, documentId, initialCustomerId }: Billi
                   <Badge status={existingDocument?.status || "draft"} />
                   <EditableDocNumberInline
                     value={existingDocument?.doc_number || "-"}
+                    disabled={readOnly}
                     onSave={async (newValue) => {
-                      if (!currentDocumentId || !userId) return;
+                      if (!currentDocumentId || !userId || readOnly) return;
                       await assertDocNumberAvailable(userId, newValue, currentDocumentId);
                       const { error } = await supabase
                         .from("documents")
@@ -1385,6 +1402,7 @@ export function BillingNoteForm({ dealId, documentId, initialCustomerId }: Billi
             <EditableDocNumber
               value={docNumberOverride}
               onChange={(value) => {
+                if (readOnly) return;
                 setIsDirty(true);
                 setDocNumberOverride(value);
               }}
@@ -1392,6 +1410,7 @@ export function BillingNoteForm({ dealId, documentId, initialCustomerId }: Billi
               autoGenerate={async () =>
                 userId ? await resolveDocNumber(userId, "billing_note", issueDate) : ""
               }
+              disabled={readOnly}
               className="mb-3 px-4 md:px-0"
             />
 

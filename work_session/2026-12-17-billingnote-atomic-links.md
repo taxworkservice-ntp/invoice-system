@@ -87,6 +87,29 @@ changes.
   failing at import because `VITE_SUPABASE_URL` is unset (no `.env.local`).
 - Not run (per task): live-env integration/e2e.
 
+## Follow-up review fixes (S1 / N1)
+
+- **S1 — non-draft gating:** added `getBillingNoteEditState` +
+  `BILLING_NOTE_DRAFT_ONLY_MESSAGE` in `src/lib/billingNote.ts`; the form now
+  treats every non-draft status (`sent` / `partially_paid` / `paid` / `voided`)
+  as read-only (all inputs, checkboxes, WHT and both doc-number editors
+  disabled) and a save attempt on a non-draft note shows/toasts
+  "แก้ไขได้เฉพาะใบวางบิลฉบับร่างเท่านั้น" plus form `errors.general`. A
+  non-paid non-draft note also shows that notice banner; draft/paid UX is
+  unchanged. `EditableDocNumber` / `EditableDocNumberInline` gained an
+  optional `disabled` prop used by this form.
+- **N1 — rollback test accuracy:** renamed the active-link integration test to
+  say it rejects before writing anything, and added a genuine post-write
+  rollback test (deal-less invoice creates a deal, then a duplicate
+  `doc_number` fails the note UPDATE; asserts no orphan deal, unchanged note
+  fields/doc_number/links/status).
+- Unit tests for `getBillingNoteEditState` added (18 tests in
+  `tests/unit/billingNote.test.ts`).
+- Verification after follow-up: `npx tsc --noEmit` clean; `npm run lint`
+  0 errors (pre-existing warnings only); `npm run build` passed;
+  `npx vitest run tests/unit/billingNote.test.ts` 18 passed. Integration/e2e
+  still not run locally.
+
 ## Follow-ups / risks
 
 - **Old re-parenting data audit:** no reliable before/after snapshot exists.

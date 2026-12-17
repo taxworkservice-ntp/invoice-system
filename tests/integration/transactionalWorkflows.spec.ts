@@ -541,7 +541,7 @@ describe("transactional workflow RPCs", () => {
       expect((await getDocumentAdmin(inv.id)).status).toBe("in_billing");
     });
 
-    it("rolls back everything when adding an invoice already held by another active billing note", async () => {
+    it("rejects an invoice already held by another active billing note before writing anything", async () => {
       const cust = await createCustomer();
       const deal = await createDeal(cust.id);
       const invA = await createInvoice(cust.id, deal.id);
@@ -556,7 +556,7 @@ describe("transactional workflow RPCs", () => {
         p_document: {
           id: note.document_id,
           customer_id: cust.id,
-          doc_number: docNum("BN-ROLLBACK"),
+          doc_number: docNum("BN-REJECT"),
           issue_date: today(),
           due_date: today(),
           subtotal: 999,
@@ -567,6 +567,9 @@ describe("transactional workflow RPCs", () => {
         },
         p_invoice_ids: [invA.id, invHeld.id, invB.id],
       });
+      // This fails the validation loop (invHeld is in_billing) before the
+      // note UPDATE / link replacement, so it proves no partial writes on
+      // validation failure. See the next test for a post-write rollback.
       expect(error).not.toBeNull();
 
       const bn = await getDocumentAdmin(note.document_id);
@@ -576,6 +579,84 @@ describe("transactional workflow RPCs", () => {
       expect((await getDocumentAdmin(invA.id)).status).toBe("in_billing");
       expect((await getDocumentAdmin(invHeld.id)).status).toBe("in_billing");
       expect((await getDocumentAdmin(invB.id)).status).toBe("sent");
+    });
+
+    it("rolls back created deal and note update when the doc_number collides mid-transaction", async () => {
+      const cust = await createCustomer();
+      const duplicateNumber = docNum("BN-DUP");
+      await createDocument({
+        id: uid(),
+        deal_id: null,
+        customer_id: cust.id,
+        doc_type: "billing_note",
+        doc_number: duplicateNumber,
+        status: "draft",
+        issue_date: today(),
+        subtotal: 1,
+        vat_amount: 0,
+        total_amount: 1,
+        wht_amount: 0,
+        net_payable: 1,
+      });
+
+      const targetNumber = docNum("BN-TARGET");
+      const target = await createDocument({
+        id: uid(),
+        deal_id: null,
+        customer_id: cust.id,
+        doc_type: "billing_note",
+        doc_number: targetNumber,
+        status: "draft",
+        issue_date: today(),
+        subtotal: 1,
+        vat_amount: 0,
+        total_amount: 1,
+        wht_amount: 0,
+        net_payable: 1,
+      });
+      // Deal-less invoice makes the RPC resolve/create a new deal before it
+      // updates the note — that UPDATE then fails on the duplicate number.
+      const invOrphan = await createInvoice(cust.id, null);
+
+      const countDeals = async () => {
+        const { data, error } = await client
+          .from("deals")
+          .select("id")
+          .eq("user_id", getTestUserId());
+        if (error) throw error;
+        return (data || []).length;
+      };
+      const dealsBefore = await countDeals();
+
+      const { error } = await client.rpc("update_billing_note_with_links", {
+        p_user_id: getTestUserId(),
+        p_document: {
+          id: target.id,
+          customer_id: cust.id,
+          doc_number: duplicateNumber,
+          issue_date: today(),
+          due_date: today(),
+          subtotal: 999,
+          vat_amount: 0,
+          total_amount: 999,
+          wht_amount: 0,
+          net_payable: 999,
+        },
+        p_invoice_ids: [invOrphan.id],
+      });
+      expect(error).not.toBeNull();
+
+      // The deal inserted during deal resolution was rolled back with the
+      // failed note UPDATE; the note, link and invoice are untouched.
+      expect(await countDeals()).toBe(dealsBefore);
+      const bn = await getDocumentAdmin(target.id);
+      expect(bn.deal_id).toBeNull();
+      expect(bn.doc_number).toBe(targetNumber);
+      expect(Number(bn.subtotal)).toBe(1);
+      expect(await linkInvoiceIds(target.id)).toEqual([]);
+      const invAfter = await getDocumentAdmin(invOrphan.id);
+      expect(invAfter.status).toBe("sent");
+      expect(invAfter.deal_id).toBeNull();
     });
   });
 

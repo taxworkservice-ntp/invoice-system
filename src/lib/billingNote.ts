@@ -1,5 +1,31 @@
 import type { DocumentStatus } from "../types";
 
+export const BILLING_NOTE_DRAFT_ONLY_MESSAGE = "แก้ไขได้เฉพาะใบวางบิลฉบับร่างเท่านั้น";
+
+export interface BillingNoteEditState {
+  isDraft: boolean;
+  /** Non-draft notes (sent / partially_paid / paid / voided) are read-only. */
+  readOnly: boolean;
+  canSave: boolean;
+  /** Thai error shown when a stale tab attempts to save a non-draft note. */
+  saveBlockedMessage: string | null;
+}
+
+/**
+ * Single source of truth for the form's draft-only edit gating: every
+ * non-draft status is read-only and save-blocked (the update RPC also rejects
+ * non-draft notes server-side). `undefined`/null means a brand-new note.
+ */
+export function getBillingNoteEditState(status?: DocumentStatus | null): BillingNoteEditState {
+  const isDraft = !status || status === "draft";
+  return {
+    isDraft,
+    readOnly: !isDraft,
+    canSave: isDraft,
+    saveBlockedMessage: isDraft ? null : BILLING_NOTE_DRAFT_ONLY_MESSAGE,
+  };
+}
+
 /**
  * Pure decision helpers for BillingNoteForm, mirroring the server rules in
  * `create_billing_note_with_links` / `update_billing_note_with_links`
@@ -103,14 +129,12 @@ export function planBillingNoteInvoiceChanges(params: {
   return params.invoices.map((invoice) => {
     const selected = added.has(invoice.id) || kept.has(invoice.id);
     if (selected) {
-      const nextStatus: DocumentStatus | null =
-        invoice.status === "sent" ? "in_billing" : null;
+      const nextStatus: DocumentStatus | null = invoice.status === "sent" ? "in_billing" : null;
       const nextDealId = !invoice.deal_id && targetDealId ? targetDealId : null;
       return { id: invoice.id, nextStatus, nextDealId };
     }
     if (removed.has(invoice.id)) {
-      const nextStatus: DocumentStatus | null =
-        invoice.status === "in_billing" ? "sent" : null;
+      const nextStatus: DocumentStatus | null = invoice.status === "in_billing" ? "sent" : null;
       return { id: invoice.id, nextStatus, nextDealId: null };
     }
     return { id: invoice.id, nextStatus: null, nextDealId: null };

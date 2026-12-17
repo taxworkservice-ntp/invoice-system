@@ -1,10 +1,45 @@
 import { describe, expect, it } from "vitest";
 import {
+  BILLING_NOTE_DRAFT_ONLY_MESSAGE,
   diffBillingNoteSelection,
+  getBillingNoteEditState,
   planBillingNoteInvoiceChanges,
   resolveBillingNoteDealId,
   type BillingNoteInvoicePlanInput,
 } from "../../src/lib/billingNote";
+
+describe("getBillingNoteEditState", () => {
+  it("keeps a new note editable with no save-block message", () => {
+    expect(getBillingNoteEditState(undefined)).toEqual({
+      isDraft: true,
+      readOnly: false,
+      canSave: true,
+      saveBlockedMessage: null,
+    });
+  });
+
+  it("keeps draft notes editable", () => {
+    expect(getBillingNoteEditState("draft")).toEqual({
+      isDraft: true,
+      readOnly: false,
+      canSave: true,
+      saveBlockedMessage: null,
+    });
+  });
+
+  it.each(["sent", "partially_paid", "paid", "voided"] as const)(
+    "makes %s notes read-only and save-blocked with a Thai message",
+    (status) => {
+      expect(getBillingNoteEditState(status)).toEqual({
+        isDraft: false,
+        readOnly: true,
+        canSave: false,
+        saveBlockedMessage: BILLING_NOTE_DRAFT_ONLY_MESSAGE,
+      });
+      expect(BILLING_NOTE_DRAFT_ONLY_MESSAGE).toBe("แก้ไขได้เฉพาะใบวางบิลฉบับร่างเท่านั้น");
+    },
+  );
+});
 
 describe("resolveBillingNoteDealId", () => {
   it("prefers an explicit dealId even when invoices span multiple deals", () => {
