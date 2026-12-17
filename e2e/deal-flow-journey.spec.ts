@@ -319,6 +319,9 @@ test.describe.serial("deal flow journey · delivery note → invoice → paid", 
         issue_date: today,
         subtotal: 500,
         total_amount: 500,
+        // Mirror DeliveryNoteFromQuotationForm: the source link lets the
+        // quotation close once every derived DN is fully converted.
+        converted_from_id: quotation.id,
       });
       dnIds.push(dn.id);
       await insertLineItems([

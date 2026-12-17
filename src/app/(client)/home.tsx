@@ -5,6 +5,11 @@ import { isRefSummaryLine } from "../../lib/refSummary";
 import { computeDealFinancialSummary } from "../../lib/dealFinancials";
 import { isDocumentOverdue, pickAmountDocument } from "../../lib/dealStatus";
 import {
+  getMostUrgentDocument,
+  isDashboardDealDone,
+  isDealWorkflowComplete,
+} from "../../lib/dealNextStep";
+import {
   fetchWorkspaceBillingRefs,
   invoicePaymentLabel,
   invoicePaymentTone,
@@ -117,7 +122,6 @@ type DashboardDeal = {
   isDone: boolean;
   isOverdue: boolean;
   isEmpty: boolean;
-  nextActionLabel: string;
   internalNote: string;
   noteAuthorRole: string;
   docTypeLabel: string;
@@ -167,37 +171,6 @@ const QUEUE_COLORS: Record<HomeQueue, { bg: string; text: string; dot: string }>
   done: { bg: "bg-ink-50", text: "text-ink-500", dot: "bg-ink-300" },
 };
 
-function isResolvedStatus(status: Document["status"]) {
-  return ["paid", "converted", "generated", "voided", "issued"].includes(status);
-}
-
-// A quotation whose pipeline has moved past it (a delivery note or invoice was
-// created from it) must not keep the deal open — its stored status may stay
-// "sent" forever, but the deal can still be considered done.
-function getQuotationsWithDownstream(documents: DealDoc[]) {
-  const downstream = new Set<string>();
-  for (const doc of documents) {
-    if (doc.doc_type !== "quotation" && doc.converted_from_id) {
-      downstream.add(doc.converted_from_id);
-    }
-    if (doc.doc_type === "quotation") continue;
-    for (const line of doc.line_items || []) {
-      if (line.source_document_id) downstream.add(line.source_document_id);
-    }
-  }
-  return downstream;
-}
-
-function isQuotationResolved(doc: DealDoc, downstreamQuotes: Set<string>) {
-  return (
-    (doc.doc_type === "quotation" && downstreamQuotes.has(doc.id)) || isResolvedStatus(doc.status)
-  );
-}
-
-function isOverdueDocument(doc: DealDoc | null) {
-  return isDocumentOverdue(doc);
-}
-
 function sortDocuments(documents: DealDoc[]) {
   return [...documents].sort((a, b) => {
     const updated = b.updated_at.localeCompare(a.updated_at);
@@ -206,20 +179,6 @@ function sortDocuments(documents: DealDoc[]) {
     if (created !== 0) return created;
     return b.id.localeCompare(a.id);
   });
-}
-
-function getLatestRelevantDocument(documents: DealDoc[]) {
-  const nonVoided = documents.filter((doc) => doc.status !== "voided");
-  if (nonVoided.length === 0) return null;
-  const unresolved = nonVoided.filter((doc) => !isResolvedStatus(doc.status));
-  return sortDocuments(unresolved.length > 0 ? unresolved : nonVoided)[0] || null;
-}
-
-function getMostUrgentDocument(documents: DealDoc[]) {
-  const overdue = documents
-    .filter((doc) => doc.status !== "voided" && isOverdueDocument(doc))
-    .sort((a, b) => (a.due_date || "9999-12-31").localeCompare(b.due_date || "9999-12-31"));
-  return overdue[0] || getLatestRelevantDocument(documents);
 }
 
 // Shared selector (BN > INV > TIR > QT > DN) — identical to the deal page.
@@ -275,8 +234,7 @@ function getReceiptDocuments(documents: DealDoc[]) {
 
 function getCompletedAt(documents: DealDoc[]) {
   const nonVoided = documents.filter((doc) => doc.status !== "voided");
-  const downstreamQuotes = getQuotationsWithDownstream(nonVoided);
-  if (nonVoided.some((doc) => !isQuotationResolved(doc, downstreamQuotes))) return null;
+  if (!isDealWorkflowComplete(nonVoided)) return null;
   const completion = getCompletionDoc(nonVoided);
   return completion?.paid_at || completion?.updated_at || null;
 }
@@ -290,18 +248,7 @@ function isCombinedDeal(deal: DashboardDeal) {
 }
 
 function isDealDone(documents: DealDoc[], billingHeldIds?: Set<string>) {
-  const nonVoided = documents.filter((doc) => doc.status !== "voided");
-  if (nonVoided.length === 0) return true;
-  const downstreamQuotes = getQuotationsWithDownstream(nonVoided);
-  return nonVoided.every(
-    (doc) =>
-      isQuotationResolved(doc, downstreamQuotes) ||
-      // An invoice held by an ACTIVE billing note in another deal
-      // (รวมใบแจ้งหนี้ → ใบวางบิล) is work-complete: the money story continues
-      // on the billing note, so the deal belongs in done with a "วางบิลใน …"
-      // reference — same rule as DN→INV combined deals.
-      (doc.status === "in_billing" && billingHeldIds?.has(doc.id)),
-  );
+  return isDashboardDealDone(documents, billingHeldIds);
 }
 
 // Unique non-voided document types in pipeline order — rendered as badges
@@ -342,23 +289,6 @@ function compareActiveDeals(a: DashboardDeal, b: DashboardDeal) {
   return queuePriority[a.queue] - queuePriority[b.queue];
 }
 
-function getNextActionLabel(doc: DealDoc | null) {
-  if (!doc) return "";
-  if (isOverdueDocument(doc)) return "เกินกำหนด — บันทึกรับเงิน →";
-  if (doc.doc_type === "receipt" && doc.status === "draft") return "ยืนยันการรับเงิน →";
-  if (doc.doc_type === "quotation" && doc.status === "draft") return "ส่งใบเสนอราคาให้ลูกค้า →";
-  if (doc.doc_type === "quotation" && doc.status === "sent")
-    return "ลูกค้าตกลงแล้ว? ออกใบแจ้งหนี้ต่อ →";
-  if (doc.doc_type === "invoice" && doc.status === "draft") return "ส่งใบแจ้งหนี้ให้ลูกค้า →";
-  if (doc.doc_type === "invoice" && doc.status === "sent") return "ออกใบวางบิล →";
-  if (doc.doc_type === "delivery_note" && doc.status === "draft") return "บันทึกการส่งของ →";
-  if (doc.doc_type === "delivery_note" && doc.status === "sent")
-    return "ออกใบแจ้งหนี้จากใบส่งของ →";
-  if (doc.doc_type === "billing_note" && doc.status === "draft") return "ส่งใบวางบิลให้ลูกค้า →";
-  if (doc.doc_type === "billing_note" && doc.status === "sent") return "บันทึกรับเงิน →";
-  return "";
-}
-
 function deriveDashboardDeal(
   deal: DealWithRelations,
   billingHeldIds?: Set<string>,
@@ -369,7 +299,7 @@ function deriveDashboardDeal(
   const amountDocument = getAmountDocument(documents);
   const paidAt = getCompletedAt(documents);
   const isDone = isDealDone(documents, billingHeldIds);
-  const isOverdue = isOverdueDocument(latestDocument);
+  const isOverdue = isDocumentOverdue(latestDocument);
   const stageInfo = deriveDealStage({
     documents,
     latestDocument,
@@ -448,7 +378,6 @@ function deriveDashboardDeal(
     isDone,
     isOverdue,
     isEmpty: isDone && documents.filter((d) => d.status !== "voided").length === 0,
-    nextActionLabel: getNextActionLabel(latestDocument),
     internalNote: latestNote,
     noteAuthorRole: latestNoteRole,
     docTypeLabel: latestDocument?.doc_type
@@ -553,15 +482,16 @@ export default function HomePage() {
     dealsWithRelations: DealWithRelations[],
     lineItemsByDoc: Map<string, DocumentLineItem[]>,
     billingRefs: Map<string, BillingRef>,
+    lineItemsLoaded = false,
   ): DashboardDeal[] {
     const heldDocIds = new Set<string>();
     const invoiceIdsInBillingNote = new Set<string>();
     for (const [docId, ref] of billingRefs) {
       if (ref.kind === "billing_note") {
-        heldDocIds.add(docId);
         // Only an active billing note takes over its invoice; a draft note is
         // not a collection document, so its invoice stays counted directly.
         if (ref.invoiceStatus !== "draft" && ref.invoiceStatus !== "voided") {
+          heldDocIds.add(docId);
           invoiceIdsInBillingNote.add(docId);
         }
       }
@@ -572,7 +502,9 @@ export default function HomePage() {
         ...deal,
         documents: (deal.documents || []).map((doc) => ({
           ...doc,
-          line_items: lineItemsByDoc.get(doc.id) || [],
+          // Until the enrichment pass supplies line items, leave them unknown
+          // (undefined) so coverage-aware completion stays conservative.
+          line_items: lineItemsLoaded ? lineItemsByDoc.get(doc.id) || [] : undefined,
         })),
       }))
       .map((deal) => deriveDashboardDeal(deal, heldDocIds, invoiceIdsInBillingNote));
@@ -659,8 +591,10 @@ export default function HomePage() {
 
       const dealsWithRelations = (data || []) as unknown as DealWithRelations[];
       if (dashboardRequestId.current !== requestId) return;
-      // Fast path: paint list + summaries without heavies.
-      setDeals(buildDashboardDeals(dealsWithRelations, new Map(), new Map()));
+      // Fast path: paint list + summaries without heavies. Line items stay
+      // unknown (undefined) until enrichment so coverage-aware completion is
+      // conservative on the first paint.
+      setDeals(buildDashboardDeals(dealsWithRelations, new Map(), new Map(), false));
       setLoading(false);
       setRefreshing(false);
 
@@ -691,11 +625,13 @@ export default function HomePage() {
           current.push(item);
           lineItemsByDoc.set(item.document_id, current);
         }
+        const lineItemsLoaded = !(lineItemsRes as { error?: unknown }).error;
         setDeals(
           buildDashboardDeals(
             dealsWithRelations,
             lineItemsByDoc,
             billingRefs as Map<string, BillingRef>,
+            lineItemsLoaded,
           ),
         );
       } catch {
