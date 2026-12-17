@@ -4082,7 +4082,6 @@ describe("transactional workflow RPCs", () => {
               },
             ]),
           ],
-          itemIdBySourceLine: mode === "detail" ? { [dnLine.id]: item.id } : undefined,
         }) as any[];
 
         const { data, error } = await client.rpc("create_invoice_from_sources", {
@@ -4252,6 +4251,93 @@ describe("transactional workflow RPCs", () => {
           .eq("document_id", ctx.invoiceId)
           .eq("movement_type", "return_in");
         expect(restores).toHaveLength(1);
+      } finally {
+        await ctx.resetTrigger();
+      }
+    });
+
+    it("restores stock on unlink and re-bills the same DN without double deduction", async () => {
+      const ctx = await setupLinkedInvoice({ quantity: 5 });
+      try {
+        expect((await getDocumentAdmin(ctx.invoiceId)).status).toBe("sent");
+        expect((await getDocumentAdmin(ctx.dn.id)).status).toBe("converted");
+        expect((await getDocumentAdmin(ctx.qt.id)).status).toBe("converted");
+        expect(Number((await getItem(ctx.item.id)).stock_count)).toBe(95);
+        expect(await getStockMovements(ctx.invoiceId, "auto_out")).toHaveLength(1);
+
+        const unlinked = await client.rpc("unlink_invoice_delivery_notes", {
+          p_invoice_id: ctx.invoiceId,
+          p_user_id: getTestUserId(),
+          p_delivery_note_ids: [ctx.dn.id],
+        });
+        expect(unlinked.error).toBeNull();
+        expect((unlinked.data as any).status).toBe("voided");
+        expect((unlinked.data as any).restored_stock_movements).toBe(1);
+        expect(Number((await getItem(ctx.item.id)).stock_count)).toBe(100);
+        expect((await getDocumentAdmin(ctx.dn.id)).status).toBe("sent");
+        expect((await getDocumentAdmin(ctx.qt.id)).status).toBe("sent");
+        const { data: oldLinks } = await client
+          .from("invoice_delivery_notes")
+          .select("released_at")
+          .eq("invoice_id", ctx.invoiceId);
+        expect(oldLinks).toHaveLength(1);
+        expect(oldLinks![0].released_at).not.toBeNull();
+
+        // Re-bill the same DN through the real builder payload; the RPC must
+        // derive item_id/base_quantity from the DN line server-side.
+        const p_lines = buildPayload({
+          mode: "detail",
+          sources: [
+            buildSource(ctx.dn, [
+              {
+                id: ctx.dnLine.id,
+                item_name: "Widget",
+                item_type: "product",
+                unit: "piece",
+                unit_price: 100,
+                quantity: 5,
+                source_quantity: 5,
+                source_unit_price: 100,
+              },
+            ]),
+          ],
+        });
+        const rebilled = await client.rpc("create_invoice_from_sources", {
+          p_user_id: getTestUserId(),
+          p_document: {
+            doc_type: "invoice",
+            status: "sent",
+            customer_id: ctx.cust.id,
+            deal_id: ctx.deal.id,
+            doc_number: docNum("INV"),
+            issue_date: today(),
+          },
+          p_lines,
+          p_source_ids: [ctx.dn.id],
+        });
+        expect(rebilled.error).toBeNull();
+        const newRecord = Array.isArray(rebilled.data) ? rebilled.data[0] : rebilled.data;
+        expect(newRecord.document_id).not.toBe(ctx.invoiceId);
+
+        // Stock deducted exactly once across both invoices: 100 -> 95, not 90.
+        expect(Number((await getItem(ctx.item.id)).stock_count)).toBe(95);
+        const newOut = await getStockMovements(newRecord.document_id, "auto_out");
+        expect(newOut).toHaveLength(1);
+        expect(newOut[0].movement_type).toBe("auto_out");
+        expect(Number(newOut[0].qty_base)).toBe(-5);
+        expect((await getDocumentAdmin(newRecord.document_id)).status).toBe("sent");
+        expect((await getDocumentAdmin(ctx.dn.id)).status).toBe("converted");
+        expect((await getDocumentAdmin(ctx.qt.id)).status).toBe("converted");
+
+        // The old link stays released; the new invoice has the one active link.
+        const { data: allLinks } = await client
+          .from("invoice_delivery_notes")
+          .select("invoice_id, delivery_note_id, released_at")
+          .eq("delivery_note_id", ctx.dn.id);
+        const activeLinks = (allLinks || []).filter((link: any) => link.released_at === null);
+        expect(activeLinks).toHaveLength(1);
+        expect(activeLinks[0].invoice_id).toBe(newRecord.document_id);
+        expect(activeLinks[0].delivery_note_id).toBe(ctx.dn.id);
       } finally {
         await ctx.resetTrigger();
       }

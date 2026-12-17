@@ -2,7 +2,9 @@
 -- READ-ONLY AUDIT — source invoices that missed stock deduction
 -- and pre-fix source invoice lines with null item_id.
 --
--- Run manually in the Supabase SQL editor AFTER reviewing/applying
+-- Run manually in the Supabase SQL editor AFTER applying (in order)
+-- `sql/20261216_fix_invoice_source_coverage.sql`,
+-- `sql/20261218_fix_quotation_cascade_coverage.sql`, and reviewing/applying
 -- `sql/20261217_fix_source_invoice_stock.sql`. This file contains SELECT
 -- statements only; it writes NOTHING and never changes stock.
 --

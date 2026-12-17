@@ -29,11 +29,14 @@
 --
 -- WHAT THIS MIGRATION DOES
 --   1. `create_invoice_from_sources` — same signature / result shape / ACL.
---      The complete Phase 1 (20261216_fix_invoice_source_coverage.sql) body
---      is preserved verbatim (coverage, continuation, reference attestation,
---      sorted source locks, over-billing guards, deal/cross-deal logic,
---      `dn_so_header` snapshot, zero-line behaviour, cascade), with only the
---      document_line_items INSERT derivation changed:
+--      The complete current body from Phase 1
+--      (`20261216_fix_invoice_source_coverage.sql`) as carried forward by
+--      Phase 4A (`20261218_fix_quotation_cascade_coverage.sql`, fixed
+--      quotation cascade coverage included) is preserved verbatim — sorted
+--      source locks, coverage/continuation, reference attestation, over-billing
+--      guards, deal/cross-deal logic, `dn_so_header` snapshot, zero-line
+--      behaviour, cascade, stock call — with only the document_line_items
+--      INSERT derivation changed:
 --        • For a row with `source_line_item_id` set, `item_id` is resolved
 --          from the referenced source line (`document_line_items` where
 --          `id = source_line_item_id AND document_id = source_document_id`)
@@ -114,11 +117,33 @@
 --          converted-unit source invoice return the right base quantity.
 --
 -- APPLICATION ORDER / NOTES
---   Requires Phase 1 `sql/20261216_fix_invoice_source_coverage.sql` and the
---   latest `sql/20260903_po_task_propagation.sql` bodies to be live.
---   1. Run THIS whole file manually in the Supabase SQL editor (manual-apply
+--   Requires the Phase 1 body
+--   `sql/20261216_fix_invoice_source_coverage.sql`, the Phase 4A latest body
+--   `sql/20261218_fix_quotation_cascade_coverage.sql`, and the latest
+--   `sql/20260903_po_task_propagation.sql` bodies to be live.
+--   1. Apply manually in this order in the Supabase SQL editor (manual-apply
 --      convention; no automatic migration runner). Do not run integration
---      test suites against production; use a throwaway workspace.
+--      test suites against production; use a throwaway workspace:
+--        a. `sql/20261216_fix_invoice_source_coverage.sql` (Phase 1:
+--           coverage, revert, reference guards).
+--        b. `sql/20261218_fix_quotation_cascade_coverage.sql` (Phase 4A:
+--           replaces create + revert from the Phase 1 body with the fixed
+--           quotation cascade coverage).
+--        c. THIS file `sql/20261217_fix_source_invoice_stock.sql`: replaces
+--           `create_invoice_from_sources` from the Phase 4A body plus ONLY
+--           the Phase 2 line-insert derivation above, and defines
+--           `deduct_stock_for_document`, `return_stock_for_credit_note`,
+--           `save_adjustment_note`. It does NOT touch `revert_invoice_sources`
+--           (remains 4A), so applying later than 4A is required.
+--        d. Phase 5A / 5B and other migrations are independent and may be
+--           applied in any order relative to this file:
+--           `sql/20261217_billing_note_atomic_links.sql`,
+--           `sql/20261218_fix_deal_unlink_transactional.sql`.
+--        e. Read-only audits after the relevant forwards:
+--           `sql/20261216_audit_false_converted_sources.sql`,
+--           `sql/20261217_audit_sent_but_covered_sources.sql`,
+--           `sql/20261217_audit_source_invoice_stock.sql`,
+--           `sql/20261218_audit_unlink_invoice_issues.sql`.
 --   2. The server-side derivation works with the current Phase 1 client
 --      (which sends `item_id: null` for source/manual rows), so the SQL can
 --      be applied before or after deploying the updated client. Deploy the
@@ -134,14 +159,23 @@
 --      owner approval as a separate script.
 --
 -- ROLLBACK ORDER
---   1. Run `sql/20261217_fix_source_invoice_stock_ROLLBACK.sql` to restore
---      the exact prior Phase 1 `create_invoice_from_sources`, the original
+--   1. Run `sql/20261217_fix_source_invoice_stock_ROLLBACK.sql` FIRST: it
+--      restores the exact latest prior bodies — `create_invoice_from_sources`
+--      from Phase 4A (`20261218_fix_quotation_cascade_coverage.sql`, i.e.
+--      Phase 1 + fixed cascade coverage), the original
 --      `deduct_stock_for_document`, and the latest prior
---      `return_stock_for_credit_note` / `save_adjustment_note` bodies and
---      grants. This also removes the new server-side derivation and stock
---      guards; roll back the deployed client if needed.
---   2. Function rollback does NOT undo stock movements or line fields
---      already written by the fixed functions. Review the audit first.
+--      `return_stock_for_credit_note` / `save_adjustment_note` — plus grants.
+--      This removes the Phase 2 derivation and stock guards while leaving the
+--      Phase 4A cascade fix in place.
+--   2. Only AFTER step 1, if also rolling back Phase 4A, run
+--      `sql/20261218_fix_quotation_cascade_coverage_ROLLBACK.sql` (restores
+--      the Phase 1 create/revert bodies). NEVER run the 4A cascade rollback
+--      before this Phase 2 rollback: it would replace the cascade-fixed
+--      create with the older Phase 1 body and lose the Phase 4A cascade fix;
+--      re-applying Phase 2 afterwards would start from the wrong base.
+--   3. Phase 5A/5B rollback scripts are independent. Function rollback does
+--      NOT undo stock movements or line fields already written by the fixed
+--      functions. Review the audit first.
 --
 -- KNOWN LIMITATIONS / CLIENT DIVERGENCE
 --   1. Reference-mode credit notes: reference invoice rows are single
@@ -881,7 +915,14 @@ begin
       and d.user_id = p_user_id;
   end loop;
 
-  -- Cascade: a quotation whose delivery notes are ALL converted is done.
+  -- Cascade: a quotation is done only when ALL of its delivery notes are
+  -- converted AND the quotation itself is covered: every positive-quantity
+  -- quotation line is fully covered by active (non-voided, non-draft)
+  -- invoice detail/reference lines and/or eligible (non-voided sent,
+  -- converted, overdue) delivery-note lines. Direct and delivered quantities
+  -- are summed and clamped at the quoted quantity; zero-quantity lines need
+  -- no billing. A positive active reference-mode invoice row covers the
+  -- whole quotation.
   for v_qt_id in
     select distinct d.converted_from_id
     from public.documents d
@@ -900,6 +941,45 @@ begin
         and dn.doc_type = 'delivery_note'
         and dn.converted_from_id = v_qt_id
         and dn.status <> 'converted'
+    ) and (
+      exists (
+        select 1
+        from public.document_line_items li
+        join public.documents d on d.id = li.document_id
+        where li.source_document_id = v_qt_id
+          and li.source_line_item_id is null
+          and coalesce(li.quantity, 0) > 0
+          and d.doc_type = 'invoice'
+          and d.status not in ('voided', 'draft')
+      )
+      or not exists (
+        select 1
+        from public.document_line_items src
+        where src.document_id = v_qt_id
+          and coalesce(src.quantity, 0) > 0.000000001
+          and (
+            (
+              select coalesce(sum(greatest(coalesce(li.quantity, 0), 0)), 0)
+              from public.document_line_items li
+              join public.documents d on d.id = li.document_id
+              where li.source_document_id = v_qt_id
+                and li.source_line_item_id = src.id
+                and d.doc_type = 'invoice'
+                and d.status not in ('voided', 'draft')
+            )
+            +
+            (
+              select coalesce(sum(greatest(coalesce(dnl.quantity, 0), 0)), 0)
+              from public.document_line_items dnl
+              join public.documents dn on dn.id = dnl.document_id
+              where dnl.source_document_id = v_qt_id
+                and dnl.source_line_item_id = src.id
+                and dn.user_id = p_user_id
+                and dn.doc_type = 'delivery_note'
+                and dn.status in ('sent', 'converted', 'overdue')
+            )
+          ) < coalesce(src.quantity, 0) - 0.000000001
+      )
     ) then
       update public.documents
       set status = 'converted'

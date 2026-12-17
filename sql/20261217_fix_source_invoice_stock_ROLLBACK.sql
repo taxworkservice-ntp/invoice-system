@@ -5,7 +5,8 @@
 --   - public.deduct_stock_for_document(uuid, uuid)
 --       from supabase/migrations/20260830141000_transactional_invoice_from_sources.sql:9-134
 --   - public.create_invoice_from_sources(uuid, jsonb, jsonb, uuid[])
---       from sql/20261216_fix_invoice_source_coverage.sql:112-496 (Phase 1)
+--       from sql/20261218_fix_quotation_cascade_coverage.sql:36-466
+--       (Phase 4A latest: Phase 1 body + fixed quotation cascade coverage)
 --   - public.return_stock_for_credit_note(uuid, uuid)
 --       from supabase/migrations/20260830143000_save_adjustment_note_rpc.sql:8-80
 --   - public.save_adjustment_note(uuid, jsonb, jsonb)
@@ -22,15 +23,33 @@
 --     and return_stock_for_credit_note.
 --
 -- APPLY / ROLLBACK ORDER
---   1. Run this whole file manually in the Supabase SQL editor.
---   2. Optionally roll back the deployed client (CreditNoteForm
---      base_quantity payload and baseQuantityState/applyQuantityChange
---      helpers). Older SQL safely ignores the extra client field.
---   3. Function rollback does NOT undo stock_movements or invoice line
---      item_id/base_quantity values already written by the forward
---      migration. Review sql/20261217_audit_source_invoice_stock.sql
---      before running; any data correction needs a separate owner-approved
---      script.
+--   Forward order (manual Supabase SQL editor):
+--     1. sql/20261216_fix_invoice_source_coverage.sql (Phase 1)
+--     2. sql/20261218_fix_quotation_cascade_coverage.sql (Phase 4A latest
+--        create/revert base)
+--     3. sql/20261217_fix_source_invoice_stock.sql (Phase 2: this forward)
+--     4. Phase 5A/5B and other migrations are independent, in particular
+--        sql/20261217_billing_note_atomic_links.sql and
+--        sql/20261218_fix_deal_unlink_transactional.sql; read-only audits run
+--        after the relevant forwards.
+--   Rollback order:
+--     1. Run THIS whole file manually FIRST. It restores the Phase 4A
+--        cascade-fixed create_invoice_from_sources plus the original
+--        deduct/return/save bodies — leaving Phase 4A active.
+--     2. Only AFTER this rollback, if also rolling back Phase 4A, run
+--        sql/20261218_fix_quotation_cascade_coverage_ROLLBACK.sql. NEVER run
+--        the 4A rollback before this Phase 2 rollback: doing so would
+--        replace create_invoice_from_sources with the older Phase 1 body and
+--        drop the fixed quotation cascade coverage.
+--     3. Phase 5A/5B rollbacks are independent. Optionally roll back the
+--        deployed client (CreditNoteForm base_quantity payload and
+--        baseQuantityState/applyQuantityChange helpers); older SQL safely
+--        ignores the extra client field.
+--     4. Function rollback does NOT undo stock_movements or invoice line
+--        item_id/base_quantity values already written by the forward
+--        migration. Review sql/20261217_audit_source_invoice_stock.sql
+--        before running; any data correction needs a separate owner-approved
+--        script.
 -- ============================================================
 
 create or replace function public.deduct_stock_for_document(
@@ -508,7 +527,14 @@ begin
       and d.user_id = p_user_id;
   end loop;
 
-  -- Cascade: a quotation whose delivery notes are ALL converted is done.
+  -- Cascade: a quotation is done only when ALL of its delivery notes are
+  -- converted AND the quotation itself is covered: every positive-quantity
+  -- quotation line is fully covered by active (non-voided, non-draft)
+  -- invoice detail/reference lines and/or eligible (non-voided sent,
+  -- converted, overdue) delivery-note lines. Direct and delivered quantities
+  -- are summed and clamped at the quoted quantity; zero-quantity lines need
+  -- no billing. A positive active reference-mode invoice row covers the
+  -- whole quotation.
   for v_qt_id in
     select distinct d.converted_from_id
     from public.documents d
@@ -527,6 +553,45 @@ begin
         and dn.doc_type = 'delivery_note'
         and dn.converted_from_id = v_qt_id
         and dn.status <> 'converted'
+    ) and (
+      exists (
+        select 1
+        from public.document_line_items li
+        join public.documents d on d.id = li.document_id
+        where li.source_document_id = v_qt_id
+          and li.source_line_item_id is null
+          and coalesce(li.quantity, 0) > 0
+          and d.doc_type = 'invoice'
+          and d.status not in ('voided', 'draft')
+      )
+      or not exists (
+        select 1
+        from public.document_line_items src
+        where src.document_id = v_qt_id
+          and coalesce(src.quantity, 0) > 0.000000001
+          and (
+            (
+              select coalesce(sum(greatest(coalesce(li.quantity, 0), 0)), 0)
+              from public.document_line_items li
+              join public.documents d on d.id = li.document_id
+              where li.source_document_id = v_qt_id
+                and li.source_line_item_id = src.id
+                and d.doc_type = 'invoice'
+                and d.status not in ('voided', 'draft')
+            )
+            +
+            (
+              select coalesce(sum(greatest(coalesce(dnl.quantity, 0), 0)), 0)
+              from public.document_line_items dnl
+              join public.documents dn on dn.id = dnl.document_id
+              where dnl.source_document_id = v_qt_id
+                and dnl.source_line_item_id = src.id
+                and dn.user_id = p_user_id
+                and dn.doc_type = 'delivery_note'
+                and dn.status in ('sent', 'converted', 'overdue')
+            )
+          ) < coalesce(src.quantity, 0) - 0.000000001
+      )
     ) then
       update public.documents
       set status = 'converted'
