@@ -2300,7 +2300,7 @@ export function DeliveryNoteFromQuotationForm({
                 </div>
                 <div className="flex items-start justify-between gap-3 px-3 py-2.5">
                   <div className="min-w-0">
-                    <div className="text-label text-ink-500">รูปแบบใบส่งของ</div>
+                    <div className="text-label text-ink-500">การพิมพ์ใบส่งของ</div>
                     <div className="mt-0.5 text-body font-medium text-ink-900">
                       {amountDisplay ? (
                         amountDisplayTitle
@@ -2312,7 +2312,7 @@ export function DeliveryNoteFromQuotationForm({
                   <button
                     type="button"
                     onClick={() => goToStep(3)}
-                    aria-label="แก้ไขรูปแบบใบส่งของ"
+                    aria-label="แก้ไขการพิมพ์ใบส่งของ"
                     className="min-h-11 rounded-control px-2 py-1 text-label font-medium text-primary-deep hover:bg-primary-soft md:min-h-0"
                   >
                     แก้ไข

@@ -20,9 +20,9 @@ export interface DnWizardStepMeta {
 }
 
 export const DN_WIZARD_STEPS: readonly DnWizardStepMeta[] = [
-  { step: 1, key: "who-when", name: "ใครและเมื่อไร" },
-  { step: 2, key: "items", name: "ส่งอะไร" },
-  { step: 3, key: "print", name: "รูปแบบใบส่งของ" },
+  { step: 1, key: "who-when", name: "ลูกค้าและวันที่ส่ง" },
+  { step: 2, key: "items", name: "รายการส่งของ" },
+  { step: 3, key: "print", name: "การพิมพ์ใบส่งของ" },
   { step: 4, key: "review", name: "ตรวจสอบและบันทึก" },
 ] as const;
 

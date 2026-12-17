@@ -101,8 +101,11 @@ test.describe("delivery note from quotation — sell by carton", () => {
         editor.getByRole("button", { name: "ประวัติราคาขาย" }),
       ).toBeVisible();
 
-      // Carton/unit control lives in the collapsible details section.
-      await editor.getByRole("button", { name: /รายละเอียดเพิ่มเติม/ }).click();
+      // Carton/unit control lives in the details section, which auto-expands
+      // because this line's catalog item has carton details.
+      await expect(
+        editor.getByRole("button", { name: /รายละเอียดเพิ่มเติม/ }),
+      ).toHaveAttribute("aria-expanded", "true");
       await editor.getByRole("button", { name: "ขายเป็น ลัง" }).click();
       await expect(editor.getByText("1 ลัง = 12 ชิ้น")).toBeVisible();
 

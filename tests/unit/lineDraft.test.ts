@@ -3,6 +3,8 @@ import {
   focusDomId,
   focusLineInput,
   focusLineRow,
+  hasDnLineExtraDetails,
+  itemHasDnJobDetails,
   moveLine,
   removeLine,
 } from "../../src/lib/lineDraft";
@@ -45,6 +47,101 @@ describe("removeLine", () => {
 
   it("is a no-op for an unknown id", () => {
     expect(removeLine(rows("a"), "zzz").map((r) => r.id)).toEqual(["a"]);
+  });
+});
+
+describe("hasDnLineExtraDetails", () => {
+  const emptyLine = { line_note: "", hide_amounts_on_print: false };
+  const plainItem = {
+    item_type: "product",
+    has_job_details: false,
+    carton_unit: null,
+    qty_per_carton: null,
+  };
+
+  it("treats a catalog item with carton control as having details", () => {
+    expect(
+      hasDnLineExtraDetails({
+        catalogItem: { ...plainItem, carton_unit: "ลัง", qty_per_carton: 12 },
+        line: emptyLine,
+      }),
+    ).toBe(true);
+    expect(
+      hasDnLineExtraDetails({
+        catalogItem: { ...plainItem, carton_unit: "ลัง", qty_per_carton: 0 },
+        line: emptyLine,
+      }),
+    ).toBe(false);
+  });
+
+  it("treats a service job-details item as having details only when enabled", () => {
+    const serviceItem = {
+      ...plainItem,
+      item_type: "service",
+      has_job_details: true,
+    };
+    expect(
+      hasDnLineExtraDetails({
+        catalogItem: serviceItem,
+        jobDetailsFeatureEnabled: true,
+        line: emptyLine,
+      }),
+    ).toBe(true);
+    expect(itemHasDnJobDetails(serviceItem, true)).toBe(true);
+    expect(itemHasDnJobDetails(serviceItem, false)).toBe(false);
+    expect(
+      hasDnLineExtraDetails({
+        catalogItem: serviceItem,
+        jobDetailsFeatureEnabled: false,
+        line: emptyLine,
+      }),
+    ).toBe(false);
+    // A product flagged with job details is not the Form B service path.
+    expect(
+      hasDnLineExtraDetails({
+        catalogItem: { ...plainItem, has_job_details: true },
+        jobDetailsFeatureEnabled: true,
+        line: emptyLine,
+      }),
+    ).toBe(false);
+  });
+
+  it("treats an existing note or the hide-amounts flag as details", () => {
+    expect(
+      hasDnLineExtraDetails({ catalogItem: plainItem, line: { line_note: "ส่งเช้า" } }),
+    ).toBe(true);
+    expect(
+      hasDnLineExtraDetails({
+        catalogItem: plainItem,
+        line: { ...emptyLine, hide_amounts_on_print: true },
+      }),
+    ).toBe(true);
+    expect(
+      hasDnLineExtraDetails({ catalogItem: plainItem, line: { line_note: "   " } }),
+    ).toBe(false);
+  });
+
+  it("treats explicit form-specific extra content as details", () => {
+    expect(
+      hasDnLineExtraDetails({
+        catalogItem: plainItem,
+        line: emptyLine,
+        hasExtraDetails: true,
+      }),
+    ).toBe(true);
+  });
+
+  it("leaves a plain empty line collapsed by default", () => {
+    expect(
+      hasDnLineExtraDetails({
+        catalogItem: plainItem,
+        line: emptyLine,
+        hasExtraDetails: false,
+      }),
+    ).toBe(false);
+    expect(
+      hasDnLineExtraDetails({ catalogItem: null, line: emptyLine }),
+    ).toBe(false);
   });
 });
 

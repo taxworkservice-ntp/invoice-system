@@ -82,3 +82,63 @@ export function moveLine<T extends { id: string }>(
 export function removeLine<T extends { id: string }>(lines: T[], id: string): T[] {
   return lines.filter((line) => line.id !== id);
 }
+
+/**
+ * What the delivery-note line editor needs from a catalog item to know whether
+ * its detail panel has anything to show (carton control or service job details).
+ */
+export interface DnLineDetailsCatalogItem {
+  item_type?: string | null;
+  has_job_details?: boolean | null;
+  carton_unit?: string | null;
+  qty_per_carton?: number | null;
+}
+
+/** The line fields that count as existing detail content. */
+export interface DnLineDetailsLine {
+  line_note?: string | null;
+  hide_amounts_on_print?: boolean | null;
+}
+
+/**
+ * Form B job-details block is shown only for an enabled workspace, a service
+ * item, and an item flagged for job details. Shared with the line-options
+ * renderer so the auto-open rule can never drift from what is rendered.
+ */
+export function itemHasDnJobDetails(
+  catalogItem: DnLineDetailsCatalogItem | null | undefined,
+  jobDetailsFeatureEnabled: boolean,
+): boolean {
+  return Boolean(
+    jobDetailsFeatureEnabled &&
+      catalogItem?.item_type === "service" &&
+      catalogItem.has_job_details,
+  );
+}
+
+/**
+ * True when the DN line editor's "รายละเอียดเพิ่มเติม" panel has real content:
+ * a carton/unit control, the Form B job-details section, other form-specific
+ * extra content, an existing note, or the hide-amounts flag already set.
+ */
+export function hasDnLineExtraDetails({
+  catalogItem = null,
+  jobDetailsFeatureEnabled = false,
+  line,
+  hasExtraDetails = false,
+}: {
+  catalogItem?: DnLineDetailsCatalogItem | null;
+  jobDetailsFeatureEnabled?: boolean;
+  line: DnLineDetailsLine;
+  hasExtraDetails?: boolean;
+}): boolean {
+  const hasCartonControl =
+    Boolean(catalogItem?.carton_unit) && Number(catalogItem?.qty_per_carton) > 0;
+  return (
+    hasCartonControl ||
+    itemHasDnJobDetails(catalogItem, jobDetailsFeatureEnabled) ||
+    hasExtraDetails ||
+    Boolean(line.line_note?.trim()) ||
+    Boolean(line.hide_amounts_on_print)
+  );
+}

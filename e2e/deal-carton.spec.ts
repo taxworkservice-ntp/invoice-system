@@ -58,8 +58,11 @@ test.describe("deal form — carton line", () => {
       // the carton option.
       await page.getByRole("listitem").filter({ hasText: itemName }).first().click();
 
-      // Carton/unit control lives in the collapsible details section.
-      await editor.getByRole("button", { name: /รายละเอียดเพิ่มเติม/ }).click();
+      // Picking a catalog item with carton details auto-expands the details
+      // section, which holds the carton/unit control.
+      await expect(
+        editor.getByRole("button", { name: /รายละเอียดเพิ่มเติม/ }),
+      ).toHaveAttribute("aria-expanded", "true");
       await expect(editor.getByText("1 ลัง = 12 ชิ้น")).toBeVisible();
       await expect(editor.getByText(/คงเหลือ 5 ลัง/)).toBeVisible();
 

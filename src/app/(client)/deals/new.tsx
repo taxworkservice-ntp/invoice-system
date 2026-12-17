@@ -94,6 +94,7 @@ import {
   focusDomId,
   focusLineInput,
   focusLineRow,
+  itemHasDnJobDetails,
   moveLine,
   refocusLineInput,
   removeLine,
@@ -380,8 +381,7 @@ function applyCatalogItemToLine(
   jobDetailsFeatureEnabled: boolean,
 ): LineItemForm {
   const unit = catalogItem.base_unit;
-  const hasJobDetails =
-    jobDetailsFeatureEnabled && catalogItem.item_type === "service" && catalogItem.has_job_details;
+  const hasJobDetails = itemHasDnJobDetails(catalogItem, jobDetailsFeatureEnabled);
   return {
     ...lineItem,
     item_name: catalogItem.name,
@@ -1772,14 +1772,19 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
    * thing: the editor already owns name/qty/unit/price/discount/note, price
    * review and carton units.
    */
+  /** True when the line's catalog item shows Form B's job-details section. */
+  const dnLineHasJobDetailsUi = (item: LineItemForm): boolean => {
+    const matchedItem = item.item_id
+      ? items.find((catalogItem) => catalogItem.id === item.item_id)
+      : null;
+    return itemHasDnJobDetails(matchedItem, jobDetailsFeatureEnabled);
+  };
+
   const renderLineOptions = (item: LineItemForm): React.ReactNode => {
     const matchedItem = item.item_id
       ? items.find((catalogItem) => catalogItem.id === item.item_id)
       : null;
-    const jobDetailsEnabled =
-      jobDetailsFeatureEnabled &&
-      matchedItem?.item_type === "service" &&
-      matchedItem.has_job_details;
+    const jobDetailsEnabled = dnLineHasJobDetailsUi(item);
     const jobDetailFields = matchedItem?.id
       ? serviceJobDetailFields[matchedItem.id] || DEFAULT_JOB_DETAIL_FIELDS
       : DEFAULT_JOB_DETAIL_FIELDS;
@@ -3218,6 +3223,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                       : undefined
                   }
                   extra={editingLine ? renderLineOptions(editingLine) : null}
+                  hasExtraDetails={editingLine ? dnLineHasJobDetailsUi(editingLine) : false}
                   priceHint={editingLine ? renderPriceHint(editingLine) : null}
                   onPatch={(patch) => {
                     if (!editingLine) return;
@@ -3412,7 +3418,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                   </div>
                   <div className="flex items-start justify-between gap-3 px-3 py-2.5">
                     <div className="min-w-0">
-                      <div className="text-label text-ink-500">รูปแบบใบส่งของ</div>
+                      <div className="text-label text-ink-500">การพิมพ์ใบส่งของ</div>
                       <div className="mt-0.5 text-body font-medium text-ink-900">
                         {amountDisplay ? (
                           dnAmountTitle
@@ -3424,7 +3430,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                     <button
                       type="button"
                       onClick={() => goToDnStep(3)}
-                      aria-label="แก้ไขรูปแบบใบส่งของ"
+                      aria-label="แก้ไขการพิมพ์ใบส่งของ"
                       className="min-h-11 shrink-0 rounded-control px-2 py-1 text-label font-medium text-primary-deep hover:bg-primary-soft md:min-h-0"
                     >
                       แก้ไข

@@ -39,19 +39,19 @@ describe("delivery-note wizard steps", () => {
     expect(DN_WIZARD_TOTAL_STEPS).toBe(4);
     expect(DN_WIZARD_STEPS.map((s) => s.step)).toEqual([1, 2, 3, 4]);
     expect(DN_WIZARD_STEPS.map((s) => s.name)).toEqual([
-      "ใครและเมื่อไร",
-      "ส่งอะไร",
-      "รูปแบบใบส่งของ",
+      "ลูกค้าและวันที่ส่ง",
+      "รายการส่งของ",
+      "การพิมพ์ใบส่งของ",
       "ตรวจสอบและบันทึก",
     ]);
   });
 
   it("renders the exact compact header caption", () => {
-    expect(dnWizardStepLabel(1)).toBe("ขั้นที่ 1 จาก 4 · ใครและเมื่อไร");
-    expect(dnWizardStepLabel(3)).toBe("ขั้นที่ 3 จาก 4 · รูปแบบใบส่งของ");
+    expect(dnWizardStepLabel(1)).toBe("ขั้นที่ 1 จาก 4 · ลูกค้าและวันที่ส่ง");
+    expect(dnWizardStepLabel(3)).toBe("ขั้นที่ 3 จาก 4 · การพิมพ์ใบส่งของ");
     expect(dnWizardStepLabel(4)).toBe("ขั้นที่ 4 จาก 4 · ตรวจสอบและบันทึก");
     expect(dnWizardStepMeta(2).key).toBe("items");
-    expect(dnWizardStepName(2)).toBe("ส่งอะไร");
+    expect(dnWizardStepName(2)).toBe("รายการส่งของ");
   });
 
   it("clamps back/next at the ends", () => {
