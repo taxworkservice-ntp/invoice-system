@@ -3,9 +3,10 @@ import { useNavigate } from "react-router-dom";
 import { RefreshCw, Search } from "lucide-react";
 import { isRefSummaryLine } from "../../lib/refSummary";
 import { computeDealFinancialSummary } from "../../lib/dealFinancials";
-import { isDocumentOverdue, pickAmountDocument } from "../../lib/dealStatus";
+import { pickAmountDocument } from "../../lib/dealStatus";
 import {
   getMostUrgentDocument,
+  getOverdueDocument,
   isDashboardDealDone,
   isDealWorkflowComplete,
 } from "../../lib/dealNextStep";
@@ -299,7 +300,9 @@ function deriveDashboardDeal(
   const amountDocument = getAmountDocument(documents);
   const paidAt = getCompletedAt(documents);
   const isDone = isDealDone(documents, billingHeldIds);
-  const isOverdue = isDocumentOverdue(latestDocument);
+  // Coverage-aware overdue: a resolved `sent` source with a past due date
+  // must not mark the deal overdue when no other document is collectible.
+  const isOverdue = getOverdueDocument(documents) !== null;
   const stageInfo = deriveDealStage({
     documents,
     latestDocument,
@@ -503,7 +506,10 @@ export default function HomePage() {
         documents: (deal.documents || []).map((doc) => ({
           ...doc,
           // Until the enrichment pass supplies line items, leave them unknown
-          // (undefined) so coverage-aware completion stays conservative.
+          // (undefined) so coverage-aware completion stays conservative. A
+          // fully billed sent source may briefly paint active until then; a
+          // converted source resolves by status; if enrichment errors, unknown
+          // stays conservative (known limitation, no automatic retry).
           line_items: lineItemsLoaded ? lineItemsByDoc.get(doc.id) || [] : undefined,
         })),
       }))

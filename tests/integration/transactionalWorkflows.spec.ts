@@ -823,8 +823,8 @@ describe("transactional workflow RPCs", () => {
           item_type: "product",
           unit: "piece",
           unit_price: 100,
-          quantity: 6,
-          line_total: 600,
+          quantity: 10,
+          line_total: 1000,
           source_document_id: qt.id,
           source_line_item_id: qtLine.id,
           sort_order: 0,
@@ -852,8 +852,8 @@ describe("transactional workflow RPCs", () => {
                 item_type: dnLine.item_type,
                 unit: dnLine.unit,
                 unit_price: 100,
-                quantity: 6,
-                source_quantity: 6,
+                quantity: 10,
+                source_quantity: 10,
               },
             ]),
           ],
@@ -955,6 +955,72 @@ describe("transactional workflow RPCs", () => {
       expect(second.error).toBeNull();
       expect((await getDocumentAdmin(dn.id)).status).toBe("converted");
       expect((await getDocumentAdmin(qt.id)).status).toBe("converted");
+    });
+
+    it("does not cascade-convert a quotation when a fully billed DN covers only part of the quote", async () => {
+      const { cust, deal, qt, qtLine } = await setupSentQuotation();
+      const dn = await createDocument({
+        id: uid(),
+        deal_id: deal.id,
+        customer_id: cust.id,
+        doc_type: "delivery_note",
+        doc_number: docNum("DN"),
+        status: "sent",
+        issue_date: today(),
+        converted_from_id: qt.id,
+      });
+      await createLineItems([
+        {
+          document_id: dn.id,
+          user_id: getTestUserId(),
+          item_name: "Widget",
+          item_type: "product",
+          unit: "piece",
+          unit_price: 100,
+          quantity: 4,
+          line_total: 400,
+          sort_order: 0,
+          source_document_id: qt.id,
+          source_line_item_id: qtLine.id,
+        },
+      ]);
+      const dnLine = (await getLineItems(dn.id))[0];
+      const lines = buildPayload({
+        mode: "detail",
+        sources: [
+          buildSource(dn, [
+            {
+              id: dnLine.id,
+              item_name: dnLine.item_name,
+              item_type: dnLine.item_type,
+              unit: dnLine.unit,
+              unit_price: 100,
+              quantity: 4,
+              source_quantity: 4,
+              source_unit_price: 100,
+            },
+          ]),
+        ],
+      }) as any[];
+
+      const created = await client.rpc("create_invoice_from_sources", {
+        p_user_id: getTestUserId(),
+        p_document: {
+          doc_type: "invoice",
+          status: "sent",
+          customer_id: cust.id,
+          deal_id: deal.id,
+          doc_number: docNum("INV"),
+          issue_date: today(),
+        },
+        p_lines: lines,
+        p_source_ids: [dn.id],
+      });
+      expect(created.error).toBeNull();
+      // The DN itself is fully billed, but only 4 of the quotation's 10
+      // units are covered: the fixed cascade must leave the quote `sent`.
+      expect((await getDocumentAdmin(dn.id)).status).toBe("converted");
+      expect((await getDocumentAdmin(qt.id)).status).toBe("sent");
     });
 
     it("rejects reference-mode rows without reference_full_coverage and persists nothing", async () => {
@@ -1900,6 +1966,106 @@ describe("transactional workflow RPCs", () => {
       const record = Array.isArray(created.data) ? created.data[0] : created.data;
       expect((await getDocumentAdmin(dn.id)).status).toBe("converted");
       expect((await getDocumentAdmin(qt.id)).status).toBe("converted");
+
+      const { error: voidError } = await client
+        .from("documents")
+        .update({ status: "voided" })
+        .eq("id", record.document_id);
+      expect(voidError).toBeNull();
+      const { error: revertError } = await client.rpc("revert_invoice_sources", {
+        p_invoice_id: record.document_id,
+        p_user_id: getTestUserId(),
+      });
+      expect(revertError).toBeNull();
+      expect((await getDocumentAdmin(dn.id)).status).toBe("sent");
+      expect((await getDocumentAdmin(qt.id)).status).toBe("sent");
+    });
+
+    it("leaves a quotation sent when a partial-delivery cascade invoice is voided and reverted", async () => {
+      const cust = await createCustomer();
+      const deal = await createDeal(cust.id);
+      const qt = await createDocument({
+        id: uid(),
+        deal_id: deal.id,
+        customer_id: cust.id,
+        doc_type: "quotation",
+        doc_number: docNum("QT"),
+        status: "sent",
+        issue_date: today(),
+      });
+      await createLineItems([
+        {
+          document_id: qt.id,
+          user_id: getTestUserId(),
+          item_name: "Widget",
+          item_type: "product",
+          unit: "piece",
+          unit_price: 100,
+          quantity: 10,
+          line_total: 1000,
+          sort_order: 0,
+        },
+      ]);
+      const qtLine = (await getLineItems(qt.id))[0];
+      const dn = await createDocument({
+        id: uid(),
+        deal_id: deal.id,
+        customer_id: cust.id,
+        doc_type: "delivery_note",
+        doc_number: docNum("DN"),
+        status: "sent",
+        issue_date: today(),
+        converted_from_id: qt.id,
+      });
+      await createLineItems([
+        {
+          document_id: dn.id,
+          user_id: getTestUserId(),
+          item_name: "Widget",
+          item_type: "product",
+          unit: "piece",
+          unit_price: 100,
+          quantity: 4,
+          line_total: 400,
+          sort_order: 0,
+          source_document_id: qt.id,
+          source_line_item_id: qtLine.id,
+        },
+      ]);
+      const dnLine = (await getLineItems(dn.id))[0];
+      const created = await client.rpc("create_invoice_from_sources", {
+        p_user_id: getTestUserId(),
+        p_document: {
+          doc_type: "invoice",
+          status: "sent",
+          customer_id: cust.id,
+          deal_id: deal.id,
+          doc_number: docNum("INV"),
+          issue_date: today(),
+        },
+        p_lines: buildPayload({
+          mode: "detail",
+          sources: [
+            buildSource(dn, [
+              {
+                id: dnLine.id,
+                item_name: dnLine.item_name,
+                item_type: dnLine.item_type,
+                unit: dnLine.unit,
+                unit_price: 100,
+                quantity: 4,
+                source_quantity: 4,
+                source_unit_price: 100,
+              },
+            ]),
+          ],
+        }) as any[],
+        p_source_ids: [dn.id],
+      });
+      expect(created.error).toBeNull();
+      const record = Array.isArray(created.data) ? created.data[0] : created.data;
+      expect((await getDocumentAdmin(dn.id)).status).toBe("converted");
+      expect((await getDocumentAdmin(qt.id)).status).toBe("sent");
 
       const { error: voidError } = await client
         .from("documents")

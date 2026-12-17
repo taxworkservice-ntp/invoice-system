@@ -27,7 +27,11 @@ export interface SourceCoverageState {
 }
 
 const ACTIVE_DN_STATUSES = new Set(["sent", "converted", "overdue"]);
-const OPEN_SOURCE_STATUSES = new Set(["sent", "overdue", "converted"]);
+// The invoice/delivery-note forms and RPC accept only `sent` sources; a
+// `converted` source is terminal for workflow actions even if its historical
+// delivered/billed quantity looks partial, so it resolves instead of offering
+// an unexecutable continuation.
+const OPEN_SOURCE_STATUSES = new Set(["sent", "overdue"]);
 
 function activeInvoices(documents: WorkflowCoverageDoc[]): WorkflowCoverageDoc[] {
   return documents.filter(
@@ -115,11 +119,15 @@ export function getSourceCoverageState(
     }
     for (const line of doc.line_items) {
       const quoted = Math.max(0, Number(line.quantity) || 0);
+      // Zero-quantity lines need no billing (vacuous coverage), matching the
+      // Phase 1 SQL create/revert semantics.
       if (quoted <= SOURCE_COVERAGE_EPS) continue;
       const direct = coverage.byLineId.get(line.id);
       const directCovered = direct ? Math.max(0, quoted - Math.max(0, direct.remaining)) : 0;
       const delivered = deliveredByLine.get(line.id) || 0;
-      const covered = Math.max(directCovered, delivered);
+      // Direct invoicing and delivery-note delivery are distinct coverage
+      // channels; combine them and clamp at the quoted quantity.
+      const covered = Math.min(quoted, directCovered + delivered);
       if (covered < quoted - SOURCE_COVERAGE_EPS) {
         return { known: true, remaining: true };
       }
@@ -131,9 +139,13 @@ export function getSourceCoverageState(
 }
 
 /**
- * True when a sent/overdue (or stale-converted) quotation or delivery note is
- * still open for billing/continuation. Unknown line items stay conservative:
- * open sent docs are not resolved; converted docs trust their status.
+ * True when a `sent`/`overdue` quotation or delivery note is still open for
+ * billing/continuation. A `converted` source is never open for local actions:
+ * the forms/RPC only accept `sent` sources. Unknown line items stay
+ * conservative for open sent docs (not resolved) and do not reopen converted
+ * docs. Legacy converted quotes whose DNs omit `source_line_item_id` remain
+ * resolved by status — they are a documented legacy coverage limitation, not
+ * a dead-end action.
  */
 export function sourceNeedsBilling(
   doc: WorkflowCoverageDoc,
@@ -143,5 +155,6 @@ export function sourceNeedsBilling(
   if (!OPEN_SOURCE_STATUSES.has(doc.status)) return false;
   const state = getSourceCoverageState(doc, documents);
   if (state.known) return state.remaining;
-  return doc.status !== "converted";
+  // Unknown line items: keep sent/overdue open; never act on converted.
+  return true;
 }

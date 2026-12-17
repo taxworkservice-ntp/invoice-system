@@ -439,6 +439,25 @@ describe("overdue selection", () => {
     expect(plan.isOverdue).toBe(false);
     expect(plan.overdueDocument).toBeNull();
   });
+
+  it("does not flag a resolved sent quotation as overdue when its coverage is complete", () => {
+    const quote = doc("q-1", {
+      doc_type: "quotation",
+      status: "sent",
+      due_date: "2026-12-01",
+      line_items: [line("ql-1", 10)],
+    });
+    const fullDn = doc("dn-1", {
+      doc_type: "delivery_note",
+      status: "converted",
+      converted_from_id: quote.id,
+      line_items: [line("dl-1", 10, quote.id, "ql-1")],
+    });
+    expect(isDocWorkflowResolved(quote, [quote, fullDn])).toBe(true);
+    expect(getOverdueDocument([quote, fullDn], today)).toBeNull();
+    const plan = buildDealNextStepPlan({ documents: [quote, fullDn], today });
+    expect(plan.isOverdue).toBe(false);
+  });
 });
 
 describe("single-document regressions", () => {
@@ -793,7 +812,7 @@ describe("coverage-aware source completion", () => {
     expect(plan.secondaryAction?.type).toBe("collect");
   });
 
-  it("keeps a converted quotation with remaining quantity open for continuation, and resolves only at zero remaining", () => {
+  it("treats a converted quotation with remaining quantity as resolved with no dead-end action", () => {
     const quote = doc("q-1", {
       doc_type: "quotation",
       status: "converted",
@@ -809,42 +828,29 @@ describe("coverage-aware source completion", () => {
       updated_at: "2026-12-02T00:00:00Z",
     });
 
-    expect(isDocWorkflowResolved(quote, [quote, partialPaid])).toBe(false);
+    expect(isDocWorkflowResolved(quote, [quote, partialPaid])).toBe(true);
     const partialPlan = buildDealNextStepPlan({ documents: [quote, partialPaid] });
-    expect(partialPlan.isDone).toBe(false);
-    expect(partialPlan.primaryAction).toMatchObject({
-      type: "convert",
-      label: "ออกใบแจ้งหนี้ต่อ",
-      doc: { id: "q-1" },
-    });
-
-    const fullPaid = {
-      ...partialPaid,
-      line_items: [
-        line("inv-marker", 0, quote.id, null),
-        line("inv-line-1", 10, quote.id, "ql-1"),
-      ],
-    };
-    expect(isDocWorkflowResolved(quote, [quote, fullPaid])).toBe(true);
-    const fullPlan = buildDealNextStepPlan({ documents: [quote, fullPaid] });
-    expect(fullPlan.isDone).toBe(true);
-    expect(fullPlan.primaryAction).toBeNull();
+    expect(partialPlan.isDone).toBe(true);
+    expect(partialPlan.primaryAction).toBeNull();
+    expect(partialPlan.secondaryAction).toBeNull();
+    // A lone converted quotation is done on Home without any dead-end action.
+    const lonePlan = buildDealNextStepPlan({ documents: [quote] });
+    expect(lonePlan.primaryAction).toBeNull();
+    expect(isDashboardDealDone([quote])).toBe(true);
   });
 
-  it("keeps a converted delivery note with remaining quantity open and resolves only when covered", () => {
+  it("treats a converted delivery note with remaining quantity as resolved with no dead-end action", () => {
     const dn = doc("dn-1", {
       doc_type: "delivery_note",
       status: "converted",
       line_items: [line("dl-1", 5)],
     });
-    expect(isDocWorkflowResolved(dn, [dn])).toBe(false);
-    const openPlan = buildDealNextStepPlan({ documents: [dn] });
-    expect(openPlan.isDone).toBe(false);
-    expect(openPlan.primaryAction).toMatchObject({
-      type: "invoice_from_dns",
-      label: "ออกใบแจ้งหนี้จากใบส่งของ",
-      doc: { id: "dn-1" },
-    });
+    expect(isDocWorkflowResolved(dn, [dn])).toBe(true);
+    const plan = buildDealNextStepPlan({ documents: [dn] });
+    expect(plan.primaryAction).toBeNull();
+    expect(plan.secondaryAction).toBeNull();
+    expect(plan.pendingDns).toEqual([]);
+    expect(isDashboardDealDone([dn])).toBe(true);
 
     const paidInv = doc("inv-1", {
       doc_type: "invoice",
@@ -854,6 +860,61 @@ describe("coverage-aware source completion", () => {
     });
     expect(isDocWorkflowResolved(dn, [dn, paidInv])).toBe(true);
     expect(buildDealNextStepPlan({ documents: [dn, paidInv] }).isDone).toBe(true);
+  });
+
+  it("combines delivered and directly billed quotation coverage by clamping the sum to quoted quantity", () => {
+    const quote = doc("q-1", {
+      doc_type: "quotation",
+      status: "sent",
+      line_items: [line("ql-1", 10)],
+    });
+    const directPaid = doc("inv-1", {
+      doc_type: "invoice",
+      status: "paid",
+      line_items: [line("inv-line-1", 6, quote.id, "ql-1")],
+      updated_at: "2026-12-02T00:00:00Z",
+    });
+    const deliveredDn = doc("dn-1", {
+      doc_type: "delivery_note",
+      status: "converted",
+      converted_from_id: quote.id,
+      line_items: [line("dl-1", 4, quote.id, "ql-1")],
+      updated_at: "2026-12-03T00:00:00Z",
+    });
+
+    expect(isDocWorkflowResolved(quote, [quote, directPaid, deliveredDn])).toBe(true);
+    const plan = buildDealNextStepPlan({
+      documents: [quote, directPaid, deliveredDn],
+    });
+    expect(plan.isDone).toBe(true);
+    expect(plan.primaryAction).toBeNull();
+  });
+
+  it("still surfaces continuation for a partially billed overdue quotation", () => {
+    const quote = doc("q-1", {
+      doc_type: "quotation",
+      status: "overdue",
+      due_date: "2026-12-01",
+      line_items: [line("ql-1", 10)],
+    });
+    const partialPaid = doc("inv-1", {
+      doc_type: "invoice",
+      status: "paid",
+      line_items: [line("inv-line-1", 4, quote.id, "ql-1")],
+      updated_at: "2026-12-02T00:00:00Z",
+    });
+    const plan = buildDealNextStepPlan({
+      documents: [quote, partialPaid],
+      today: "2026-12-17",
+    });
+
+    expect(plan.isOverdue).toBe(true);
+    expect(plan.isDone).toBe(false);
+    expect(plan.primaryAction).toMatchObject({
+      type: "convert",
+      label: "ออกใบแจ้งหนี้ต่อ",
+      doc: { id: "q-1" },
+    });
   });
 
   it("handles multiple quotations independently by remaining coverage", () => {
@@ -984,6 +1045,31 @@ describe("draft and billing-note obligations (S1–S2)", () => {
       doc: { id: "inv-1" },
       variant: "collect_invoice_shortcut",
     });
+  });
+
+  it("prefers the unique unlinked draft billing note on Home, but not an arbitrary one when multiple exist", () => {
+    const inv = doc("inv-1", {
+      doc_type: "invoice",
+      status: "in_billing",
+      updated_at: "2026-12-04T00:00:00Z",
+    });
+    const singleDraft = doc("bn-1", {
+      doc_type: "billing_note",
+      status: "draft",
+      updated_at: "2026-12-03T00:00:00Z",
+    });
+    expect(
+      buildDealNextStepPlan({ documents: [inv, singleDraft] }).latestDocument?.id,
+    ).toBe("bn-1");
+
+    const secondDraft = doc("bn-2", {
+      doc_type: "billing_note",
+      status: "draft",
+      updated_at: "2026-12-02T00:00:00Z",
+    });
+    expect(
+      buildDealNextStepPlan({ documents: [inv, singleDraft, secondDraft] }).latestDocument?.id,
+    ).toBe("inv-1");
   });
 
   it("shows wait_send/draft for an in_billing invoice locked by a newer-updated draft billing note", () => {
