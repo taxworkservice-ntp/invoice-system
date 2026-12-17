@@ -112,8 +112,6 @@ const RESOLVED_STATUSES = new Set([
   "issued",
 ]);
 
-const OPEN_SOURCE_STATUSES = new Set(["sent", "overdue", "converted"]);
-
 /**
  * True when a document no longer needs local follow-up. For quotations and
  * delivery notes the stored `converted` status is not enough on its own:
@@ -129,9 +127,13 @@ export function isDocWorkflowResolved(
   documents?: DealNextStepDoc[],
 ): boolean {
   if (doc.doc_type === "quotation" || doc.doc_type === "delivery_note") {
-    if (RESOLVED_STATUSES.has(doc.status) && doc.status !== "converted") return true;
-    if (!OPEN_SOURCE_STATUSES.has(doc.status)) return false;
-    if (!documents) return doc.status === "converted";
+    // `converted` is terminal for local workflows (forms/RPC only accept
+    // `sent` sources). Coverage-aware completion applies to open sent docs:
+    // a sent source fully covered by active invoices/deliveries resolves even
+    // if a legacy draft-send path never flipped its status.
+    if (RESOLVED_STATUSES.has(doc.status)) return true;
+    if (doc.status !== "sent" && doc.status !== "overdue") return false;
+    if (!documents) return false;
     return !sourceNeedsBilling(doc, documents);
   }
   if (RESOLVED_STATUSES.has(doc.status)) return true;
@@ -209,8 +211,12 @@ export function getOverdueDocuments<T extends DealNextStepDoc>(
   documents: T[],
   today?: string,
 ): T[] {
-  return documents
-    .filter((doc) => doc.status !== "voided" && isDocumentOverdue(doc, today))
+  const nonVoided = documents.filter((doc) => doc.status !== "voided");
+  return nonVoided
+    .filter(
+      (doc) =>
+        isDocumentOverdue(doc, today) && !isDocWorkflowResolved(doc, nonVoided),
+    )
     .sort((a, b) =>
       (a.due_date || "9999-12-31").localeCompare(b.due_date || "9999-12-31"),
     );
@@ -237,11 +243,17 @@ export function getLatestRelevantDocument<T extends DealNextStepDoc>(
     const draftNotes = sorted.filter(
       (doc) => doc.doc_type === "billing_note" && doc.status === "draft",
     );
-    const holdingDraft =
-      draftNotes.find((note) => (note.billing_invoice_ids || []).includes(top.id)) ||
-      draftNotes.find(
-        (note) => !note.billing_invoice_ids || note.billing_invoice_ids.length === 0,
-      );
+    const linkedDraft = draftNotes.find((note) =>
+      (note.billing_invoice_ids || []).includes(top.id),
+    );
+    // Home document rows do not carry billing links: only use an unlinked
+    // draft note when it is unambiguous (a single draft billing note).
+    const uniqueUnlinkedDraft =
+      draftNotes.length === 1 &&
+      (!draftNotes[0].billing_invoice_ids || draftNotes[0].billing_invoice_ids.length === 0)
+        ? draftNotes[0]
+        : undefined;
+    const holdingDraft = linkedDraft || uniqueUnlinkedDraft;
     if (holdingDraft) return holdingDraft;
   }
   return top;
@@ -302,7 +314,7 @@ function actionForDoc<T extends DealNextStepDoc>(
       if (!capabilities.canSendDocumentType("quotation")) return null;
       return { type: "send_draft", doc, label: sendDraftLabel(doc) };
     }
-    if (doc.status === "sent" || doc.status === "overdue" || doc.status === "converted") {
+    if (doc.status === "sent" || doc.status === "overdue") {
       if (!capabilities.canSendDocumentType("quotation")) return null;
       if (!sourceNeedsBilling(doc, ctx.documents)) return null;
       return hasQuotationDeliveryActivity(doc.id, ctx.documents)
@@ -317,7 +329,7 @@ function actionForDoc<T extends DealNextStepDoc>(
       if (!capabilities.canSendDocumentType("delivery_note")) return null;
       return { type: "send_draft", doc, label: sendDraftLabel(doc) };
     }
-    if (doc.status === "sent" || doc.status === "overdue" || doc.status === "converted") {
+    if (doc.status === "sent" || doc.status === "overdue") {
       if (!capabilities.canSendDocumentType("delivery_note")) return null;
       if (!sourceNeedsBilling(doc, ctx.documents)) return null;
       return {
@@ -472,9 +484,7 @@ function buildQuotationContinuationAction<T extends DealNextStepDoc>(
   ctx: ActionContext<T>,
 ): PlannedDealAction<T> | null {
   if (!ctx.capabilities.canSendDocumentType("quotation")) return null;
-  if (quote.status !== "sent" && quote.status !== "overdue" && quote.status !== "converted") {
-    return null;
-  }
+  if (quote.status !== "sent" && quote.status !== "overdue") return null;
   if (!sourceNeedsBilling(quote, ctx.documents)) return null;
   return {
     type: "convert",
@@ -711,9 +721,7 @@ export function buildDealNextStepPlan<T extends DealNextStepDoc>(
           (doc) =>
             doc.doc_type === "quotation" &&
             doc.id !== primary.doc.id &&
-            (doc.status === "sent" ||
-              doc.status === "overdue" ||
-              doc.status === "converted") &&
+            (doc.status === "sent" || doc.status === "overdue") &&
             !unavailable.has(doc.id) &&
             sourceNeedsBilling(doc, nonVoided),
         );

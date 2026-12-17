@@ -2,8 +2,12 @@
 -- READ-ONLY AUDIT — converted sources that may not be fully billed
 --
 -- Run manually in the Supabase SQL editor AFTER applying
--- `sql/20261216_fix_invoice_source_coverage.sql` and reviewing the
+-- `sql/20261216_fix_invoice_source_coverage.sql` and (recommended)
+-- `sql/20261218_fix_quotation_cascade_coverage.sql`, then review the
 -- results. This file contains SELECT statements only; it writes nothing.
+-- The cascade rules below match the fixed cascade: a converted quotation
+-- still needs combined direct + delivered coverage, so a partial-delivery
+-- cascade is reported in SECTION A.
 --
 -- Two result sections (run each SELECT separately if your SQL editor only
 -- shows the last result set):
@@ -12,12 +16,16 @@
 --     Quotations / delivery notes currently at status = 'converted' that
 --     are NOT genuinely covered by an active positive reference-mode row
 --     and still have at least one source line with less than its full
---     quantity billed by active (non-voided, non-draft) detail invoice
---     lines. Detail-mode qty-0 group markers (source_line_item_id NULL,
---     quantity = 0) are ignored, so they never hide under-billed lines.
---     Quotation cascades count only through DNs that are themselves
---     truly covered or still fully converted; a cascade-only quotation
---     whose DNs were falsely converted is therefore included here too.
+--     quantity covered by active (non-voided, non-draft) detail invoice
+--     lines and/or eligible delivery-note lines (non-voided sent/converted/
+--     overdue, for quotations). Detail-mode qty-0 group markers
+--     (source_line_item_id NULL, quantity = 0) are ignored, so they never
+--     hide under-billed lines. Direct and delivered quantities are summed
+--     and clamped at the quoted quantity. Quotation cascades count only
+--     through DNs that are themselves truly covered AND only when the
+--     quotation itself has no remaining quantity, so a partial-delivery
+--     cascade (all DNs genuinely converted but quotation quantity not fully
+--     delivered/billed) is flagged here.
 --     Zero-line / all-zero-quantity sources have no unbilled quantity
 --     (vacuously full coverage) and are not flagged.
 --
@@ -74,6 +82,19 @@ reference_covered as (
     and li.source_line_item_id is null
     and coalesce(li.quantity, 0) > 0
 ),
+quote_delivered as (
+  select
+    line.source_document_id,
+    line.source_line_item_id,
+    sum(greatest(coalesce(line.quantity, 0), 0)) as delivered_qty
+  from public.document_line_items line
+  join public.documents dn on dn.id = line.document_id
+  where dn.doc_type = 'delivery_note'
+    and dn.status in ('sent', 'converted', 'overdue')
+    and line.source_document_id is not null
+    and line.source_line_item_id is not null
+  group by line.source_document_id, line.source_line_item_id
+),
 line_audit as (
   select
     src.document_id as source_document_id,
@@ -81,21 +102,50 @@ line_audit as (
     src.item_name,
     coalesce(src.quantity, 0) as source_qty,
     coalesce(db.billed_qty, 0) as billed_qty,
-    greatest(0, coalesce(src.quantity, 0) - coalesce(db.billed_qty, 0)) as remaining_qty,
+    case
+      when src_doc.doc_type = 'quotation' then coalesce(qd.delivered_qty, 0)
+      else 0
+    end as delivered_qty,
+    greatest(
+      0,
+      coalesce(src.quantity, 0) - least(
+        coalesce(src.quantity, 0),
+        coalesce(db.billed_qty, 0) +
+          case
+            when src_doc.doc_type = 'quotation' then coalesce(qd.delivered_qty, 0)
+            else 0
+          end
+      )
+    ) as remaining_qty,
     coalesce(src.line_total, 0) as source_line_total,
     coalesce(db.billed_amount, 0) as billed_amount,
     case
       when coalesce(src.quantity, 0) > 0 then round(
-        greatest(0, coalesce(src.quantity, 0) - coalesce(db.billed_qty, 0))
+        greatest(
+          0,
+          coalesce(src.quantity, 0) - least(
+            coalesce(src.quantity, 0),
+            coalesce(db.billed_qty, 0) +
+              case
+                when src_doc.doc_type = 'quotation' then coalesce(qd.delivered_qty, 0)
+                else 0
+              end
+          )
+        )
           / src.quantity * coalesce(src.line_total, 0),
         2
       )
       else 0
     end as estimated_unbilled_amount
   from public.document_line_items src
+  join public.documents src_doc on src_doc.id = src.document_id
   left join detail_billed db
     on db.source_document_id = src.document_id
    and db.source_line_item_id = src.id
+  left join quote_delivered qd
+    on qd.source_document_id = src.document_id
+   and qd.source_line_item_id = src.id
+   and src_doc.doc_type = 'quotation'
 ),
 covered_delivery_notes as (
   -- A converted DN is genuinely covered only when an active positive
@@ -127,8 +177,10 @@ covered_delivery_notes as (
 ),
 cascade_covered as (
   -- A quotation converted through the all-DNs-converted cascade is valid
-  -- only when every one of its DNs is genuinely covered (see above), so a
-  -- cascade built from falsely converted DNs is surfaced as under-covered.
+  -- only when every one of its DNs is genuinely covered (see above) AND the
+  -- quotation itself has no remaining quantity under the combined direct +
+  -- delivered coverage rule. A partial-delivery cascade is therefore
+  -- surfaced here as under-covered.
   select q.id as source_document_id
   from public.documents q
   where q.doc_type = 'quotation'
@@ -147,6 +199,17 @@ cascade_covered as (
           select cdn.source_document_id
           from covered_delivery_notes cdn
         )
+    )
+    and (
+      exists (
+        select 1 from reference_covered rc
+        where rc.source_document_id = q.id
+      )
+      or not exists (
+        select 1 from line_audit la
+        where la.source_document_id = q.id
+          and la.remaining_qty > 0.000000001
+      )
     )
 ),
 flagged_sources as (
@@ -199,6 +262,7 @@ flagged_sources as (
             'item_name', la.item_name,
             'source_qty', la.source_qty,
             'billed_qty', la.billed_qty,
+            'delivered_qty', la.delivered_qty,
             'remaining_qty', la.remaining_qty,
             'source_line_total', la.source_line_total,
             'billed_amount', la.billed_amount,

@@ -585,6 +585,72 @@ describe("transactional workflow RPCs", () => {
       expect((await getDocumentAdmin(qt.id)).status).toBe("converted");
     });
 
+    it("does not cascade-convert a quotation when a fully billed DN covers only part of the quote", async () => {
+      const { cust, deal, qt, qtLine } = await setupSentQuotation();
+      const dn = await createDocument({
+        id: uid(),
+        deal_id: deal.id,
+        customer_id: cust.id,
+        doc_type: "delivery_note",
+        doc_number: docNum("DN"),
+        status: "sent",
+        issue_date: today(),
+        converted_from_id: qt.id,
+      });
+      await createLineItems([
+        {
+          document_id: dn.id,
+          user_id: getTestUserId(),
+          item_name: "Widget",
+          item_type: "product",
+          unit: "piece",
+          unit_price: 100,
+          quantity: 4,
+          line_total: 400,
+          sort_order: 0,
+          source_document_id: qt.id,
+          source_line_item_id: qtLine.id,
+        },
+      ]);
+      const dnLine = (await getLineItems(dn.id))[0];
+      const lines = buildPayload({
+        mode: "detail",
+        sources: [
+          buildSource(dn, [
+            {
+              id: dnLine.id,
+              item_name: dnLine.item_name,
+              item_type: dnLine.item_type,
+              unit: dnLine.unit,
+              unit_price: 100,
+              quantity: 4,
+              source_quantity: 4,
+              source_unit_price: 100,
+            },
+          ]),
+        ],
+      }) as any[];
+
+      const created = await client.rpc("create_invoice_from_sources", {
+        p_user_id: getTestUserId(),
+        p_document: {
+          doc_type: "invoice",
+          status: "sent",
+          customer_id: cust.id,
+          deal_id: deal.id,
+          doc_number: docNum("INV"),
+          issue_date: today(),
+        },
+        p_lines: lines,
+        p_source_ids: [dn.id],
+      });
+      expect(created.error).toBeNull();
+      // The DN itself is fully billed, but only 4 of the quotation's 10
+      // units are covered: the fixed cascade must leave the quote `sent`.
+      expect((await getDocumentAdmin(dn.id)).status).toBe("converted");
+      expect((await getDocumentAdmin(qt.id)).status).toBe("sent");
+    });
+
     it("rejects reference-mode rows without reference_full_coverage and persists nothing", async () => {
       const { cust, deal, qt, qtLine } = await setupSentQuotation();
       const before = await countDocuments("invoice");

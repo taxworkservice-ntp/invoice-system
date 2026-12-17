@@ -503,7 +503,10 @@ export default function HomePage() {
         documents: (deal.documents || []).map((doc) => ({
           ...doc,
           // Until the enrichment pass supplies line items, leave them unknown
-          // (undefined) so coverage-aware completion stays conservative.
+          // (undefined) so coverage-aware completion stays conservative. A
+          // fully billed sent source may briefly paint active until then; a
+          // converted source resolves by status; if enrichment errors, unknown
+          // stays conservative (known limitation, no automatic retry).
           line_items: lineItemsLoaded ? lineItemsByDoc.get(doc.id) || [] : undefined,
         })),
       }))

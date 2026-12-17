@@ -16,8 +16,10 @@
 --   * positive reference row (source_line_item_id NULL, quantity > 0) covers
 --     the whole source;
 --   * detail lines cover by source_line_item_id quantity;
---   * a quotation is also covered by delivered quantities on non-voided DNs
---     sourced from its lines (status sent/converted/overdue);
+--   * a quotation is also partially covered by delivered quantities on
+--     non-voided DNs sourced from its lines (status sent/converted/overdue),
+--     combined with direct invoice coverage and clamped at the quoted
+--     quantity;
 --   * zero-quantity source lines need no billing.
 -- ============================================================
 
@@ -98,7 +100,8 @@ covered_sources as (
           from source_lines sl
           where sl.source_document_id = s.id
             and sl.quoted_qty > 0.000000001
-            and greatest(sl.billed_qty, sl.delivered_qty) < sl.quoted_qty - 0.000000001
+            and least(sl.quoted_qty, sl.billed_qty + sl.delivered_qty)
+              < sl.quoted_qty - 0.000000001
         )
       )
     )
