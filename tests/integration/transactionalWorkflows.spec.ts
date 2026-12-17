@@ -5,6 +5,7 @@ import {
   resetWorkspace,
   getTestUserId,
   client,
+  admin,
 } from "./harness";
 import {
   createCustomer,
@@ -23,6 +24,7 @@ import {
   type InvoiceInputLine,
   type InvoiceSource,
 } from "../../src/lib/invoiceFromSources";
+import { sendDocumentWithSideEffects } from "../../src/lib/documentSend";
 
 /**
  * Regression suite for the transactional workflow RPCs:
@@ -110,6 +112,53 @@ async function countDocuments(docType: string) {
     .eq("user_id", getTestUserId())
     .eq("doc_type", docType);
   return (data || []).length;
+}
+
+async function countDeals() {
+  const { data } = await client.from("deals").select("id").eq("user_id", getTestUserId());
+  return (data || []).length;
+}
+
+/** Throwaway second workspace for cross-workspace / permission-denial tests. */
+async function createTempWorkspace() {
+  const { data: created, error: authError } = await admin.auth.admin.createUser({
+    email: `vitest-temp-${uid()}@example.com`,
+    password: `Temp-${uid()}-Pass1!`,
+    email_confirm: true,
+  });
+  if (authError || !created.user) {
+    throw authError || new Error("Failed to create temporary auth user");
+  }
+  const workspaceId = created.user.id;
+  const { error: profileError } = await admin
+    .from("profiles")
+    .upsert({ id: workspaceId, role: "client" }, { onConflict: "id" });
+  if (profileError) {
+    await admin.auth.admin.deleteUser(workspaceId).catch(() => undefined);
+    throw profileError;
+  }
+  const { data: customer, error: customerError } = await admin
+    .from("customers")
+    .insert({ id: uid(), user_id: workspaceId, name: "Other Workspace", is_active: true })
+    .select()
+    .single();
+  if (customerError) {
+    await admin.auth.admin.deleteUser(workspaceId).catch(() => undefined);
+    throw customerError;
+  }
+  const cleanup = async () => {
+    await admin.from("invoice_delivery_notes").delete().eq("user_id", workspaceId);
+    await admin.from("billing_note_invoices").delete().eq("user_id", workspaceId);
+    await admin.from("receipt_invoices").delete().eq("user_id", workspaceId);
+    await admin.from("stock_movements").delete().eq("user_id", workspaceId);
+    await admin.from("document_line_items").delete().eq("user_id", workspaceId);
+    await admin.from("documents").delete().eq("user_id", workspaceId);
+    await admin.from("deals").delete().eq("user_id", workspaceId);
+    await admin.from("customers").delete().eq("user_id", workspaceId);
+    await admin.from("client_members").delete().eq("workspace_user_id", workspaceId);
+    await admin.auth.admin.deleteUser(workspaceId);
+  };
+  return { workspaceId, customerId: customer.id as string, cleanup };
 }
 
 describe("transactional workflow RPCs", () => {
@@ -2289,6 +2338,1117 @@ describe("transactional workflow RPCs", () => {
       expect(lines).toHaveLength(1);
       expect(Number(lines[0].line_total)).toBe(20);
       expect((await getItem(item.id)).stock_count).toBe(stockBefore);
+    });
+  });
+
+  describe("unlink_invoice_delivery_notes", () => {
+    async function setupLinkedInvoice(
+      opts: {
+        mode?: "detail" | "reference";
+        trigger?: "invoice" | "delivery_note";
+        itemStock?: number;
+        itemCost?: number;
+        quantity?: number;
+      } = {},
+    ) {
+      const cust = await createCustomer();
+      const deal = await createDeal(cust.id);
+      const quantity = opts.quantity ?? 10;
+      const itemStock = opts.itemStock ?? 100;
+      const itemCost = opts.itemCost ?? 10;
+      const item = await createItem(itemStock);
+      const { error: itemError } = await client
+        .from("items")
+        .update({ avg_cost: itemCost, stock_value: itemStock * itemCost })
+        .eq("id", item.id);
+      if (itemError) throw itemError;
+
+      const qt = await createDocument({
+        id: uid(),
+        deal_id: deal.id,
+        customer_id: cust.id,
+        doc_type: "quotation",
+        doc_number: docNum("QT"),
+        status: "sent",
+        issue_date: today(),
+      });
+      await createLineItems([
+        {
+          document_id: qt.id,
+          user_id: getTestUserId(),
+          item_id: item.id,
+          item_name: "Widget",
+          item_type: "product",
+          unit: "piece",
+          unit_price: 100,
+          quantity,
+          line_total: quantity * 100,
+          sort_order: 0,
+        },
+      ]);
+      const qtLine = (await getLineItems(qt.id))[0];
+
+      const trigger = opts.trigger ?? "invoice";
+      let triggerChanged = false;
+      if (trigger === "delivery_note") {
+        const { error } = await client
+          .from("client_profiles")
+          .update({ stock_deduct_trigger: "delivery_note" })
+          .eq("user_id", getTestUserId());
+        if (error) throw error;
+        triggerChanged = true;
+      }
+      const resetTrigger = async () => {
+        if (!triggerChanged) return;
+        await client
+          .from("client_profiles")
+          .update({ stock_deduct_trigger: "invoice" })
+          .eq("user_id", getTestUserId());
+        triggerChanged = false;
+      };
+
+      try {
+        const dn = await createDocument({
+          id: uid(),
+          deal_id: deal.id,
+          customer_id: cust.id,
+          doc_type: "delivery_note",
+          doc_number: docNum("DN"),
+          status: trigger === "delivery_note" ? "draft" : "sent",
+          issue_date: today(),
+          converted_from_id: qt.id,
+        });
+        await createLineItems([
+          {
+            document_id: dn.id,
+            user_id: getTestUserId(),
+            item_id: item.id,
+            item_name: "Widget",
+            item_type: "product",
+            unit: "piece",
+            unit_price: 100,
+            quantity,
+            line_total: quantity * 100,
+            sort_order: 0,
+            source_document_id: qt.id,
+            source_line_item_id: qtLine.id,
+          },
+        ]);
+        const dnLine = (await getLineItems(dn.id))[0];
+
+        if (trigger === "delivery_note") {
+          await sendDocumentWithSideEffects(
+            { id: dn.id, doc_type: "delivery_note" },
+            getTestUserId(),
+          );
+        }
+
+        const mode = opts.mode ?? "detail";
+        const p_lines = buildPayload({
+          mode,
+          sources: [
+            buildSource(dn, [
+              {
+                id: dnLine.id,
+                item_name: "Widget",
+                item_type: "product",
+                unit: "piece",
+                unit_price: 100,
+                quantity,
+                source_quantity: quantity,
+                source_unit_price: 100,
+              },
+            ]),
+          ],
+          itemIdBySourceLine: mode === "detail" ? { [dnLine.id]: item.id } : undefined,
+        }) as any[];
+
+        const { data, error } = await client.rpc("create_invoice_from_sources", {
+          p_user_id: getTestUserId(),
+          p_document: {
+            doc_type: "invoice",
+            status: "sent",
+            customer_id: cust.id,
+            deal_id: deal.id,
+            doc_number: docNum("INV"),
+            issue_date: today(),
+            ...(mode === "reference" ? { reference_full_coverage: true } : {}),
+          },
+          p_lines,
+          p_source_ids: [dn.id],
+        });
+        if (error) throw error;
+        const record = Array.isArray(data) ? data[0] : data;
+        return {
+          cust,
+          deal,
+          qt,
+          qtLine,
+          dn,
+          dnLine,
+          item,
+          invoiceId: record.document_id as string,
+          invoice: await getDocumentAdmin(record.document_id),
+          resetTrigger,
+        };
+      } catch (err) {
+        await resetTrigger();
+        throw err;
+      }
+    }
+
+    async function createManualLinkedInvoice() {
+      const cust = await createCustomer();
+      const deal = await createDeal(cust.id);
+      const inv = await createDocument({
+        id: uid(),
+        deal_id: deal.id,
+        customer_id: cust.id,
+        doc_type: "invoice",
+        doc_number: docNum("INV"),
+        status: "sent",
+        issue_date: today(),
+        subtotal: 100,
+        vat_amount: 7,
+        total_amount: 107,
+        net_payable: 107,
+      });
+      const dn = await createDocument({
+        id: uid(),
+        deal_id: deal.id,
+        customer_id: cust.id,
+        doc_type: "delivery_note",
+        doc_number: docNum("DN"),
+        status: "sent",
+        issue_date: today(),
+      });
+      const { error: linkError } = await client.from("invoice_delivery_notes").insert({
+        id: uid(),
+        invoice_id: inv.id,
+        delivery_note_id: dn.id,
+        user_id: getTestUserId(),
+        delivery_note_number: dn.doc_number || dn.id.slice(0, 8),
+        issue_date: today(),
+        subtotal: 100,
+        vat_amount: 0,
+        total_amount: 100,
+      });
+      if (linkError) throw linkError;
+      return { cust, deal, inv, dn };
+    }
+
+    it("voids the invoice, restores stock and sources, keeps the DN deal and releases links", async () => {
+      const ctx = await setupLinkedInvoice();
+      try {
+        const invoiceBefore = await getDocumentAdmin(ctx.invoiceId);
+        expect(invoiceBefore.status).toBe("sent");
+        expect((await getDocumentAdmin(ctx.dn.id)).status).toBe("converted");
+        expect((await getDocumentAdmin(ctx.qt.id)).status).toBe("converted");
+        expect(Number((await getItem(ctx.item.id)).stock_count)).toBe(90);
+        expect(await countDeals()).toBe(1);
+
+        const { data: autoOut } = await client
+          .from("stock_movements")
+          .select("*")
+          .eq("document_id", ctx.invoiceId)
+          .eq("movement_type", "auto_out")
+          .single();
+        expect(autoOut).toBeTruthy();
+
+        const { data: linkBefore } = await client
+          .from("invoice_delivery_notes")
+          .select("*")
+          .eq("invoice_id", ctx.invoiceId)
+          .is("released_at", null)
+          .single();
+        expect(linkBefore).toBeTruthy();
+
+        const result = await client.rpc("unlink_invoice_delivery_notes", {
+          p_invoice_id: ctx.invoiceId,
+          p_user_id: getTestUserId(),
+          p_delivery_note_ids: [ctx.dn.id],
+          p_reason: "ทดสอบแยกใบส่งของ",
+        });
+        expect(result.error).toBeNull();
+        expect((result.data as any).status).toBe("voided");
+        expect((result.data as any).restored_stock_movements).toBe(1);
+
+        const invoice = await getDocumentAdmin(ctx.invoiceId);
+        expect(invoice.status).toBe("voided");
+        expect(invoice.voided_at).toBeTruthy();
+        expect(invoice.voided_reason).toBe("ทดสอบแยกใบส่งของ");
+
+        const dn = await getDocumentAdmin(ctx.dn.id);
+        expect(dn.status).toBe("sent");
+        expect(dn.deal_id).toBe(ctx.deal.id);
+        expect((await getDocumentAdmin(ctx.qt.id)).status).toBe("sent");
+        expect(await countDeals()).toBe(1); // no new deal created
+
+        const { data: linksAfter } = await client
+          .from("invoice_delivery_notes")
+          .select("*")
+          .eq("invoice_id", ctx.invoiceId);
+        expect(linksAfter).toHaveLength(1);
+        expect(linksAfter![0].id).toBe(linkBefore.id);
+        expect(linksAfter![0].released_at).not.toBeNull();
+
+        const item = await getItem(ctx.item.id);
+        expect(Number(item.stock_count)).toBe(100);
+        expect(Number(item.stock_value)).toBe(1000);
+        expect(Number(item.avg_cost)).toBe(10);
+
+        const { data: movements } = await client
+          .from("stock_movements")
+          .select("*")
+          .eq("document_id", ctx.invoiceId)
+          .order("created_at");
+        const returnIn = (movements || []).find((m: any) => m.movement_type === "return_in");
+        expect(returnIn).toBeTruthy();
+        expect(returnIn.parent_movement_id).toBe(autoOut.id);
+        expect(returnIn.user_id).toBe(getTestUserId());
+        expect(Number(returnIn.qty_base)).toBe(10);
+        expect(returnIn.qty_carton).toBeNull();
+        expect(Number(returnIn.unit_cost)).toBe(10);
+        expect(Number(returnIn.movement_value)).toBe(100);
+        expect(Number(returnIn.balance_after)).toBe(100);
+        expect(Number(returnIn.balance_value_after)).toBe(1000);
+        expect(returnIn.reason).toBe(
+          `Restore stock from voided document ${invoiceBefore.doc_number}`,
+        );
+
+        // Retry is rejected as already voided and must not restore twice.
+        const retry = await client.rpc("unlink_invoice_delivery_notes", {
+          p_invoice_id: ctx.invoiceId,
+          p_user_id: getTestUserId(),
+        });
+        expect(retry.error).not.toBeNull();
+        expect(retry.error!.message).toContain("ถูกยกเลิกแล้ว");
+        expect(Number((await getItem(ctx.item.id)).stock_count)).toBe(100);
+        const { data: restores } = await client
+          .from("stock_movements")
+          .select("id")
+          .eq("document_id", ctx.invoiceId)
+          .eq("movement_type", "return_in");
+        expect(restores).toHaveLength(1);
+      } finally {
+        await ctx.resetTrigger();
+      }
+    });
+
+    it("writes the default void reason when p_reason is omitted", async () => {
+      const ctx = await setupLinkedInvoice();
+      try {
+        const result = await client.rpc("unlink_invoice_delivery_notes", {
+          p_invoice_id: ctx.invoiceId,
+          p_user_id: getTestUserId(),
+        });
+        expect(result.error).toBeNull();
+        const invoice = await getDocumentAdmin(ctx.invoiceId);
+        expect(invoice.status).toBe("voided");
+        expect(invoice.voided_reason).toBe("แยกใบส่งของออกจากใบแจ้งหนี้");
+      } finally {
+        await ctx.resetTrigger();
+      }
+    });
+
+    it("does not reverse the DN's own deduction under delivery_note trigger", async () => {
+      const ctx = await setupLinkedInvoice({ trigger: "delivery_note" });
+      try {
+        expect(Number((await getItem(ctx.item.id)).stock_count)).toBe(90);
+        const { data: invoiceOut } = await client
+          .from("stock_movements")
+          .select("id")
+          .eq("document_id", ctx.invoiceId)
+          .eq("movement_type", "auto_out");
+        expect(invoiceOut || []).toHaveLength(0);
+
+        const result = await client.rpc("unlink_invoice_delivery_notes", {
+          p_invoice_id: ctx.invoiceId,
+          p_user_id: getTestUserId(),
+          p_delivery_note_ids: [ctx.dn.id],
+        });
+        expect(result.error).toBeNull();
+        expect((result.data as any).restored_stock_movements).toBe(0);
+
+        // DN keeps its deduction and its own auto_out; stock stays 90.
+        expect(Number((await getItem(ctx.item.id)).stock_count)).toBe(90);
+        const { data: dnOut } = await client
+          .from("stock_movements")
+          .select("id")
+          .eq("document_id", ctx.dn.id)
+          .eq("movement_type", "auto_out");
+        expect(dnOut || []).toHaveLength(1);
+        expect((await getDocumentAdmin(ctx.dn.id)).status).toBe("sent");
+        expect((await getDocumentAdmin(ctx.qt.id)).status).toBe("sent");
+        expect((await getDocumentAdmin(ctx.invoiceId)).status).toBe("voided");
+        const { data: links } = await client
+          .from("invoice_delivery_notes")
+          .select("released_at")
+          .eq("invoice_id", ctx.invoiceId);
+        expect(links?.[0]?.released_at).not.toBeNull();
+      } finally {
+        await ctx.resetTrigger();
+      }
+    });
+
+    it("restores DN and quotation coverage for a reference-mode DN invoice", async () => {
+      const ctx = await setupLinkedInvoice({ mode: "reference" });
+      try {
+        expect((await getDocumentAdmin(ctx.dn.id)).status).toBe("converted");
+        expect((await getDocumentAdmin(ctx.qt.id)).status).toBe("converted");
+
+        const result = await client.rpc("unlink_invoice_delivery_notes", {
+          p_invoice_id: ctx.invoiceId,
+          p_user_id: getTestUserId(),
+          p_delivery_note_ids: [ctx.dn.id],
+        });
+        expect(result.error).toBeNull();
+        expect((await getDocumentAdmin(ctx.dn.id)).status).toBe("sent");
+        expect((await getDocumentAdmin(ctx.qt.id)).status).toBe("sent");
+        expect((await getDocumentAdmin(ctx.invoiceId)).status).toBe("voided");
+        const { data: links } = await client
+          .from("invoice_delivery_notes")
+          .select("released_at")
+          .eq("invoice_id", ctx.invoiceId);
+        expect(links?.[0]?.released_at).not.toBeNull();
+      } finally {
+        await ctx.resetTrigger();
+      }
+    });
+
+    it("skips auto_out movements already reversed by an existing return_in", async () => {
+      const ctx = await setupLinkedInvoice();
+      try {
+        const { data: autoOut } = await client
+          .from("stock_movements")
+          .select("*")
+          .eq("document_id", ctx.invoiceId)
+          .eq("movement_type", "auto_out")
+          .single();
+        // Simulate a prior restore: stock is already back to 100 and a
+        // return_in points at the auto_out.
+        await client.from("stock_movements").insert({
+          item_id: ctx.item.id,
+          user_id: getTestUserId(),
+          movement_type: "return_in",
+          qty_base: 10,
+          balance_after: 100,
+          unit_cost: 10,
+          movement_value: 100,
+          balance_value_after: 1000,
+          reason: "prior restore",
+          document_id: ctx.invoiceId,
+          parent_movement_id: autoOut.id,
+        });
+        await client
+          .from("items")
+          .update({ stock_count: 100, stock_value: 1000, avg_cost: 10 })
+          .eq("id", ctx.item.id);
+
+        const result = await client.rpc("unlink_invoice_delivery_notes", {
+          p_invoice_id: ctx.invoiceId,
+          p_user_id: getTestUserId(),
+          p_delivery_note_ids: [ctx.dn.id],
+        });
+        expect(result.error).toBeNull();
+        expect((result.data as any).restored_stock_movements).toBe(0);
+        expect(Number((await getItem(ctx.item.id)).stock_count)).toBe(100);
+        const { data: restores } = await client
+          .from("stock_movements")
+          .select("id")
+          .eq("document_id", ctx.invoiceId)
+          .eq("movement_type", "return_in");
+        expect(restores).toHaveLength(1);
+      } finally {
+        await ctx.resetTrigger();
+      }
+    });
+
+    it.each(["paid", "partially_paid", "in_billing", "generated", "draft"])(
+      "rejects an invoice in status %s without changing links or stock",
+      async (status) => {
+        const ctx = await createManualLinkedInvoice();
+        const { error: statusError } = await client
+          .from("documents")
+          .update({ status })
+          .eq("id", ctx.inv.id);
+        expect(statusError).toBeNull();
+
+        const result = await client.rpc("unlink_invoice_delivery_notes", {
+          p_invoice_id: ctx.inv.id,
+          p_user_id: getTestUserId(),
+          p_delivery_note_ids: [ctx.dn.id],
+        });
+        expect(result.error).not.toBeNull();
+        expect(result.error!.message).toContain("ไม่สามารถแยก");
+
+        const invoice = await getDocumentAdmin(ctx.inv.id);
+        expect(invoice.status).toBe(status);
+        expect(invoice.voided_at).toBeNull();
+        const { data: links } = await client
+          .from("invoice_delivery_notes")
+          .select("released_at")
+          .eq("invoice_id", ctx.inv.id);
+        expect(links?.[0]?.released_at).toBeNull();
+      },
+    );
+
+    it("rejects active receipts (confirmed link and draft receipt) on the invoice", async () => {
+      const ctx = await createManualLinkedInvoice();
+      const receipt = await createDocument({
+        id: uid(),
+        deal_id: ctx.deal.id,
+        customer_id: ctx.cust.id,
+        doc_type: "receipt",
+        doc_number: docNum("RC"),
+        status: "generated",
+        issue_date: today(),
+        converted_from_id: ctx.inv.id,
+        subtotal: 100,
+        vat_amount: 7,
+        total_amount: 107,
+        net_payable: 107,
+      });
+      const { error: riError } = await client.from("receipt_invoices").insert({
+        id: uid(),
+        receipt_id: receipt.id,
+        invoice_id: ctx.inv.id,
+        source_billing_note_id: null,
+        user_id: getTestUserId(),
+        invoice_number: ctx.inv.doc_number || "",
+        issue_date: today(),
+        subtotal: 100,
+        vat_amount: 7,
+        total_amount: 107,
+        paid_amount: 107,
+      });
+      expect(riError).toBeNull();
+
+      const result = await client.rpc("unlink_invoice_delivery_notes", {
+        p_invoice_id: ctx.inv.id,
+        p_user_id: getTestUserId(),
+        p_delivery_note_ids: [ctx.dn.id],
+      });
+      expect(result.error).not.toBeNull();
+      expect(result.error!.message).toContain("ใบเสร็จ");
+      expect((await getDocumentAdmin(ctx.inv.id)).status).toBe("sent");
+      const { data: links } = await client
+        .from("invoice_delivery_notes")
+        .select("released_at")
+        .eq("invoice_id", ctx.inv.id);
+      expect(links?.[0]?.released_at).toBeNull();
+
+      // A non-voided draft receipt referencing the invoice also blocks.
+      const ctx2 = await createManualLinkedInvoice();
+      await createDocument({
+        id: uid(),
+        deal_id: ctx2.deal.id,
+        customer_id: ctx2.cust.id,
+        doc_type: "receipt",
+        doc_number: docNum("RC-DRAFT"),
+        status: "draft",
+        issue_date: today(),
+        converted_from_id: ctx2.inv.id,
+        subtotal: 100,
+        vat_amount: 7,
+        total_amount: 107,
+        net_payable: 107,
+      });
+      const draftResult = await client.rpc("unlink_invoice_delivery_notes", {
+        p_invoice_id: ctx2.inv.id,
+        p_user_id: getTestUserId(),
+        p_delivery_note_ids: [ctx2.dn.id],
+      });
+      expect(draftResult.error).not.toBeNull();
+      expect(draftResult.error!.message).toContain("ใบเสร็จ");
+      expect((await getDocumentAdmin(ctx2.inv.id)).status).toBe("sent");
+    });
+
+    it("rejects an invoice held by an active billing note", async () => {
+      const ctx = await createManualLinkedInvoice();
+      const { data: note, error: noteError } = await client
+        .from("documents")
+        .insert({
+          id: uid(),
+          deal_id: ctx.deal.id,
+          customer_id: ctx.cust.id,
+          doc_type: "billing_note",
+          doc_number: docNum("BN"),
+          status: "sent",
+          issue_date: today(),
+        })
+        .select()
+        .single();
+      if (noteError) throw noteError;
+      const { error: linkError } = await client.from("billing_note_invoices").insert({
+        id: uid(),
+        billing_note_id: note.id,
+        invoice_id: ctx.inv.id,
+        user_id: getTestUserId(),
+        invoice_number: ctx.inv.doc_number || "",
+        issue_date: today(),
+        subtotal: 100,
+        vat_amount: 7,
+        total_amount: 107,
+      });
+      expect(linkError).toBeNull();
+
+      const result = await client.rpc("unlink_invoice_delivery_notes", {
+        p_invoice_id: ctx.inv.id,
+        p_user_id: getTestUserId(),
+        p_delivery_note_ids: [ctx.dn.id],
+      });
+      expect(result.error).not.toBeNull();
+      expect(result.error!.message).toContain("ใบวางบิล");
+      expect((await getDocumentAdmin(ctx.inv.id)).status).toBe("sent");
+    });
+
+    it("rejects DN id list mismatches, duplicates, unknown ids and empty lists", async () => {
+      const ctx = await createManualLinkedInvoice();
+      const otherDn = await createDocument({
+        id: uid(),
+        deal_id: ctx.deal.id,
+        customer_id: ctx.cust.id,
+        doc_type: "delivery_note",
+        doc_number: docNum("DN-OTHER"),
+        status: "sent",
+        issue_date: today(),
+      });
+      const unknownId = uid();
+
+      const cases: Array<{ ids: string[] | null; expect: string }> = [
+        { ids: [otherDn.id], expect: "ไม่ตรงกับ" },
+        { ids: [ctx.dn.id, otherDn.id], expect: "ไม่ตรงกับ" },
+        { ids: [ctx.dn.id, unknownId], expect: "ไม่ตรงกับ" },
+        { ids: [ctx.dn.id, ctx.dn.id], expect: "ไม่ถูกต้อง" },
+        { ids: [], expect: "ไม่ถูกต้อง" },
+      ];
+      for (const testCase of cases) {
+        const result = await client.rpc("unlink_invoice_delivery_notes", {
+          p_invoice_id: ctx.inv.id,
+          p_user_id: getTestUserId(),
+          p_delivery_note_ids: testCase.ids,
+        });
+        expect(result.error).not.toBeNull();
+        expect(result.error!.message).toContain(testCase.expect);
+      }
+
+      const invoice = await getDocumentAdmin(ctx.inv.id);
+      expect(invoice.status).toBe("sent");
+      const { data: links } = await client
+        .from("invoice_delivery_notes")
+        .select("released_at")
+        .eq("invoice_id", ctx.inv.id);
+      expect(links).toHaveLength(1);
+      expect(links![0].released_at).toBeNull();
+    });
+
+    it("rejects a cross-workspace DN id even when it is the active link", async () => {
+      const temp = await createTempWorkspace();
+      let invoiceId: string | null = null;
+      try {
+        const cust = await createCustomer();
+        const deal = await createDeal(cust.id);
+        const inv = await createDocument({
+          id: uid(),
+          deal_id: deal.id,
+          customer_id: cust.id,
+          doc_type: "invoice",
+          doc_number: docNum("INV-XWS"),
+          status: "sent",
+          issue_date: today(),
+        });
+        invoiceId = inv.id;
+        const { data: foreignDn, error: foreignDnError } = await admin
+          .from("documents")
+          .insert({
+            id: uid(),
+            user_id: temp.workspaceId,
+            customer_id: temp.customerId,
+            doc_type: "delivery_note",
+            doc_number: docNum("DN-XWS"),
+            status: "sent",
+            issue_date: today(),
+          })
+          .select()
+          .single();
+        if (foreignDnError) throw foreignDnError;
+        const { error: linkError } = await client.from("invoice_delivery_notes").insert({
+          id: uid(),
+          invoice_id: inv.id,
+          delivery_note_id: foreignDn.id,
+          user_id: getTestUserId(),
+          delivery_note_number: foreignDn.doc_number || "",
+          issue_date: today(),
+          subtotal: 100,
+          vat_amount: 0,
+          total_amount: 100,
+        });
+        if (linkError) throw linkError;
+
+        const result = await client.rpc("unlink_invoice_delivery_notes", {
+          p_invoice_id: inv.id,
+          p_user_id: getTestUserId(),
+          p_delivery_note_ids: [foreignDn.id],
+        });
+        expect(result.error).not.toBeNull();
+        expect(result.error!.message).toContain("Not authorized");
+        expect((await getDocumentAdmin(inv.id)).status).toBe("sent");
+        const { data: links } = await client
+          .from("invoice_delivery_notes")
+          .select("released_at")
+          .eq("invoice_id", inv.id);
+        expect(links?.[0]?.released_at).toBeNull();
+      } finally {
+        if (invoiceId) {
+          await admin.from("invoice_delivery_notes").delete().eq("invoice_id", invoiceId);
+        }
+        await temp.cleanup();
+      }
+    });
+
+    it("enforces workspace membership and canVoidDocuments permission", async () => {
+      const temp = await createTempWorkspace();
+      try {
+        const { error: memberError } = await admin.from("client_members").insert({
+          id: uid(),
+          workspace_user_id: temp.workspaceId,
+          member_user_id: getTestUserId(),
+          role: "officer",
+          status: "active",
+        });
+        expect(memberError).toBeNull();
+
+        const { data: inv, error: invError } = await admin
+          .from("documents")
+          .insert({
+            id: uid(),
+            user_id: temp.workspaceId,
+            customer_id: temp.customerId,
+            doc_type: "invoice",
+            doc_number: docNum("INV-TEMP"),
+            status: "sent",
+            issue_date: today(),
+          })
+          .select()
+          .single();
+        if (invError) throw invError;
+        const { data: dn, error: dnError } = await admin
+          .from("documents")
+          .insert({
+            id: uid(),
+            user_id: temp.workspaceId,
+            customer_id: temp.customerId,
+            doc_type: "delivery_note",
+            doc_number: docNum("DN-TEMP"),
+            status: "sent",
+            issue_date: today(),
+          })
+          .select()
+          .single();
+        if (dnError) throw dnError;
+        const { error: linkError } = await admin.from("invoice_delivery_notes").insert({
+          id: uid(),
+          invoice_id: inv.id,
+          delivery_note_id: dn.id,
+          user_id: temp.workspaceId,
+          delivery_note_number: dn.doc_number || "",
+          issue_date: today(),
+          subtotal: 100,
+          vat_amount: 0,
+          total_amount: 100,
+        });
+        expect(linkError).toBeNull();
+
+        // Officer member lacks canVoidDocuments.
+        const denied = await client.rpc("unlink_invoice_delivery_notes", {
+          p_invoice_id: inv.id,
+          p_user_id: temp.workspaceId,
+        });
+        expect(denied.error).not.toBeNull();
+        expect(denied.error!.message).toContain("ไม่มีสิทธิ์");
+        expect((await getDocumentAdmin(inv.id)).status).toBe("sent");
+        const { data: links } = await admin
+          .from("invoice_delivery_notes")
+          .select("released_at")
+          .eq("invoice_id", inv.id);
+        expect(links?.[0]?.released_at).toBeNull();
+
+        // A caller cannot act on a workspace they are not a member of.
+        const wrongWorkspace = await client.rpc("unlink_invoice_delivery_notes", {
+          p_invoice_id: inv.id,
+          p_user_id: uid(),
+        });
+        expect(wrongWorkspace.error).not.toBeNull();
+        expect(wrongWorkspace.error!.message).toContain("Not authorized");
+      } finally {
+        await temp.cleanup();
+      }
+    });
+  });
+
+  describe("unlink_billing_note_invoices", () => {
+    async function setupBillingNote(opts: { noteStatus?: string } = {}) {
+      const cust = await createCustomer();
+      const dealA = await createDeal(cust.id);
+      const dealB = await createDeal(cust.id);
+      const invA = await createDocument({
+        id: uid(),
+        deal_id: dealA.id,
+        customer_id: cust.id,
+        doc_type: "invoice",
+        doc_number: docNum("INV-A"),
+        status: "sent",
+        issue_date: today(),
+        subtotal: 100,
+        vat_amount: 7,
+        total_amount: 107,
+        net_payable: 107,
+      });
+      const invB = await createDocument({
+        id: uid(),
+        deal_id: dealB.id,
+        customer_id: cust.id,
+        doc_type: "invoice",
+        doc_number: docNum("INV-B"),
+        status: "sent",
+        issue_date: today(),
+        subtotal: 100,
+        vat_amount: 7,
+        total_amount: 107,
+        net_payable: 107,
+      });
+      const { data, error } = await client.rpc("create_billing_note_with_links", {
+        p_user_id: getTestUserId(),
+        p_document: {
+          customer_id: cust.id,
+          deal_id: dealA.id,
+          doc_number: docNum("BN"),
+          issue_date: today(),
+          subtotal: 200,
+          vat_amount: 14,
+          total_amount: 214,
+          wht_amount: 0,
+          net_payable: 214,
+        },
+        p_invoice_ids: [invA.id, invB.id],
+      });
+      if (error) throw error;
+      const record = Array.isArray(data) ? data[0] : data;
+      const noteId = record.document_id as string;
+      if (opts.noteStatus && opts.noteStatus !== "draft") {
+        const { error: statusError } = await client
+          .from("documents")
+          .update({ status: opts.noteStatus })
+          .eq("id", noteId);
+        if (statusError) throw statusError;
+      }
+      return { cust, dealA, dealB, invA, invB, noteId };
+    }
+
+    it("releases links, restores sent, keeps invoice deals, voids note with reason, and allows re-billing", async () => {
+      const ctx = await setupBillingNote({ noteStatus: "sent" });
+      const dealsBefore = await countDeals();
+      const { data: linksBefore } = await client
+        .from("billing_note_invoices")
+        .select("*")
+        .eq("billing_note_id", ctx.noteId);
+      expect(linksBefore).toHaveLength(2);
+      expect((await getDocumentAdmin(ctx.invA.id)).deal_id).toBe(ctx.dealA.id);
+      expect((await getDocumentAdmin(ctx.invB.id)).deal_id).toBe(ctx.dealB.id);
+
+      const result = await client.rpc("unlink_billing_note_invoices", {
+        p_billing_note_id: ctx.noteId,
+        p_user_id: getTestUserId(),
+        p_reason: "แยกเพื่อออกบิลใหม่",
+      });
+      expect(result.error).toBeNull();
+      expect((result.data as any).status).toBe("voided");
+      expect((result.data as any).released_link_count).toBe(2);
+
+      const note = await getDocumentAdmin(ctx.noteId);
+      expect(note.status).toBe("voided");
+      expect(note.voided_at).toBeTruthy();
+      expect(note.voided_reason).toBe("แยกเพื่อออกบิลใหม่");
+      expect(note.deal_id).toBe(ctx.dealA.id);
+      expect(await countDeals()).toBe(dealsBefore);
+
+      // Links are released (released_at set), never deleted.
+      const { data: linksAfter } = await client
+        .from("billing_note_invoices")
+        .select("*")
+        .eq("billing_note_id", ctx.noteId);
+      expect(linksAfter).toHaveLength(2);
+      for (const link of linksAfter || []) {
+        expect(link.released_at).not.toBeNull();
+      }
+
+      const invA = await getDocumentAdmin(ctx.invA.id);
+      const invB = await getDocumentAdmin(ctx.invB.id);
+      expect(invA.status).toBe("sent");
+      expect(invA.deal_id).toBe(ctx.dealA.id);
+      expect(invB.status).toBe("sent");
+      expect(invB.deal_id).toBe(ctx.dealB.id);
+
+      // The duplicate active-link guard is satisfied by the released row:
+      // the invoice can immediately be put on a new billing note.
+      const rebill = await client.rpc("create_billing_note_with_links", {
+        p_user_id: getTestUserId(),
+        p_document: {
+          customer_id: ctx.cust.id,
+          deal_id: ctx.dealB.id,
+          doc_number: docNum("BN-2"),
+          issue_date: today(),
+          subtotal: 100,
+          vat_amount: 7,
+          total_amount: 107,
+          wht_amount: 0,
+          net_payable: 107,
+        },
+        p_invoice_ids: [ctx.invB.id],
+      });
+      expect(rebill.error).toBeNull();
+      expect((await getDocumentAdmin(ctx.invB.id)).status).toBe("in_billing");
+      expect((await getDocumentAdmin(ctx.invB.id)).deal_id).toBe(ctx.dealB.id);
+      expect((await getDocumentAdmin(ctx.invA.id)).status).toBe("sent");
+
+      // Retry is rejected as already voided and leaves the new note alone.
+      const retry = await client.rpc("unlink_billing_note_invoices", {
+        p_billing_note_id: ctx.noteId,
+        p_user_id: getTestUserId(),
+      });
+      expect(retry.error).not.toBeNull();
+      expect(retry.error!.message).toContain("ถูกยกเลิกแล้ว");
+      expect((await getDocumentAdmin(ctx.noteId)).status).toBe("voided");
+      expect((await getDocumentAdmin(ctx.invB.id)).status).toBe("in_billing");
+    });
+
+    it("writes the default void reason when p_reason is omitted", async () => {
+      const ctx = await setupBillingNote();
+      const result = await client.rpc("unlink_billing_note_invoices", {
+        p_billing_note_id: ctx.noteId,
+        p_user_id: getTestUserId(),
+      });
+      expect(result.error).toBeNull();
+      const note = await getDocumentAdmin(ctx.noteId);
+      expect(note.status).toBe("voided");
+      expect(note.voided_reason).toBe("แยกใบแจ้งหนี้ออกจากใบวางบิล");
+    });
+
+    it.each(["paid", "partially_paid", "generated"])(
+      "rejects a billing note in status %s without changing links/invoices",
+      async (status) => {
+        const ctx = await setupBillingNote();
+        const { error: statusError } = await client
+          .from("documents")
+          .update({ status })
+          .eq("id", ctx.noteId);
+        expect(statusError).toBeNull();
+
+        const result = await client.rpc("unlink_billing_note_invoices", {
+          p_billing_note_id: ctx.noteId,
+          p_user_id: getTestUserId(),
+        });
+        expect(result.error).not.toBeNull();
+
+        const note = await getDocumentAdmin(ctx.noteId);
+        expect(note.status).toBe(status);
+        expect(note.voided_at).toBeNull();
+        const { data: links } = await client
+          .from("billing_note_invoices")
+          .select("released_at")
+          .eq("billing_note_id", ctx.noteId);
+        expect(links).toHaveLength(2);
+        for (const link of links || []) expect(link.released_at).toBeNull();
+        expect((await getDocumentAdmin(ctx.invA.id)).status).toBe("in_billing");
+        expect((await getDocumentAdmin(ctx.invB.id)).status).toBe("in_billing");
+      },
+    );
+
+    it.each(["paid", "partially_paid", "generated"])(
+      "rejects when a linked invoice is %s and writes nothing at all",
+      async (status) => {
+        const ctx = await setupBillingNote({ noteStatus: "sent" });
+        const { error: statusError } = await client
+          .from("documents")
+          .update({ status })
+          .eq("id", ctx.invB.id);
+        expect(statusError).toBeNull();
+
+        const result = await client.rpc("unlink_billing_note_invoices", {
+          p_billing_note_id: ctx.noteId,
+          p_user_id: getTestUserId(),
+        });
+        expect(result.error).not.toBeNull();
+
+        // Transactional/atomic rollback: even invA (still in_billing) and
+        // both links and the note stay untouched.
+        const note = await getDocumentAdmin(ctx.noteId);
+        expect(note.status).toBe("sent");
+        expect(note.voided_at).toBeNull();
+        const { data: links } = await client
+          .from("billing_note_invoices")
+          .select("released_at")
+          .eq("billing_note_id", ctx.noteId);
+        expect(links).toHaveLength(2);
+        for (const link of links || []) expect(link.released_at).toBeNull();
+        expect((await getDocumentAdmin(ctx.invA.id)).status).toBe("in_billing");
+        expect((await getDocumentAdmin(ctx.invB.id)).status).toBe(status);
+      },
+    );
+
+    it("rejects active receipts linked to the note or its invoices", async () => {
+      const ctx = await setupBillingNote({ noteStatus: "sent" });
+      const receipt = await createDocument({
+        id: uid(),
+        deal_id: ctx.dealA.id,
+        customer_id: ctx.cust.id,
+        doc_type: "receipt",
+        doc_number: docNum("RC"),
+        status: "generated",
+        issue_date: today(),
+        converted_from_id: ctx.noteId,
+        subtotal: 100,
+        vat_amount: 7,
+        total_amount: 107,
+        net_payable: 107,
+      });
+      const { error: riError } = await client.from("receipt_invoices").insert({
+        id: uid(),
+        receipt_id: receipt.id,
+        invoice_id: ctx.invA.id,
+        source_billing_note_id: ctx.noteId,
+        user_id: getTestUserId(),
+        invoice_number: ctx.invA.doc_number || "",
+        issue_date: today(),
+        subtotal: 100,
+        vat_amount: 7,
+        total_amount: 107,
+        paid_amount: 107,
+      });
+      expect(riError).toBeNull();
+
+      const result = await client.rpc("unlink_billing_note_invoices", {
+        p_billing_note_id: ctx.noteId,
+        p_user_id: getTestUserId(),
+      });
+      expect(result.error).not.toBeNull();
+      expect(result.error!.message).toContain("ใบเสร็จ");
+
+      expect((await getDocumentAdmin(ctx.noteId)).status).toBe("sent");
+      const { data: links } = await client
+        .from("billing_note_invoices")
+        .select("released_at")
+        .eq("billing_note_id", ctx.noteId);
+      expect(links).toHaveLength(2);
+      for (const link of links || []) expect(link.released_at).toBeNull();
+      expect((await getDocumentAdmin(ctx.invA.id)).status).toBe("in_billing");
+    });
+
+    it("rejects a draft receipt pointing at the billing note", async () => {
+      const ctx = await setupBillingNote({ noteStatus: "sent" });
+      await createDocument({
+        id: uid(),
+        deal_id: ctx.dealA.id,
+        customer_id: ctx.cust.id,
+        doc_type: "receipt",
+        doc_number: docNum("RC-DRAFT"),
+        status: "draft",
+        issue_date: today(),
+        converted_from_id: ctx.noteId,
+        subtotal: 100,
+        vat_amount: 7,
+        total_amount: 107,
+        net_payable: 107,
+      });
+      const result = await client.rpc("unlink_billing_note_invoices", {
+        p_billing_note_id: ctx.noteId,
+        p_user_id: getTestUserId(),
+      });
+      expect(result.error).not.toBeNull();
+      expect(result.error!.message).toContain("ใบเสร็จ");
+      expect((await getDocumentAdmin(ctx.noteId)).status).toBe("sent");
+      expect((await getDocumentAdmin(ctx.invA.id)).status).toBe("in_billing");
+    });
+
+    it("enforces workspace membership and canVoidDocuments permission", async () => {
+      const temp = await createTempWorkspace();
+      try {
+        const { error: memberError } = await admin.from("client_members").insert({
+          id: uid(),
+          workspace_user_id: temp.workspaceId,
+          member_user_id: getTestUserId(),
+          role: "officer",
+          status: "active",
+        });
+        expect(memberError).toBeNull();
+        const { data: inv, error: invError } = await admin
+          .from("documents")
+          .insert({
+            id: uid(),
+            user_id: temp.workspaceId,
+            customer_id: temp.customerId,
+            doc_type: "invoice",
+            doc_number: docNum("INV-TEMP"),
+            status: "in_billing",
+            issue_date: today(),
+            subtotal: 100,
+            vat_amount: 7,
+            total_amount: 107,
+            net_payable: 107,
+          })
+          .select()
+          .single();
+        if (invError) throw invError;
+        const { data: note, error: noteError } = await admin
+          .from("documents")
+          .insert({
+            id: uid(),
+            user_id: temp.workspaceId,
+            customer_id: temp.customerId,
+            doc_type: "billing_note",
+            doc_number: docNum("BN-TEMP"),
+            status: "sent",
+            issue_date: today(),
+          })
+          .select()
+          .single();
+        if (noteError) throw noteError;
+        const { error: linkError } = await admin.from("billing_note_invoices").insert({
+          id: uid(),
+          billing_note_id: note.id,
+          invoice_id: inv.id,
+          user_id: temp.workspaceId,
+          invoice_number: inv.doc_number || "",
+          issue_date: today(),
+          subtotal: 100,
+          vat_amount: 7,
+          total_amount: 107,
+        });
+        expect(linkError).toBeNull();
+
+        const denied = await client.rpc("unlink_billing_note_invoices", {
+          p_billing_note_id: note.id,
+          p_user_id: temp.workspaceId,
+        });
+        expect(denied.error).not.toBeNull();
+        expect(denied.error!.message).toContain("ไม่มีสิทธิ์");
+        expect((await getDocumentAdmin(note.id)).status).toBe("sent");
+        const { data: links } = await admin
+          .from("billing_note_invoices")
+          .select("released_at")
+          .eq("billing_note_id", note.id);
+        expect(links?.[0]?.released_at).toBeNull();
+
+        const wrongWorkspace = await client.rpc("unlink_billing_note_invoices", {
+          p_billing_note_id: note.id,
+          p_user_id: uid(),
+        });
+        expect(wrongWorkspace.error).not.toBeNull();
+        expect(wrongWorkspace.error!.message).toContain("Not authorized");
+      } finally {
+        await temp.cleanup();
+      }
     });
   });
 });

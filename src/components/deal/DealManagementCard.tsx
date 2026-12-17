@@ -9,7 +9,9 @@ export interface DealManagementCardProps {
   activeDoc: DocWithMeta | null;
   allDone: boolean;
   hasPaidDocs: boolean;
-  hasActiveDnLinks: boolean;
+  canUnlinkInvoices: boolean;
+  canUnlinkDeliveryNotes: boolean;
+  unlinkingInvoices?: boolean;
   permissions: WorkspacePermissions;
   isDevMode: boolean;
   docNumberOverride: string;
@@ -26,7 +28,9 @@ export function DealManagementCard({
   activeDoc,
   allDone,
   hasPaidDocs,
-  hasActiveDnLinks,
+  canUnlinkInvoices,
+  canUnlinkDeliveryNotes,
+  unlinkingInvoices,
   permissions,
   isDevMode,
   docNumberOverride,
@@ -82,23 +86,24 @@ export function DealManagementCard({
                 : "แก้ไข (เก็บฉบับเดิมไว้)"}
           </Button>
         )}
-        {activeDoc?.document.doc_type === "billing_note" &&
-          activeDoc.billing_invoices.length > 0 && (
-            <Button
-              variant="secondary"
-              tone="red"
-              className="w-full justify-center"
-              onClick={onUnlinkInvoices}
-            >
-              แยกใบแจ้งหนี้ออกจากใบวางบิล
-            </Button>
-          )}
-        {activeDoc?.document.doc_type === "invoice" && hasActiveDnLinks && (
+        {activeDoc?.document.doc_type === "billing_note" && canUnlinkInvoices && (
+          <Button
+            variant="secondary"
+            tone="red"
+            className="w-full justify-center"
+            onClick={onUnlinkInvoices}
+            loading={unlinkingInvoices}
+          >
+            แยกใบแจ้งหนี้ออกจากใบวางบิล
+          </Button>
+        )}
+        {activeDoc?.document.doc_type === "invoice" && canUnlinkDeliveryNotes && (
           <Button
             variant="secondary"
             tone="red"
             className="w-full justify-center"
             onClick={onUnlinkDeliveryNotes}
+            disabled={unlinkingInvoices}
           >
             แยกใบส่งของออกจากใบแจ้งหนี้
           </Button>
