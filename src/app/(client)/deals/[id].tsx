@@ -77,6 +77,12 @@ import { DealHeader } from "../../../components/deal/DealHeader";
 import { DealConceptStrip } from "../../../components/deal/DealConceptStrip";
 import { DealDocumentHistory } from "../../../components/deal/DealDocumentHistory";
 import { DealManagementCard } from "../../../components/deal/DealManagementCard";
+import {
+  canUnlinkBillingNoteInvoices,
+  canUnlinkInvoiceDeliveryNotes,
+  getUnlinkErrorMessage,
+  hasActiveBillingLinks,
+} from "../../../lib/dealUnlink";
 import { TabList } from "../../../components/ui/TabList";
 import type { BorrowedDoc, DocWithMeta } from "../../../components/deal/types";
 import type {
@@ -90,6 +96,21 @@ import type {
   DocumentStatus,
   DocumentType,
 } from "../../../types";
+
+interface UnlinkSafetyState {
+  hasActiveDnLinks: boolean;
+  /** Active billing-note links on a note, or on an invoice holding it. */
+  hasActiveBillingLinks: boolean;
+  hasActiveReceipt: boolean;
+  linkedInvoiceStatuses: string[];
+}
+
+const EMPTY_UNLINK_SAFETY: UnlinkSafetyState = {
+  hasActiveDnLinks: false,
+  hasActiveBillingLinks: false,
+  hasActiveReceipt: false,
+  linkedInvoiceStatuses: [],
+};
 
 /** What each next-step action does — shown on its own choice card. */
 const ACTION_DESCRIPTIONS: Record<string, string> = {
@@ -289,12 +310,13 @@ export default function DealDetailPage() {
   const [sendConfirmDoc, setSendConfirmDoc] = useState<Document | null>(null);
   const [reverting, setReverting] = useState(false);
   const [docNumberOverride, setDocNumberOverride] = useState("");
-  const [hasActiveDnLinks, setHasActiveDnLinks] = useState(false);
+  const [unlinkSafety, setUnlinkSafety] = useState<UnlinkSafetyState>(EMPTY_UNLINK_SAFETY);
   const [unlinkDnConfirm, setUnlinkDnConfirm] = useState<{
     invoiceNo: string;
     dns: { id: string; no: string }[];
   } | null>(null);
   const [unlinkingDn, setUnlinkingDn] = useState(false);
+  const [unlinkingInvoices, setUnlinkingInvoices] = useState(false);
 
   // Customer picker list is fetched lazily on first open (not on page
   // load) — a full customers-table fetch used to ride along with every
@@ -913,42 +935,39 @@ export default function DealDetailPage() {
       toast.error("คุณไม่มีสิทธิ์แยกเอกสาร (ต้องมีสิทธิ์ยกเลิกเอกสาร)");
       return;
     }
-    const billingInvoices = activeDoc.billing_invoices || [];
-    const invoiceIds = billingInvoices.map((bi) => bi.invoice_id).filter(Boolean);
+    if (activeDoc.document.doc_type !== "billing_note") return;
+    const billingLinks = activeDoc.billing_invoices || [];
+    if (!hasActiveBillingLinks(billingLinks)) return;
+    const activeLinks = billingLinks.filter((bi) => bi.released_at == null);
+    const invoiceIds = activeLinks.map((bi) => bi.invoice_id).filter(Boolean);
     if (invoiceIds.length === 0) return;
 
-    for (const invoiceId of invoiceIds) {
-      const { data: newDeal } = await supabase
-        .from("deals")
-        .insert({ user_id: userId, customer_id: activeDoc.document.customer_id, is_active: true })
-        .select("id")
-        .single();
+    setUnlinkingInvoices(true);
+    try {
+      const { data, error } = await supabase.rpc("unlink_billing_note_invoices", {
+        p_billing_note_id: activeDoc.document.id,
+        p_user_id: userId,
+      });
+      if (error) throw error;
 
-      if (newDeal) {
-        await supabase
-          .from("documents")
-          .update({ status: "sent" as DocumentStatus, deal_id: newDeal.id })
-          .eq("id", invoiceId);
-      }
+      const result = (data && typeof data === "object" ? data : null) as {
+        released_invoice_ids?: unknown;
+        released_link_count?: unknown;
+      } | null;
+      const count = Array.isArray(result?.released_invoice_ids)
+        ? result.released_invoice_ids.length
+        : typeof result?.released_link_count === "number"
+          ? result.released_link_count
+          : invoiceIds.length;
+      toast.success(
+        `ยกเลิก ${activeDoc.document.doc_number || "ใบวางบิล"} แล้ว — ใบแจ้งหนี้ ${count} ใบกลับไปออกบิลใหม่ได้ทันที`,
+      );
+      navigate("/home");
+    } catch (err: unknown) {
+      toast.error(getUnlinkErrorMessage(err, "แยกใบแจ้งหนี้ออกจากใบวางบิลไม่สำเร็จ"));
+    } finally {
+      setUnlinkingInvoices(false);
     }
-
-    await supabase
-      .from("billing_note_invoices")
-      .delete()
-      .eq("billing_note_id", activeDoc.document.id);
-
-    await supabase
-      .from("documents")
-      .update({
-        status: "voided" as DocumentStatus,
-        voided_at: new Date().toISOString(),
-      })
-      .eq("id", activeDoc.document.id);
-
-    toast.success(
-      `ยกเลิก ${activeDoc.document.doc_number || "เอกสาร"} แล้ว — ${invoiceIds.length} งานขายถูกแยกกลับ · สร้างใหม่ได้ทันที`,
-    );
-    navigate("/home");
   };
 
   const handleUnlinkAllDeliveryNotes = async () => {
@@ -990,52 +1009,33 @@ export default function DealDetailPage() {
       toast.error("คุณไม่มีสิทธิ์แยกใบส่งของ (ต้องมีสิทธิ์ยกเลิกเอกสาร)");
       return;
     }
-    const invoiceId = activeDoc.document.id;
+    if (activeDoc.document.doc_type !== "invoice") return;
 
     setUnlinkingDn(true);
     try {
-      for (const dn of target.dns) {
-        const { data: newDeal, error: dealError } = await supabase
-          .from("deals")
-          .insert({
-            user_id: userId,
-            customer_id: activeDoc.document.customer_id,
-            is_active: true,
-          })
-          .select("id")
-          .single();
+      const { data, error } = await supabase.rpc("unlink_invoice_delivery_notes", {
+        p_invoice_id: activeDoc.document.id,
+        p_user_id: userId,
+        p_delivery_note_ids: target.dns.map((d) => d.id),
+      });
+      if (error) throw error;
 
-        if (dealError || !newDeal) throw dealError || new Error("สร้างงานขายใหม่ไม่สำเร็จ");
-        const { error: dnError } = await supabase
-          .from("documents")
-          .update({ status: "sent" as DocumentStatus, deal_id: newDeal.id })
-          .eq("id", dn.id);
-        if (dnError) throw dnError;
-      }
-
-      const { error: releaseError } = await supabase
-        .from("invoice_delivery_notes")
-        .update({ released_at: new Date().toISOString() })
-        .eq("invoice_id", invoiceId)
-        .is("released_at", null);
-      if (releaseError) throw releaseError;
-
-      const { error: voidError } = await supabase
-        .from("documents")
-        .update({
-          status: "voided" as DocumentStatus,
-          voided_at: new Date().toISOString(),
-        })
-        .eq("id", invoiceId);
-      if (voidError) throw voidError;
-
+      const result = (data && typeof data === "object" ? data : null) as {
+        delivery_note_ids?: unknown;
+        released_link_count?: unknown;
+      } | null;
+      const count = Array.isArray(result?.delivery_note_ids)
+        ? result.delivery_note_ids.length
+        : typeof result?.released_link_count === "number"
+          ? result.released_link_count
+          : target.dns.length;
       setUnlinkDnConfirm(null);
       toast.success(
-        `แยกใบส่งของ ${target.dns.length} ใบ (${target.dns.map((d) => d.no).join(", ")}) ออกจาก ${target.invoiceNo} แล้ว — ใบส่งของกลับไปออกบิลใหม่ได้ทันที`,
+        `แยกใบส่งของ ${count} ใบ (${target.dns.map((d) => d.no).join(", ")}) ออกจาก ${target.invoiceNo} แล้ว — ใบส่งของกลับไปออกบิลใหม่ได้ทันที`,
       );
       navigate("/home");
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : "แยกใบส่งของไม่สำเร็จ");
+      toast.error(getUnlinkErrorMessage(err, "แยกใบส่งของไม่สำเร็จ"));
     } finally {
       setUnlinkingDn(false);
     }
@@ -1332,25 +1332,172 @@ export default function DealDetailPage() {
     return nonVoidedDocs[nonVoidedDocs.length - 1] || null;
   }, [nextStepPlan.primaryAction, nonVoidedDocs]);
 
+  const activeDocId = activeDoc?.document.id ?? null;
+  const activeDocType = activeDoc?.document.doc_type ?? null;
+  const activeDocStatus = activeDoc?.document.status ?? null;
+
+  // Unlink-button gating: fetch active links / receipts / linked invoice
+  // statuses for the active document so unsafe states never offer an unlink
+  // the transactional RPC would reject.
   useEffect(() => {
     if (
-      !activeDoc ||
-      activeDoc.document.doc_type !== "invoice" ||
-      activeDoc.document.status === "voided"
+      !activeDocId ||
+      !activeDocType ||
+      activeDocStatus === "voided" ||
+      (activeDocType !== "invoice" && activeDocType !== "billing_note")
     ) {
-      setHasActiveDnLinks(false);
+      setUnlinkSafety(EMPTY_UNLINK_SAFETY);
       return;
     }
-    const checkDnLinks = async () => {
-      const { count } = await supabase
-        .from("invoice_delivery_notes")
-        .select("invoice_id", { count: "exact", head: true })
-        .eq("invoice_id", activeDoc.document.id)
-        .is("released_at", null);
-      setHasActiveDnLinks((count ?? 0) > 0);
+    const docId = activeDocId;
+    const docType = activeDocType;
+
+    let cancelled = false;
+    setUnlinkSafety(EMPTY_UNLINK_SAFETY);
+
+    const checkUnlinkSafety = async () => {
+      try {
+        if (docType === "invoice") {
+          const [dnResult, billingLinkResult, receiptLinkResult, receiptDocResult] =
+            await Promise.all([
+              supabase
+                .from("invoice_delivery_notes")
+                .select("invoice_id", { count: "exact", head: true })
+                .eq("invoice_id", docId)
+                .is("released_at", null),
+              supabase
+                .from("billing_note_invoices")
+                .select("id")
+                .eq("invoice_id", docId)
+                .is("released_at", null)
+                .limit(1),
+              supabase
+                .from("receipt_invoices")
+                .select("receipt_id")
+                .eq("invoice_id", docId)
+                .limit(20),
+              supabase
+                .from("documents")
+                .select("id")
+                .eq("doc_type", "receipt")
+                .eq("converted_from_id", docId)
+                .neq("status", "voided")
+                .limit(1),
+            ]);
+
+          let hasActiveReceipt = (receiptDocResult.data?.length ?? 0) > 0;
+          const receiptIds = (receiptLinkResult.data || [])
+            .map((row) => row.receipt_id)
+            .filter(Boolean);
+          if (!hasActiveReceipt && receiptIds.length > 0) {
+            const { data: receipts } = await supabase
+              .from("documents")
+              .select("id")
+              .in("id", receiptIds)
+              .eq("doc_type", "receipt")
+              .neq("status", "voided")
+              .limit(1);
+            hasActiveReceipt = (receipts?.length ?? 0) > 0;
+          }
+
+          if (!cancelled) {
+            setUnlinkSafety({
+              hasActiveDnLinks: (dnResult.count ?? 0) > 0,
+              hasActiveBillingLinks: (billingLinkResult.data?.length ?? 0) > 0,
+              hasActiveReceipt,
+              linkedInvoiceStatuses: [],
+            });
+          }
+          return;
+        }
+
+        // Billing note: active links, linked invoice statuses, receipts on
+        // the note or any linked invoice.
+        const { data: linkRows } = await supabase
+          .from("billing_note_invoices")
+          .select("invoice_id")
+          .eq("billing_note_id", docId)
+          .is("released_at", null);
+        const invoiceIds = Array.from(
+          new Set(
+            (linkRows || [])
+              .map((row) => row.invoice_id)
+              .filter((id): id is string => Boolean(id)),
+          ),
+        );
+
+        let linkedInvoiceStatuses: string[] = [];
+        if (invoiceIds.length > 0) {
+          const { data: invoices } = await supabase
+            .from("documents")
+            .select("id, status")
+            .in("id", invoiceIds);
+          const statusById = new Map(
+            (invoices || []).map((row) => [row.id, String(row.status)]),
+          );
+          linkedInvoiceStatuses = invoiceIds.map((id) => statusById.get(id) ?? "__missing__");
+        }
+
+        const sourceIds = [docId, ...invoiceIds];
+        const { data: receiptDocs } = await supabase
+          .from("documents")
+          .select("id")
+          .eq("doc_type", "receipt")
+          .neq("status", "voided")
+          .in("converted_from_id", sourceIds)
+          .limit(1);
+        let hasActiveReceipt = (receiptDocs?.length ?? 0) > 0;
+
+        if (!hasActiveReceipt) {
+          const receiptIdSet = new Set<string>();
+          const { data: bySource } = await supabase
+            .from("receipt_invoices")
+            .select("receipt_id")
+            .eq("source_billing_note_id", docId)
+            .limit(20);
+          for (const row of bySource || []) {
+            if (row.receipt_id) receiptIdSet.add(row.receipt_id);
+          }
+          if (invoiceIds.length > 0) {
+            const { data: byInvoice } = await supabase
+              .from("receipt_invoices")
+              .select("receipt_id")
+              .in("invoice_id", invoiceIds)
+              .limit(50);
+            for (const row of byInvoice || []) {
+              if (row.receipt_id) receiptIdSet.add(row.receipt_id);
+            }
+          }
+          if (receiptIdSet.size > 0) {
+            const { data: receipts } = await supabase
+              .from("documents")
+              .select("id")
+              .in("id", Array.from(receiptIdSet))
+              .eq("doc_type", "receipt")
+              .neq("status", "voided")
+              .limit(1);
+            hasActiveReceipt = (receipts?.length ?? 0) > 0;
+          }
+        }
+
+        if (!cancelled) {
+          setUnlinkSafety({
+            hasActiveDnLinks: false,
+            hasActiveBillingLinks: invoiceIds.length > 0,
+            hasActiveReceipt,
+            linkedInvoiceStatuses,
+          });
+        }
+      } catch {
+        if (!cancelled) setUnlinkSafety(EMPTY_UNLINK_SAFETY);
+      }
     };
-    checkDnLinks();
-  }, [activeDoc?.document.id, activeDoc?.document.doc_type]);
+
+    checkUnlinkSafety();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeDocId, activeDocType, activeDocStatus]);
 
   const amountDoc = useMemo(() => {
     // Shared selector (BN > INV > TIR > QT > DN) — same result as home.
@@ -2153,7 +2300,21 @@ export default function DealDetailPage() {
               activeDoc={activeDoc}
               allDone={allDone}
               hasPaidDocs={hasPaidDocs}
-              hasActiveDnLinks={hasActiveDnLinks}
+              canUnlinkInvoices={canUnlinkBillingNoteInvoices({
+                docType: activeDoc?.document.doc_type ?? "",
+                status: activeDoc?.document.status ?? "",
+                hasActiveLinks: unlinkSafety.hasActiveBillingLinks,
+                linkedInvoiceStatuses: unlinkSafety.linkedInvoiceStatuses,
+                hasActiveReceipt: unlinkSafety.hasActiveReceipt,
+              })}
+              canUnlinkDeliveryNotes={canUnlinkInvoiceDeliveryNotes({
+                docType: activeDoc?.document.doc_type ?? "",
+                status: activeDoc?.document.status ?? "",
+                hasActiveDnLinks: unlinkSafety.hasActiveDnLinks,
+                hasActiveReceipt: unlinkSafety.hasActiveReceipt,
+                hasActiveBillingNoteLink: unlinkSafety.hasActiveBillingLinks,
+              })}
+              unlinkingInvoices={unlinkingInvoices}
               permissions={permissions}
               isDevMode={isDevMode}
               docNumberOverride={docNumberOverride}
@@ -2439,7 +2600,8 @@ export default function DealDetailPage() {
             <div className="rounded-control border border-warning-border bg-warning-soft px-3 py-2 text-label leading-5 text-warning-text">
               <span className="font-semibold">{unlinkDnConfirm.invoiceNo}</span>{" "}
               จะถูกยกเลิกและเก็บไว้เป็นประวัติ ใบส่งของ {unlinkDnConfirm.dns.length}{" "}
-              ใบจะถูกแยกออกและกลับไปออกบิลใหม่ได้ทันที
+              ใบจะถูกแยกออกและกลับไปออกบิลใหม่ได้ทันที ระบบจะคืนสต็อกจากใบแจ้งหนี้ (ถ้ามี)
+              และปรับสถานะเอกสารต้นทางให้อัตโนมัติ
             </div>
             <ul className="divide-y divide-line-faint rounded-control border border-line">
               {unlinkDnConfirm.dns.map((dn) => (
