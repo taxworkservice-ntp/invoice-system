@@ -243,7 +243,10 @@ test.describe.serial("invoice from delivery notes — both modes + guard", () =>
     await expect(dialog).toBeVisible();
     await dialog.getByRole("button", { name: "ยืนยันสร้างใบแจ้งหนี้" }).click();
     await page.waitForURL(/\/deals\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
-    await expect(page.getByRole("button", { name: /^ออกใบวางบิล/ })).toBeVisible();
+    // This fixture still has an earlier sent DN awaiting its invoice, so the
+    // stage's DN obligation now leads the next-step card instead of being
+    // hidden behind the newly created invoice.
+    await expect(page.getByRole("button", { name: /ออกใบแจ้งหนี้จากใบส่งของ/ })).toBeVisible();
   });
 
   test.afterAll(async () => {

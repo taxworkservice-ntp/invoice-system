@@ -1,5 +1,6 @@
 import type { Document } from "../types";
 import { isManualStage, MANUAL_STAGE_LABELS, type ManualStage } from "./dealStages";
+import { sourceNeedsBilling } from "./workflowCoverage";
 
 export type DealQueue =
   "wait_send" | "wait_invoice" | "wait_collect" | "partial" | "overdue" | "progress" | "done";
@@ -70,7 +71,12 @@ function hasPartialPayment(documents: WorkflowDoc[]) {
 }
 
 function getDnWaitingForInvoice(documents: WorkflowDoc[]) {
-  return documents.filter((doc) => doc.doc_type === "delivery_note" && doc.status === "sent");
+  return documents.filter(
+    (doc) =>
+      doc.doc_type === "delivery_note" &&
+      (doc.status === "sent" || doc.status === "overdue") &&
+      sourceNeedsBilling(doc, documents),
+  );
 }
 
 function getBillingWaitingForPayment(documents: WorkflowDoc[]) {
@@ -79,7 +85,7 @@ function getBillingWaitingForPayment(documents: WorkflowDoc[]) {
   );
 }
 
-function getQuotationDeliveryProgress(documents: WorkflowDoc[]) {
+export function getQuotationDeliveryProgress(documents: WorkflowDoc[]) {
   const nonVoided = documents.filter((doc) => doc.status !== "voided");
   const quote = [...nonVoided].reverse().find((doc) => doc.doc_type === "quotation");
   if (!quote?.line_items?.length) return null;
@@ -103,6 +109,9 @@ function getQuotationDeliveryProgress(documents: WorkflowDoc[]) {
     0,
   );
   if (delivered <= 0) return null;
+  // Once every quoted quantity is delivered there is no remaining delivery
+  // progress to report — later stages (invoice / collection) take over.
+  if (delivered >= quoted) return null;
   return { delivered, quoted };
 }
 
@@ -203,16 +212,6 @@ function deriveBaseStage(input: DealStageInput): DealStageInfo {
       isManual: false,
     };
   }
-  if (billingWaiting.length > 0) {
-    return {
-      stageLabel: "รอรับเงิน",
-      stageHint: "ใบวางบิลส่งแล้ว",
-      queue: "wait_collect",
-      phase: "collect",
-      skipped,
-      isManual: false,
-    };
-  }
   const draftReceipt = documents.find(
     (doc) => doc.doc_type === "receipt" && doc.status === "draft",
   );
@@ -220,6 +219,16 @@ function deriveBaseStage(input: DealStageInput): DealStageInfo {
     return {
       stageLabel: "รอยืนยันการรับเงิน",
       stageHint: "ใบเสร็จร่าง",
+      queue: "wait_collect",
+      phase: "collect",
+      skipped,
+      isManual: false,
+    };
+  }
+  if (billingWaiting.length > 0) {
+    return {
+      stageLabel: "รอรับเงิน",
+      stageHint: "ใบวางบิลส่งแล้ว",
       queue: "wait_collect",
       phase: "collect",
       skipped,

@@ -319,6 +319,9 @@ test.describe.serial("deal flow journey · delivery note → invoice → paid", 
         issue_date: today,
         subtotal: 500,
         total_amount: 500,
+        // Mirror DeliveryNoteFromQuotationForm: the source link lets the
+        // quotation close once every derived DN is fully converted.
+        converted_from_id: quotation.id,
       });
       dnIds.push(dn.id);
       await insertLineItems([
@@ -395,7 +398,9 @@ test.describe.serial("deal flow journey · delivery note → invoice → paid", 
 
     // Saving a draft keeps the form open — sync on the insert completing.
     const saved = page.waitForResponse(
-      (r) => r.url().includes("/rest/v1/documents") && r.request().method() === "POST",
+      (r) =>
+        r.url().includes("/rest/v1/rpc/create_billing_note_with_links") &&
+        r.request().method() === "POST",
     );
     await page.getByRole("button", { name: "บันทึกร่าง" }).click();
     await saved;
@@ -585,7 +590,9 @@ test.describe.serial("deal flow journey · quotation → invoice → paid", () =
     await page.getByRole("button", { name: /^ออกใบวางบิล/ }).click();
 
     const saved = page.waitForResponse(
-      (r) => r.url().includes("/rest/v1/documents") && r.request().method() === "POST",
+      (r) =>
+        r.url().includes("/rest/v1/rpc/create_billing_note_with_links") &&
+        r.request().method() === "POST",
     );
     await page.getByRole("button", { name: "บันทึกร่าง" }).click();
     await saved;

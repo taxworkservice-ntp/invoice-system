@@ -531,6 +531,8 @@ export interface BillingNoteInvoice {
   subtotal: number;
   vat_amount: number;
   total_amount: number;
+  /** Set when the billing note was voided/unlinked; null/undefined = active link. */
+  released_at?: string | null;
   created_at: string;
 }
 

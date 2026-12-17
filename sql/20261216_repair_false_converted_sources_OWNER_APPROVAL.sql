@@ -7,7 +7,11 @@
 -- approval. Keep the backup table until sign-off (it is the rollback).
 --
 -- Preconditions:
---   • `sql/20261216_fix_invoice_source_coverage.sql` has been applied.
+--   • `sql/20261216_fix_invoice_source_coverage.sql` (Phase 1) has been
+--     applied.
+--   • `sql/20261218_fix_quotation_cascade_coverage.sql` (cascade coverage
+--     fix) is recommended before running the repair so new invoices do not
+--     recreate partial-delivery cascade conversions.
 --   • Audit output has been reviewed and accepted.
 --
 -- What it does in ONE transaction:
@@ -15,11 +19,14 @@
 --      records every status it changes (old/new status + deficit snapshot).
 --   2. Restores delivery notes / quotations currently `converted` but not
 --      covered by an active positive reference row, not genuinely
---      cascade-covered, and still having under-billed source lines, back
---      to `sent`. Cascade coverage counts only DNs that are themselves
---      truly covered (active positive reference row or full line-to-line
---      detail coverage), so cascade-only quotations depending on falsely
---      converted DNs are restored too.
+--      cascade-covered with full quotation coverage (combined direct invoice
+--      + eligible delivered DN quantities clamped at quoted quantity), and
+--      still having under-covered source lines, back to `sent`. Cascade
+--      coverage counts only DNs that are themselves truly covered (active
+--      positive reference row or full line-to-line detail coverage), so
+--      cascade-only quotations depending on falsely converted DNs are
+--      restored too, as are partial-delivery cascades where all DNs are
+--      converted but quotation quantity is not fully covered.
 --   3. Restores quotations that were `converted` only via the
 --      all-DNs-converted cascade after those DNs were restored above, and
 --      that are not otherwise covered by active reference or full detail
@@ -90,6 +97,19 @@ reference_covered as (
     and li.source_line_item_id is null
     and coalesce(li.quantity, 0) > 0
 ),
+quote_delivered as (
+  select
+    line.source_document_id,
+    line.source_line_item_id,
+    sum(greatest(coalesce(line.quantity, 0), 0)) as delivered_qty
+  from public.document_line_items line
+  join public.documents dn on dn.id = line.document_id
+  where dn.doc_type = 'delivery_note'
+    and dn.status in ('sent', 'converted', 'overdue')
+    and line.source_document_id is not null
+    and line.source_line_item_id is not null
+  group by line.source_document_id, line.source_line_item_id
+),
 covered_delivery_notes as (
   select d.id as source_document_id
   from public.documents d
@@ -115,7 +135,53 @@ covered_delivery_notes as (
       )
     )
 ),
+line_deficit as (
+  select
+    src.document_id as source_document_id,
+    greatest(
+      0,
+      coalesce(src.quantity, 0) - least(
+        coalesce(src.quantity, 0),
+        coalesce(db.billed_qty, 0) +
+          case
+            when src_doc.doc_type = 'quotation' then coalesce(qd.delivered_qty, 0)
+            else 0
+          end
+      )
+    ) as remaining_qty,
+    case
+      when coalesce(src.quantity, 0) > 0 then round(
+        greatest(
+          0,
+          coalesce(src.quantity, 0) - least(
+            coalesce(src.quantity, 0),
+            coalesce(db.billed_qty, 0) +
+              case
+                when src_doc.doc_type = 'quotation' then coalesce(qd.delivered_qty, 0)
+                else 0
+              end
+          )
+        )
+          / src.quantity * coalesce(src.line_total, 0),
+        2
+      )
+      else 0
+    end as estimated_unbilled_amount
+  from public.document_line_items src
+  join public.documents src_doc on src_doc.id = src.document_id
+  left join detail_billed db
+    on db.source_document_id = src.document_id
+   and db.source_line_item_id = src.id
+  left join quote_delivered qd
+    on qd.source_document_id = src.document_id
+   and qd.source_line_item_id = src.id
+   and src_doc.doc_type = 'quotation'
+),
 cascade_covered as (
+  -- A cascade-only quotation is valid only when all of its DNs are genuinely
+  -- covered AND the quotation itself has no remaining quantity under the
+  -- combined direct + delivered coverage rule. A partial-delivery cascade is
+  -- therefore restored, not kept converted.
   select q.id as source_document_id
   from public.documents q
   where q.doc_type = 'quotation'
@@ -135,23 +201,17 @@ cascade_covered as (
           from covered_delivery_notes cdn
         )
     )
-),
-line_deficit as (
-  select
-    src.document_id as source_document_id,
-    greatest(0, coalesce(src.quantity, 0) - coalesce(db.billed_qty, 0)) as remaining_qty,
-    case
-      when coalesce(src.quantity, 0) > 0 then round(
-        greatest(0, coalesce(src.quantity, 0) - coalesce(db.billed_qty, 0))
-          / src.quantity * coalesce(src.line_total, 0),
-        2
+    and (
+      exists (
+        select 1 from reference_covered rc
+        where rc.source_document_id = q.id
       )
-      else 0
-    end as estimated_unbilled_amount
-  from public.document_line_items src
-  left join detail_billed db
-    on db.source_document_id = src.document_id
-   and db.source_line_item_id = src.id
+      or not exists (
+        select 1 from line_deficit ld
+        where ld.source_document_id = q.id
+          and ld.remaining_qty > 0.000000001
+      )
+    )
 ),
 flagged as (
   select
@@ -221,9 +281,12 @@ where d.id = f.source_document_id
   and d.status = 'converted'::public.document_status;
 
 -- 2. Quotations still `converted` after DN restoration: keep them only if
---    directly covered by an active positive reference row, fully covered
---    line-to-line, or all their DNs are still converted. Otherwise restore
---    to `sent` (this covers cascade-only quotations broken by step 1).
+--    directly covered by an active positive reference row, fully covered by
+--    direct detail invoice lines, or fully covered by combined direct +
+--    eligible delivered DN quantities when all their DNs are still converted.
+--    Otherwise restore to `sent` (this covers cascade-only quotations broken
+--    by step 1 and partial-delivery cascades). Zero-line / all-zero
+--    quotations remain covered.
 create temp table _repair_broken_quote_cascade on commit drop as
 with remaining_quotations as (
   select q.id
@@ -240,25 +303,20 @@ with remaining_quotations as (
         and inv.doc_type = 'invoice'
         and inv.status not in ('voided', 'draft')
     )
-    and not (
-      exists (
-        select 1 from public.document_line_items src
-        where src.document_id = q.id
-      )
-      and not exists (
-        select 1
-        from public.document_line_items src
-        where src.document_id = q.id
-          and (
-            select coalesce(sum(li.quantity), 0)
-            from public.document_line_items li
-            join public.documents inv on inv.id = li.document_id
-            where li.source_document_id = q.id
-              and li.source_line_item_id = src.id
-              and inv.doc_type = 'invoice'
-              and inv.status not in ('voided', 'draft')
-          ) < coalesce(src.quantity, 0) - 0.000000001
-      )
+    and exists (
+      select 1
+      from public.document_line_items src
+      where src.document_id = q.id
+        and coalesce(src.quantity, 0) > 0.000000001
+        and (
+          select coalesce(sum(greatest(coalesce(li.quantity, 0), 0)), 0)
+          from public.document_line_items li
+          join public.documents inv on inv.id = li.document_id
+          where li.source_document_id = q.id
+            and li.source_line_item_id = src.id
+            and inv.doc_type = 'invoice'
+            and inv.status not in ('voided', 'draft')
+        ) < coalesce(src.quantity, 0) - 0.000000001
     )
     and not (
       exists (
@@ -273,6 +331,34 @@ with remaining_quotations as (
           and dn.doc_type = 'delivery_note'
           and dn.converted_from_id = q.id
           and dn.status <> 'converted'
+      )
+      and not exists (
+        select 1
+        from public.document_line_items src
+        where src.document_id = q.id
+          and coalesce(src.quantity, 0) > 0.000000001
+          and (
+            (
+              select coalesce(sum(greatest(coalesce(li.quantity, 0), 0)), 0)
+              from public.document_line_items li
+              join public.documents inv on inv.id = li.document_id
+              where li.source_document_id = q.id
+                and li.source_line_item_id = src.id
+                and inv.doc_type = 'invoice'
+                and inv.status not in ('voided', 'draft')
+            )
+            +
+            (
+              select coalesce(sum(greatest(coalesce(dnl.quantity, 0), 0)), 0)
+              from public.document_line_items dnl
+              join public.documents dn on dn.id = dnl.document_id
+              where dnl.source_document_id = q.id
+                and dnl.source_line_item_id = src.id
+                and dn.user_id = q.user_id
+                and dn.doc_type = 'delivery_note'
+                and dn.status in ('sent', 'converted', 'overdue')
+            )
+          ) < coalesce(src.quantity, 0) - 0.000000001
       )
     )
 )

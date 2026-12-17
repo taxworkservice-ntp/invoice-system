@@ -63,13 +63,26 @@ import { DOC_TYPE_LABELS, PAYMENT_METHOD_LABELS, STATUS_LABELS } from "../../../
 import { documentTypeLabel } from "../../../lib/docLabels";
 import { canSendDocumentType, getWorkspacePermissions } from "../../../lib/permissions";
 import { isRefSummaryLine } from "../../../lib/refSummary";
-import { isDocumentOverdue, pickAmountDocument } from "../../../lib/dealStatus";
-import { DEAL_PHASE_ORDER, deriveDealStage, type DealPhase } from "../../../lib/dealWorkflow";
+import { pickAmountDocument } from "../../../lib/dealStatus";
+import { DEAL_PHASE_ORDER, type DealPhase } from "../../../lib/dealWorkflow";
+import {
+  buildDealNextStepPlan,
+  getSecondaryActionCopy,
+  isDocWorkflowResolved,
+  type DealNextStepCapabilities,
+  type PlannedDealAction,
+} from "../../../lib/dealNextStep";
 import { getDocumentAmount } from "../../../lib/documentAmount";
 import { DealHeader } from "../../../components/deal/DealHeader";
 import { DealConceptStrip } from "../../../components/deal/DealConceptStrip";
 import { DealDocumentHistory } from "../../../components/deal/DealDocumentHistory";
 import { DealManagementCard } from "../../../components/deal/DealManagementCard";
+import {
+  canUnlinkBillingNoteInvoices,
+  canUnlinkInvoiceDeliveryNotes,
+  getUnlinkErrorMessage,
+  hasActiveBillingLinks,
+} from "../../../lib/dealUnlink";
 import { TabList } from "../../../components/ui/TabList";
 import type { BorrowedDoc, DocWithMeta } from "../../../components/deal/types";
 import type {
@@ -83,6 +96,21 @@ import type {
   DocumentStatus,
   DocumentType,
 } from "../../../types";
+
+interface UnlinkSafetyState {
+  hasActiveDnLinks: boolean;
+  /** Active billing-note links on a note, or on an invoice holding it. */
+  hasActiveBillingLinks: boolean;
+  hasActiveReceipt: boolean;
+  linkedInvoiceStatuses: string[];
+}
+
+const EMPTY_UNLINK_SAFETY: UnlinkSafetyState = {
+  hasActiveDnLinks: false,
+  hasActiveBillingLinks: false,
+  hasActiveReceipt: false,
+  linkedInvoiceStatuses: [],
+};
 
 /** What each next-step action does — shown on its own choice card. */
 const ACTION_DESCRIPTIONS: Record<string, string> = {
@@ -98,73 +126,31 @@ const ACTION_DESCRIPTIONS: Record<string, string> = {
 /** The tag on the workflow's next step. */
 const NEXT_STEP_TAG = "ขั้นตอนถัดไป";
 
-/**
- * What a shortcut skips — the tag on the card that is not the next step.
- * The delivery-first option skips nothing (it only reorders), so it has none.
- */
-const ACTION_SKIP_TAGS: Record<string, string | undefined> = {
-  // รับเงินโดยไม่ออกใบวางบิล: payment is recorded per invoice, no
-  // consolidated billing statement. (The tax invoice already exists —
-  // it was issued with the invoice step.)
-  collect: "ข้ามใบวางบิล",
-  // ออกใบแจ้งหนี้โดยไม่บันทึกการส่ง: the invoice is issued, the delivery is not recorded.
-  convert: "ข้ามใบส่งของ",
-};
-
-/**
- * What a shortcut costs — shown as a warning line on its card. Only shortcuts
- * (never the next step) carry one: the next step is the full path, so there
- * is nothing to warn about.
- */
-const ACTION_CONSEQUENCES: Record<string, string | undefined> = {
-  // No consolidated billing statement — collection is tracked per invoice.
-  collect: "เก็บเงินตามใบแจ้งหนี้ทีละใบ ไม่มีเอกสารรวมยอด",
-  // No delivery record — the invoice is issued without recording the shipment.
-  convert: "ออกใบแจ้งหนี้โดยไม่บันทึกการส่งของ",
+type PageNextStepDoc = Document & {
+  line_items: DocumentLineItem[];
+  billing_invoice_ids: string[];
 };
 
 type MainAction =
-  | { type: "send_draft"; doc: Document; label: string; danger?: boolean }
-  | { type: "convert"; doc: Document; label: string }
-  | { type: "delivery_from_quote"; doc: Document; label: string }
-  | { type: "invoice_from_dns"; doc: Document; label: string }
-  | { type: "billing"; doc: Document; label: string; danger?: boolean }
-  | { type: "confirm_receipt"; doc: Document; label: string }
-  | { type: "collect"; doc: Document; label: string; danger?: boolean }
   | { type: "done"; label: string }
+  | PlannedDealAction<PageNextStepDoc>
   | null;
 
-/** The label of the "send this draft" action, per document type. */
-function sendDraftLabel(doc: Document): string {
-  if (doc.doc_type === "quotation") return "ส่งใบเสนอราคาให้ลูกค้า";
-  if (doc.doc_type === "invoice") return "ส่งใบแจ้งหนี้ให้ลูกค้า";
-  if (doc.doc_type === "delivery_note") return "บันทึกการส่งของ";
-  if (doc.doc_type === "credit_note") return "ออกใบลดหนี้ให้ลูกค้า";
-  if (doc.doc_type === "debit_note") return "ออกใบเพิ่มหนี้ให้ลูกค้า";
-  return "ส่งใบวางบิลให้ลูกค้า";
-}
-
-function getDocStage(doc: Document): "quote" | "invoice" | "collect" | "done" {
-  if (doc.status === "voided" || doc.status === "converted") return "done";
+function getDocStage(
+  doc: Document,
+  documents?: PageNextStepDoc[],
+): "quote" | "invoice" | "collect" | "done" {
+  if (isDocWorkflowResolved(doc, documents)) return "done";
   if (doc.doc_type === "quotation") return "quote";
-  if (doc.doc_type === "invoice" && doc.status !== "paid" && doc.status !== "partially_paid")
-    return "invoice";
-  if (doc.doc_type === "billing_note" && doc.status !== "paid" && doc.status !== "partially_paid")
+  if (doc.doc_type === "billing_note" || doc.status === "partially_paid") return "collect";
+  if (doc.doc_type === "invoice") return "invoice";
+  if (doc.doc_type === "delivery_note") return "invoice";
+  if (
+    doc.doc_type === "receipt" ||
+    doc.doc_type === "credit_note" ||
+    doc.doc_type === "debit_note"
+  ) {
     return "collect";
-  if (doc.status === "paid" || doc.status === "generated") return "done";
-  if (doc.status === "partially_paid") return "collect";
-  if (doc.doc_type === "delivery_note") {
-    return "invoice";
-  }
-  if (doc.doc_type === "receipt") return doc.status === "draft" ? "collect" : "done";
-  if (doc.doc_type === "credit_note") {
-    if (doc.status === "draft") return "collect";
-    if (doc.status === "sent" || doc.status === "issued") return "done";
-    return "done";
-  }
-  if (doc.doc_type === "debit_note") {
-    if (doc.status === "draft") return "collect";
-    return "done";
   }
   return "invoice";
 }
@@ -230,26 +216,17 @@ function assembleDocsWithMeta(
     current.push(item);
     billingByDoc.set(item.billing_note_id, current);
   }
-  const quotationsWithDownstream = new Set<string>();
-  for (const doc of docs) {
-    if (doc.status === "voided") continue;
-    if (doc.converted_from_id && doc.doc_type !== "quotation") {
-      quotationsWithDownstream.add(doc.converted_from_id);
-    }
-  }
-  for (const line of lineItems) {
-    if (!line.source_document_id) continue;
-    const parent = docs.find((d) => d.id === line.document_id);
-    if (parent && parent.status !== "voided" && parent.doc_type !== "quotation") {
-      quotationsWithDownstream.add(line.source_document_id);
-    }
-  }
+  const enrichedDocs: PageNextStepDoc[] = docs.map((doc) => ({
+    ...doc,
+    line_items: lineItemsByDoc.get(doc.id) || [],
+    billing_invoice_ids: (billingByDoc.get(doc.id) || []).map((link) => link.invoice_id),
+  }));
+  const stageById = new Map(
+    enrichedDocs.map((doc) => [doc.id, getDocStage(doc, enrichedDocs)]),
+  );
   return docs.map((doc) => ({
     document: doc,
-    stage:
-      doc.doc_type === "quotation" && quotationsWithDownstream.has(doc.id)
-        ? ("done" as const)
-        : getDocStage(doc),
+    stage: stageById.get(doc.id) || getDocStage(doc),
     line_items: lineItemsByDoc.get(doc.id) || [],
     billing_invoices: billingByDoc.get(doc.id) || [],
   }));
@@ -333,12 +310,13 @@ export default function DealDetailPage() {
   const [sendConfirmDoc, setSendConfirmDoc] = useState<Document | null>(null);
   const [reverting, setReverting] = useState(false);
   const [docNumberOverride, setDocNumberOverride] = useState("");
-  const [hasActiveDnLinks, setHasActiveDnLinks] = useState(false);
+  const [unlinkSafety, setUnlinkSafety] = useState<UnlinkSafetyState>(EMPTY_UNLINK_SAFETY);
   const [unlinkDnConfirm, setUnlinkDnConfirm] = useState<{
     invoiceNo: string;
     dns: { id: string; no: string }[];
   } | null>(null);
   const [unlinkingDn, setUnlinkingDn] = useState(false);
+  const [unlinkingInvoices, setUnlinkingInvoices] = useState(false);
 
   // Customer picker list is fetched lazily on first open (not on page
   // load) — a full customers-table fetch used to ride along with every
@@ -545,32 +523,20 @@ export default function DealDetailPage() {
           billingByDoc.set(item.billing_note_id, current);
         });
 
-        // A quotation whose pipeline has moved past it (a delivery note or
-        // invoice was created from it) must not keep the deal open — its stage
-        // becomes "done" even though its stored status stays "sent".
-        const quotationsWithDownstream = new Set<string>();
-        for (const doc of docs) {
-          if (doc.status === "voided") continue;
-          if (doc.converted_from_id && doc.doc_type !== "quotation") {
-            quotationsWithDownstream.add(doc.converted_from_id);
-          }
-        }
-        for (const line of (lineItemsData || []) as DocumentLineItem[]) {
-          if (!line.source_document_id) continue;
-          const parent = docs.find((d) => d.id === line.document_id);
-          if (parent && parent.status !== "voided" && parent.doc_type !== "quotation") {
-            quotationsWithDownstream.add(line.source_document_id);
-          }
-        }
+        const enrichedDocs: PageNextStepDoc[] = docs.map((doc) => ({
+          ...doc,
+          line_items: lineItemsByDoc.get(doc.id) || [],
+          billing_invoice_ids: (billingByDoc.get(doc.id) || []).map((link) => link.invoice_id),
+        }));
+        const stageById = new Map(
+          enrichedDocs.map((doc) => [doc.id, getDocStage(doc, enrichedDocs)]),
+        );
 
         if (dashboardStale()) return;
         setDocsWithMeta(
           docs.map((doc) => ({
             document: doc,
-            stage:
-              doc.doc_type === "quotation" && quotationsWithDownstream.has(doc.id)
-                ? ("done" as const)
-                : getDocStage(doc),
+            stage: stageById.get(doc.id) || getDocStage(doc),
             line_items: lineItemsByDoc.get(doc.id) || [],
             billing_invoices: billingByDoc.get(doc.id) || [],
           })),
@@ -969,42 +935,39 @@ export default function DealDetailPage() {
       toast.error("คุณไม่มีสิทธิ์แยกเอกสาร (ต้องมีสิทธิ์ยกเลิกเอกสาร)");
       return;
     }
-    const billingInvoices = activeDoc.billing_invoices || [];
-    const invoiceIds = billingInvoices.map((bi) => bi.invoice_id).filter(Boolean);
+    if (activeDoc.document.doc_type !== "billing_note") return;
+    const billingLinks = activeDoc.billing_invoices || [];
+    if (!hasActiveBillingLinks(billingLinks)) return;
+    const activeLinks = billingLinks.filter((bi) => bi.released_at == null);
+    const invoiceIds = activeLinks.map((bi) => bi.invoice_id).filter(Boolean);
     if (invoiceIds.length === 0) return;
 
-    for (const invoiceId of invoiceIds) {
-      const { data: newDeal } = await supabase
-        .from("deals")
-        .insert({ user_id: userId, customer_id: activeDoc.document.customer_id, is_active: true })
-        .select("id")
-        .single();
+    setUnlinkingInvoices(true);
+    try {
+      const { data, error } = await supabase.rpc("unlink_billing_note_invoices", {
+        p_billing_note_id: activeDoc.document.id,
+        p_user_id: userId,
+      });
+      if (error) throw error;
 
-      if (newDeal) {
-        await supabase
-          .from("documents")
-          .update({ status: "sent" as DocumentStatus, deal_id: newDeal.id })
-          .eq("id", invoiceId);
-      }
+      const result = (data && typeof data === "object" ? data : null) as {
+        released_invoice_ids?: unknown;
+        released_link_count?: unknown;
+      } | null;
+      const count = Array.isArray(result?.released_invoice_ids)
+        ? result.released_invoice_ids.length
+        : typeof result?.released_link_count === "number"
+          ? result.released_link_count
+          : invoiceIds.length;
+      toast.success(
+        `ยกเลิก ${activeDoc.document.doc_number || "ใบวางบิล"} แล้ว — ใบแจ้งหนี้ ${count} ใบกลับไปออกบิลใหม่ได้ทันที`,
+      );
+      navigate("/home");
+    } catch (err: unknown) {
+      toast.error(getUnlinkErrorMessage(err, "แยกใบแจ้งหนี้ออกจากใบวางบิลไม่สำเร็จ"));
+    } finally {
+      setUnlinkingInvoices(false);
     }
-
-    await supabase
-      .from("billing_note_invoices")
-      .delete()
-      .eq("billing_note_id", activeDoc.document.id);
-
-    await supabase
-      .from("documents")
-      .update({
-        status: "voided" as DocumentStatus,
-        voided_at: new Date().toISOString(),
-      })
-      .eq("id", activeDoc.document.id);
-
-    toast.success(
-      `ยกเลิก ${activeDoc.document.doc_number || "เอกสาร"} แล้ว — ${invoiceIds.length} งานขายถูกแยกกลับ · สร้างใหม่ได้ทันที`,
-    );
-    navigate("/home");
   };
 
   const handleUnlinkAllDeliveryNotes = async () => {
@@ -1046,52 +1009,33 @@ export default function DealDetailPage() {
       toast.error("คุณไม่มีสิทธิ์แยกใบส่งของ (ต้องมีสิทธิ์ยกเลิกเอกสาร)");
       return;
     }
-    const invoiceId = activeDoc.document.id;
+    if (activeDoc.document.doc_type !== "invoice") return;
 
     setUnlinkingDn(true);
     try {
-      for (const dn of target.dns) {
-        const { data: newDeal, error: dealError } = await supabase
-          .from("deals")
-          .insert({
-            user_id: userId,
-            customer_id: activeDoc.document.customer_id,
-            is_active: true,
-          })
-          .select("id")
-          .single();
+      const { data, error } = await supabase.rpc("unlink_invoice_delivery_notes", {
+        p_invoice_id: activeDoc.document.id,
+        p_user_id: userId,
+        p_delivery_note_ids: target.dns.map((d) => d.id),
+      });
+      if (error) throw error;
 
-        if (dealError || !newDeal) throw dealError || new Error("สร้างงานขายใหม่ไม่สำเร็จ");
-        const { error: dnError } = await supabase
-          .from("documents")
-          .update({ status: "sent" as DocumentStatus, deal_id: newDeal.id })
-          .eq("id", dn.id);
-        if (dnError) throw dnError;
-      }
-
-      const { error: releaseError } = await supabase
-        .from("invoice_delivery_notes")
-        .update({ released_at: new Date().toISOString() })
-        .eq("invoice_id", invoiceId)
-        .is("released_at", null);
-      if (releaseError) throw releaseError;
-
-      const { error: voidError } = await supabase
-        .from("documents")
-        .update({
-          status: "voided" as DocumentStatus,
-          voided_at: new Date().toISOString(),
-        })
-        .eq("id", invoiceId);
-      if (voidError) throw voidError;
-
+      const result = (data && typeof data === "object" ? data : null) as {
+        delivery_note_ids?: unknown;
+        released_link_count?: unknown;
+      } | null;
+      const count = Array.isArray(result?.delivery_note_ids)
+        ? result.delivery_note_ids.length
+        : typeof result?.released_link_count === "number"
+          ? result.released_link_count
+          : target.dns.length;
       setUnlinkDnConfirm(null);
       toast.success(
-        `แยกใบส่งของ ${target.dns.length} ใบ (${target.dns.map((d) => d.no).join(", ")}) ออกจาก ${target.invoiceNo} แล้ว — ใบส่งของกลับไปออกบิลใหม่ได้ทันที`,
+        `แยกใบส่งของ ${count} ใบ (${target.dns.map((d) => d.no).join(", ")}) ออกจาก ${target.invoiceNo} แล้ว — ใบส่งของกลับไปออกบิลใหม่ได้ทันที`,
       );
       navigate("/home");
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : "แยกใบส่งของไม่สำเร็จ");
+      toast.error(getUnlinkErrorMessage(err, "แยกใบส่งของไม่สำเร็จ"));
     } finally {
       setUnlinkingDn(false);
     }
@@ -1272,33 +1216,288 @@ export default function DealDetailPage() {
     [nonVoidedDocs, borrowedDocs],
   );
 
-  // Lookup for invoice variance badges — hoisted so it isn't rebuilt for
-  // every invoice row during render.
+  // Billing cross-references (best-effort): this deal's documents billed in
+  // another deal's invoice (source deals), or other deals' documents combined
+  // into this deal's invoice (billing-run deals).
+  const [billingRefs, setBillingRefs] = useState<{
+    billedIn: BillingRef | null;
+    /** Documents of this deal whose obligation lives in another deal. */
+    billedInDocIds: string[];
+    sourceDeals: Array<{ dealId: string; dealNumber: string | null; invoiceNumber: string | null }>;
+    /** Invoices on this deal held by an active billing note (counted through the note). */
+    heldInvoiceIds: string[];
+  }>({ billedIn: null, billedInDocIds: [], sourceDeals: [], heldInvoiceIds: [] });
+
+  useEffect(() => {
+    if (!userId || !deal || nonVoidedDocs.length === 0) {
+      setBillingRefs({ billedIn: null, billedInDocIds: [], sourceDeals: [], heldInvoiceIds: [] });
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const refs = await fetchWorkspaceBillingRefs(userId);
+        if (cancelled) return;
+        let billedIn: BillingRef | null = null;
+        const billedInDocIds = new Set<string>();
+        const heldInvoiceIds = new Set<string>();
+        for (const item of nonVoidedDocs) {
+          const ref = refs.get(item.document.id);
+          if (!ref) continue;
+          if (
+            ref.kind === "billing_note" &&
+            ref.invoiceStatus !== "draft" &&
+            ref.invoiceStatus !== "voided"
+          ) {
+            heldInvoiceIds.add(item.document.id);
+          }
+          if (ref.dealId !== deal.id) {
+            billedInDocIds.add(item.document.id);
+            if (!billedIn) billedIn = ref;
+          }
+        }
+        const myInvoiceIds = nonVoidedDocs
+          .filter((item) => item.document.doc_type === "invoice")
+          .map((item) => item.document.id);
+        const sourceDeals = myInvoiceIds.length
+          ? await fetchSourceDealsForInvoices(userId, myInvoiceIds, deal.id)
+          : [];
+        if (cancelled) return;
+        setBillingRefs({
+          billedIn,
+          billedInDocIds: [...billedInDocIds],
+          sourceDeals,
+          heldInvoiceIds: [...heldInvoiceIds],
+        });
+      } catch {
+        if (!cancelled) {
+          setBillingRefs({
+            billedIn: null,
+            billedInDocIds: [],
+            sourceDeals: [],
+            heldInvoiceIds: [],
+          });
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [userId, deal, nonVoidedDocs]);
+
+  const nextStepDocs = useMemo<PageNextStepDoc[]>(
+    () =>
+      nonVoidedDocs.map((item) => ({
+        ...item.document,
+        line_items: item.line_items,
+        billing_invoice_ids: item.billing_invoices.map((link) => link.invoice_id),
+      })),
+    [nonVoidedDocs],
+  );
+
+  const nextStepCapabilities = useMemo<DealNextStepCapabilities>(
+    () => ({
+      canSendDocumentType: (docType) => canSendDocumentType(permissions, docType),
+      canRecordPayments: permissions.canRecordPayments,
+    }),
+    [permissions],
+  );
+
+  const nextStepPlan = useMemo(
+    () =>
+      buildDealNextStepPlan<PageNextStepDoc>({
+        documents: nextStepDocs,
+        manualStage: deal?.manual_stage ?? null,
+        permissions: nextStepCapabilities,
+        unavailableDocIds: billingRefs.billedInDocIds,
+      }),
+    [
+      nextStepDocs,
+      deal?.manual_stage,
+      nextStepCapabilities,
+      billingRefs.billedInDocIds,
+    ],
+  );
+
+  // Management card / draft-edit target: the document the next step acts on,
+  // otherwise the newest unresolved document, otherwise the newest document.
   const activeDoc = useMemo(() => {
+    const primaryId = nextStepPlan.primaryAction?.doc.id;
+    if (primaryId) {
+      const found = nonVoidedDocs.find((item) => item.document.id === primaryId);
+      if (found) return found;
+    }
     const unresolved = nonVoidedDocs.filter((item) => item.stage !== "done");
     if (unresolved.length > 0) return unresolved[unresolved.length - 1];
     return nonVoidedDocs[nonVoidedDocs.length - 1] || null;
-  }, [nonVoidedDocs]);
+  }, [nextStepPlan.primaryAction, nonVoidedDocs]);
 
+  const activeDocId = activeDoc?.document.id ?? null;
+  const activeDocType = activeDoc?.document.doc_type ?? null;
+  const activeDocStatus = activeDoc?.document.status ?? null;
+
+  // Unlink-button gating: fetch active links / receipts / linked invoice
+  // statuses for the active document so unsafe states never offer an unlink
+  // the transactional RPC would reject.
   useEffect(() => {
     if (
-      !activeDoc ||
-      activeDoc.document.doc_type !== "invoice" ||
-      activeDoc.document.status === "voided"
+      !activeDocId ||
+      !activeDocType ||
+      activeDocStatus === "voided" ||
+      (activeDocType !== "invoice" && activeDocType !== "billing_note")
     ) {
-      setHasActiveDnLinks(false);
+      setUnlinkSafety(EMPTY_UNLINK_SAFETY);
       return;
     }
-    const checkDnLinks = async () => {
-      const { count } = await supabase
-        .from("invoice_delivery_notes")
-        .select("invoice_id", { count: "exact", head: true })
-        .eq("invoice_id", activeDoc.document.id)
-        .is("released_at", null);
-      setHasActiveDnLinks((count ?? 0) > 0);
+    const docId = activeDocId;
+    const docType = activeDocType;
+
+    let cancelled = false;
+    setUnlinkSafety(EMPTY_UNLINK_SAFETY);
+
+    const checkUnlinkSafety = async () => {
+      try {
+        if (docType === "invoice") {
+          const [dnResult, billingLinkResult, receiptLinkResult, receiptDocResult] =
+            await Promise.all([
+              supabase
+                .from("invoice_delivery_notes")
+                .select("invoice_id", { count: "exact", head: true })
+                .eq("invoice_id", docId)
+                .is("released_at", null),
+              supabase
+                .from("billing_note_invoices")
+                .select("id")
+                .eq("invoice_id", docId)
+                .is("released_at", null)
+                .limit(1),
+              supabase
+                .from("receipt_invoices")
+                .select("receipt_id")
+                .eq("invoice_id", docId)
+                .limit(20),
+              supabase
+                .from("documents")
+                .select("id")
+                .eq("doc_type", "receipt")
+                .eq("converted_from_id", docId)
+                .neq("status", "voided")
+                .limit(1),
+            ]);
+
+          let hasActiveReceipt = (receiptDocResult.data?.length ?? 0) > 0;
+          const receiptIds = (receiptLinkResult.data || [])
+            .map((row) => row.receipt_id)
+            .filter(Boolean);
+          if (!hasActiveReceipt && receiptIds.length > 0) {
+            const { data: receipts } = await supabase
+              .from("documents")
+              .select("id")
+              .in("id", receiptIds)
+              .eq("doc_type", "receipt")
+              .neq("status", "voided")
+              .limit(1);
+            hasActiveReceipt = (receipts?.length ?? 0) > 0;
+          }
+
+          if (!cancelled) {
+            setUnlinkSafety({
+              hasActiveDnLinks: (dnResult.count ?? 0) > 0,
+              hasActiveBillingLinks: (billingLinkResult.data?.length ?? 0) > 0,
+              hasActiveReceipt,
+              linkedInvoiceStatuses: [],
+            });
+          }
+          return;
+        }
+
+        // Billing note: active links, linked invoice statuses, receipts on
+        // the note or any linked invoice.
+        const { data: linkRows } = await supabase
+          .from("billing_note_invoices")
+          .select("invoice_id")
+          .eq("billing_note_id", docId)
+          .is("released_at", null);
+        const invoiceIds = Array.from(
+          new Set(
+            (linkRows || [])
+              .map((row) => row.invoice_id)
+              .filter((id): id is string => Boolean(id)),
+          ),
+        );
+
+        let linkedInvoiceStatuses: string[] = [];
+        if (invoiceIds.length > 0) {
+          const { data: invoices } = await supabase
+            .from("documents")
+            .select("id, status")
+            .in("id", invoiceIds);
+          const statusById = new Map(
+            (invoices || []).map((row) => [row.id, String(row.status)]),
+          );
+          linkedInvoiceStatuses = invoiceIds.map((id) => statusById.get(id) ?? "__missing__");
+        }
+
+        const sourceIds = [docId, ...invoiceIds];
+        const { data: receiptDocs } = await supabase
+          .from("documents")
+          .select("id")
+          .eq("doc_type", "receipt")
+          .neq("status", "voided")
+          .in("converted_from_id", sourceIds)
+          .limit(1);
+        let hasActiveReceipt = (receiptDocs?.length ?? 0) > 0;
+
+        if (!hasActiveReceipt) {
+          const receiptIdSet = new Set<string>();
+          const { data: bySource } = await supabase
+            .from("receipt_invoices")
+            .select("receipt_id")
+            .eq("source_billing_note_id", docId)
+            .limit(20);
+          for (const row of bySource || []) {
+            if (row.receipt_id) receiptIdSet.add(row.receipt_id);
+          }
+          if (invoiceIds.length > 0) {
+            const { data: byInvoice } = await supabase
+              .from("receipt_invoices")
+              .select("receipt_id")
+              .in("invoice_id", invoiceIds)
+              .limit(50);
+            for (const row of byInvoice || []) {
+              if (row.receipt_id) receiptIdSet.add(row.receipt_id);
+            }
+          }
+          if (receiptIdSet.size > 0) {
+            const { data: receipts } = await supabase
+              .from("documents")
+              .select("id")
+              .in("id", Array.from(receiptIdSet))
+              .eq("doc_type", "receipt")
+              .neq("status", "voided")
+              .limit(1);
+            hasActiveReceipt = (receipts?.length ?? 0) > 0;
+          }
+        }
+
+        if (!cancelled) {
+          setUnlinkSafety({
+            hasActiveDnLinks: false,
+            hasActiveBillingLinks: invoiceIds.length > 0,
+            hasActiveReceipt,
+            linkedInvoiceStatuses,
+          });
+        }
+      } catch {
+        if (!cancelled) setUnlinkSafety(EMPTY_UNLINK_SAFETY);
+      }
     };
-    checkDnLinks();
-  }, [activeDoc?.document.id, activeDoc?.document.doc_type]);
+
+    checkUnlinkSafety();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeDocId, activeDocType, activeDocStatus]);
 
   const amountDoc = useMemo(() => {
     // Shared selector (BN > INV > TIR > QT > DN) — same result as home.
@@ -1393,39 +1592,11 @@ export default function DealDetailPage() {
     };
   }, [latestQuotation, nonVoidedDocs]);
 
-  const hasQuotationDeliveryActivity = useMemo(() => {
-    if (!latestQuotation) return false;
-    const quoteId = latestQuotation.document.id;
-    return nonVoidedDocs.some((item) => {
-      if (item.document.doc_type !== "delivery_note") return false;
-      if (item.document.converted_from_id === quoteId) return true;
-      return item.line_items.some((line) => line.source_document_id === quoteId);
-    });
-  }, [latestQuotation, nonVoidedDocs]);
-
   // A deal is done only when real work closed it. A lone converted paper
   // (its downstream lives in another deal or was deleted) or a lone
   // adjustment note must not close the deal by itself.
-  const allDone =
-    nonVoidedDocs.length > 0 &&
-    nonVoidedDocs.every((item) => item.stage === "done") &&
-    nonVoidedDocs.some(
-      (item) =>
-        item.document.status !== "converted" &&
-        item.document.doc_type !== "credit_note" &&
-        item.document.doc_type !== "debit_note",
-    );
+  const allDone = nextStepPlan.isDone;
   const hasPaidDocs = nonVoidedDocs.some((item) => item.document.status === "paid");
-  const deliveryNotes = useMemo(
-    () => nonVoidedDocs.filter((item) => item.document.doc_type === "delivery_note"),
-    [nonVoidedDocs],
-  );
-  // Sent (= not yet fully billed) delivery notes can still be invoiced even
-  // after the deal is paid — partial deliveries may continue afterwards.
-  const billableSentDns = useMemo(
-    () => deliveryNotes.filter((item) => item.document.status === "sent"),
-    [deliveryNotes],
-  );
   const dnAction = useMemo(() => {
     if (!latestQuotation || latestQuotation.document.status !== "sent") return null;
     const draftDn = nonVoidedDocs.find(
@@ -1462,32 +1633,9 @@ export default function DealDetailPage() {
       target: { type: "form" as const, quotationId: latestQuotation.document.id },
     };
   }, [latestQuotation, nonVoidedDocs, deliveryProgress]);
-  const statusDoc = useMemo(() => {
-    if (!allDone) return activeDoc?.document || null;
-
-    const latestReceipt = [...nonVoidedDocs]
-      .reverse()
-      .find((item) => item.document.doc_type === "receipt");
-    if (latestReceipt) return latestReceipt.document;
-
-    const latestPaid = [...nonVoidedDocs].reverse().find((item) => item.document.status === "paid");
-    if (latestPaid) return latestPaid.document;
-
-    return activeDoc?.document || nonVoidedDocs[nonVoidedDocs.length - 1]?.document || null;
-  }, [activeDoc, allDone, nonVoidedDocs]);
   const title = deal?.title || customer?.name || "งานขาย";
-  const isOverdue = statusDoc ? isDocumentOverdue(statusDoc) : false;
-  const workflow = useMemo(
-    () =>
-      deriveDealStage({
-        documents: nonVoidedDocs.map((item) => item.document),
-        latestDocument: activeDoc?.document ?? null,
-        isDone: allDone,
-        isOverdue,
-        manualStage: deal?.manual_stage ?? null,
-      }),
-    [nonVoidedDocs, activeDoc, allDone, isOverdue, deal?.manual_stage],
-  );
+  const isOverdue = nextStepPlan.isOverdue;
+  const workflow = nextStepPlan.stage;
   const lifecyclePosition =
     workflow.phase === "done"
       ? DEAL_PHASE_ORDER.length
@@ -1530,14 +1678,26 @@ export default function DealDetailPage() {
   // billing-note form skips the locked and the voided-linked ones the same
   // way).
   const unpaidInvoices = useMemo(() => {
-    const billed = new Set<string>();
+    const lockedByNonVoidedBillingNote = new Set<string>();
     for (const item of docsWithMeta) {
-      for (const link of item.billing_invoices) billed.add(link.invoice_id);
+      const note = item.document;
+      if (note.doc_type !== "billing_note" || note.status === "voided") continue;
+      for (const link of item.billing_invoices) {
+        if (link.invoice_id) lockedByNonVoidedBillingNote.add(link.invoice_id);
+      }
+    }
+    for (const heldId of billingRefs.heldInvoiceIds) {
+      lockedByNonVoidedBillingNote.add(heldId);
     }
     return docsWithMeta
       .map((item) => item.document)
-      .filter((doc) => doc.doc_type === "invoice" && doc.status === "sent" && !billed.has(doc.id));
-  }, [docsWithMeta]);
+      .filter(
+        (doc) =>
+          doc.doc_type === "invoice" &&
+          (doc.status === "sent" || doc.status === "overdue") &&
+          !lockedByNonVoidedBillingNote.has(doc.id),
+      );
+  }, [docsWithMeta, billingRefs.heldInvoiceIds]);
 
   const unpaidInvoicesFacts = useMemo(() => {
     if (unpaidInvoices.length === 0) return undefined;
@@ -1545,124 +1705,21 @@ export default function DealDetailPage() {
     return `${unpaidInvoices.length} ใบแจ้งหนี้ค้างชำระ · ฿${formatCurrency(total)}`;
   }, [unpaidInvoices]);
 
-  // The draft billing note holding each invoice, if any. A note that was
-  // saved but never sent flips its invoices to "in_billing" and locks them to
-  // that note, so the note is what has to move next.
-  const draftBillingNoteFor = useMemo(() => {
-    const map = new Map<string, Document>();
-    for (const item of docsWithMeta) {
-      const note = item.document;
-      if (note.doc_type !== "billing_note" || note.status !== "draft") continue;
-      for (const link of item.billing_invoices) map.set(link.invoice_id, note);
-    }
-    return map;
-  }, [docsWithMeta]);
-
   const mainAction: MainAction = useMemo(() => {
-    if (!activeDoc) return null;
-    const doc = activeDoc.document;
-    if (allDone) return { type: "done", label: "เสร็จสิ้น" };
-    if (doc.status === "draft") {
-      if (doc.doc_type === "receipt") {
-        if (!permissions.canRecordPayments) return null;
-        return { type: "confirm_receipt", doc, label: "ยืนยันการรับเงิน" };
-      }
-      if (!canSendDocumentType(permissions, doc.doc_type)) return null;
-      return {
-        type: "send_draft",
-        doc,
-        label: sendDraftLabel(doc),
-      };
-    }
-    if (doc.doc_type === "delivery_note" && doc.status === "sent") {
-      if (!canSendDocumentType(permissions, doc.doc_type)) return null;
-      return { type: "invoice_from_dns", doc, label: "ออกใบแจ้งหนี้จากใบส่งของ" };
-    }
-    if (doc.doc_type === "quotation" && (doc.status === "sent" || doc.status === "overdue")) {
-      if (!canSendDocumentType(permissions, doc.doc_type)) return null;
-      return hasQuotationDeliveryActivity
-        ? { type: "delivery_from_quote", doc, label: "บันทึกการส่งของ" }
-        : { type: "convert", doc, label: "ออกใบแจ้งหนี้ต่อ" };
-    }
-    // The invoice is waiting for a billing note that was drafted but never
-    // sent. It is locked to that note (the picker skips it, and the trigger
-    // blocks any other link), so the next step is to send the note.
-    // If the draft note is gone (voided/deleted), the lock is orphaned —
-    // offer a fresh billing note instead of a dead end.
-    if (doc.doc_type === "invoice" && doc.status === "in_billing") {
-      const draftNote = draftBillingNoteFor.get(doc.id);
-      if (draftNote && canSendDocumentType(permissions, "billing_note")) {
-        return { type: "send_draft", doc: draftNote, label: sendDraftLabel(draftNote) };
-      }
-      if (permissions.canRecordPayments) {
-        return { type: "billing", doc, label: "ออกใบวางบิล" };
-      }
-    }
-    if (doc.doc_type === "invoice" && (doc.status === "sent" || doc.status === "overdue")) {
-      if (!permissions.canRecordPayments) return null;
-      const overdue = doc.status === "overdue" || isDocumentOverdue(doc);
-      return {
-        type: "billing",
-        doc,
-        label: overdue ? "เกินกำหนด — ออกใบวางบิล" : "ออกใบวางบิล",
-        danger: overdue || undefined,
-      };
-    }
-    if (doc.doc_type === "billing_note" && (doc.status === "sent" || doc.status === "overdue")) {
-      if (!permissions.canRecordPayments) return null;
-      return {
-        type: "collect",
-        doc,
-        label: isDocumentOverdue(doc) ? "เกินกำหนด — บันทึกรับเงิน" : "บันทึกรับเงิน",
-        danger: isDocumentOverdue(doc),
-      };
-    }
-    if (
-      (doc.doc_type === "billing_note" || doc.doc_type === "invoice") &&
-      doc.status === "partially_paid"
-    ) {
-      if (!permissions.canRecordPayments) return null;
-      return { type: "collect", doc, label: "รับชำระเพิ่ม" };
-    }
-    return null;
-  }, [activeDoc, allDone, hasQuotationDeliveryActivity, permissions, draftBillingNoteFor]);
+    if (nextStepPlan.isDone) return { type: "done", label: "เสร็จสิ้น" };
+    return nextStepPlan.primaryAction;
+  }, [nextStepPlan.isDone, nextStepPlan.primaryAction]);
 
-  const optionalAction = useMemo(() => {
-    if (!activeDoc || allDone) return null;
-    const doc = activeDoc.document;
-
-    if (
-      doc.doc_type === "quotation" &&
-      (doc.status === "sent" || doc.status === "overdue") &&
-      canSendDocumentType(permissions, doc.doc_type)
-    ) {
-      return mainAction?.type === "delivery_from_quote"
-        ? { type: "convert" as const, doc, label: "ออกใบแจ้งหนี้โดยไม่บันทึกการส่ง" }
-        : {
-            type: "delivery_from_quote" as const,
-            doc,
-            label: "ส่งของก่อน แล้วออกใบแจ้งหนี้ภายหลัง",
-          };
-    }
-
-    if (
-      doc.doc_type === "invoice" &&
-      (doc.status === "sent" || doc.status === "overdue") &&
-      permissions.canRecordPayments
-    ) {
-      return { type: "collect" as const, doc, label: "รับเงินโดยไม่ออกใบวางบิล" };
-    }
-
-    return null;
-  }, [activeDoc, allDone, mainAction?.type, permissions]);
+  const optionalAction: MainAction = nextStepPlan.secondaryAction;
 
   const actionHint = useMemo(() => {
-    if (!activeDoc?.document.doc_number) return "";
-    if (activeDoc.document.due_date) {
-      return `ครบกำหนด ${docDate.date(activeDoc.document.due_date)} • ${activeDoc.document.doc_number}`;
+    const hintDoc = nextStepPlan.primaryAction?.doc ?? activeDoc?.document ?? null;
+    if (!hintDoc?.doc_number) return "";
+    if (hintDoc.due_date) {
+      return `ครบกำหนด ${docDate.date(hintDoc.due_date)} • ${hintDoc.doc_number}`;
     }
-    return activeDoc.document.doc_number;
-  }, [activeDoc, docDate]);
+    return hintDoc.doc_number;
+  }, [nextStepPlan.primaryAction, activeDoc, docDate]);
 
   /** One place that performs a next-step action — cards and buttons share it. */
   function runAction(action: Exclude<NonNullable<MainAction>, { type: "done" }>) {
@@ -1672,8 +1729,14 @@ export default function DealDetailPage() {
       createDocument("invoice_from_quotation", { quotationId: action.doc.id });
     if (action.type === "delivery_from_quote")
       createDocument("delivery_note_from_quotation", { quotationId: action.doc.id });
-    if (action.type === "invoice_from_dns")
-      createDocument("invoice_from_delivery_notes", { dnId: action.doc.id });
+    if (action.type === "invoice_from_dns") {
+      const dnIds = action.dnIds && action.dnIds.length > 0 ? action.dnIds : [action.doc.id];
+      if (dnIds.length > 1) {
+        createDocument("invoice_from_delivery_notes", { dnIds: dnIds.join(",") });
+      } else {
+        createDocument("invoice_from_delivery_notes", { dnId: dnIds[0] });
+      }
+    }
     if (action.type === "billing") createDocument("billing_note", { dealId });
     if (action.type === "collect") handleOpenPaymentModal(action.doc);
   }
@@ -1700,102 +1763,63 @@ export default function DealDetailPage() {
     const build = (
       action: Exclude<NonNullable<MainAction>, { type: "done" }>,
       isNextStep: boolean,
-    ): NextStepOption => ({
-      key: action.type,
-      label: action.label,
-      // "collect" means two different things: recording payment against an
-      // issued billing note (the full path — nothing skipped), or collecting
-      // straight against an invoice (skips the billing note). The card must
-      // say which one it is.
-      description:
-        action.type === "collect" && action.doc.doc_type === "billing_note"
-          ? "บันทึกรับเงินตามใบวางบิล ระบบจะสร้างใบเสร็จให้โดยอัตโนมัติ"
-          : (ACTION_DESCRIPTIONS[action.type] ?? ""),
-      icon: iconForAction(action.type),
-      // The next step is the app's primary blue; the shortcut that skips a
-      // step says which one it skips.
-      tag: isNextStep ? NEXT_STEP_TAG : ACTION_SKIP_TAGS[action.type],
-      consequence: isNextStep ? undefined : ACTION_CONSEQUENCES[action.type],
-      emphasis: isNextStep ? "primary" : undefined,
-      // The billing note would cover every invoice still waiting to be paid.
-      facts: action.type === "billing" ? unpaidInvoicesFacts : undefined,
-      danger: "danger" in action && action.danger === true,
-      loading: actionLoadingId === action.doc.id,
-      onClick: () => runAction(action),
-    });
+    ): NextStepOption => {
+      const secondaryCopy = isNextStep ? {} : getSecondaryActionCopy(action.variant);
+      return {
+        key: `${action.type}-${action.doc.id}`,
+        label: action.label,
+        // "collect" means two different things: recording payment against an
+        // issued billing note (the full path — nothing skipped), or collecting
+        // straight against an invoice (skips the billing note). The card must
+        // say which one it is.
+        description:
+          action.type === "collect" && action.doc.doc_type === "billing_note"
+            ? "บันทึกรับเงินตามใบวางบิล ระบบจะสร้างใบเสร็จให้โดยอัตโนมัติ"
+            : (ACTION_DESCRIPTIONS[action.type] ?? ""),
+        icon: iconForAction(action.type),
+        // The next step is the app's primary blue; a semantic shortcut that
+        // skips a step says which one it skips.
+        tag: isNextStep ? NEXT_STEP_TAG : secondaryCopy.tag,
+        consequence: isNextStep ? undefined : secondaryCopy.consequence,
+        emphasis: isNextStep ? "primary" : undefined,
+        // The billing note would cover every invoice still waiting to be paid.
+        facts: action.type === "billing" ? unpaidInvoicesFacts : undefined,
+        danger: "danger" in action && action.danger === true,
+        loading: actionLoadingId === action.doc.id,
+        onClick: () => runAction(action),
+      };
+    };
 
     if (!mainAction || mainAction.type === "done") return [];
 
-    const options: NextStepOption[] = [build(mainAction, true)];
-    if (optionalAction) options.push(build(optionalAction, false));
+    const entries: Array<{
+      action: Exclude<NonNullable<MainAction>, { type: "done" }>;
+      isNextStep: boolean;
+      option: NextStepOption;
+    }> = [{ action: mainAction, isNextStep: true, option: build(mainAction, true) }];
+    if (optionalAction) {
+      entries.push({
+        action: optionalAction,
+        isNextStep: false,
+        option: build(optionalAction, false),
+      });
+    }
 
     // The operational path (delivery / payment) reads first, the paperwork
     // path (invoice / billing note) second. The sides follow the path, not
     // which action happens to be the next step, so the pair does not move
     // when the deal's state changes.
-    const operationalSide = (key: string) => key === "delivery_from_quote" || key === "collect";
+    const operationalSide = (type: string) =>
+      type === "delivery_from_quote" || type === "collect";
     if (
-      options.length === 2 &&
-      !operationalSide(options[0].key) &&
-      operationalSide(options[1].key)
+      entries.length === 2 &&
+      !operationalSide(entries[0].action.type) &&
+      operationalSide(entries[1].action.type)
     ) {
-      [options[0], options[1]] = [options[1], options[0]];
+      [entries[0], entries[1]] = [entries[1], entries[0]];
     }
-    return options;
+    return entries.map((entry) => entry.option);
   })();
-
-  // Billing cross-references (best-effort): this deal's documents billed in
-  // another deal's invoice (source deals), or other deals' documents combined
-  // into this deal's invoice (billing-run deals).
-  const [billingRefs, setBillingRefs] = useState<{
-    billedIn: BillingRef | null;
-    sourceDeals: Array<{ dealId: string; dealNumber: string | null; invoiceNumber: string | null }>;
-    /** Invoices on this deal held by an active billing note (counted through the note). */
-    heldInvoiceIds: string[];
-  }>({ billedIn: null, sourceDeals: [], heldInvoiceIds: [] });
-
-  useEffect(() => {
-    if (!userId || !deal || nonVoidedDocs.length === 0) {
-      setBillingRefs({ billedIn: null, sourceDeals: [], heldInvoiceIds: [] });
-      return;
-    }
-    let cancelled = false;
-    (async () => {
-      try {
-        const refs = await fetchWorkspaceBillingRefs(userId);
-        if (cancelled) return;
-        let billedIn: BillingRef | null = null;
-        const heldInvoiceIds = new Set<string>();
-        for (const item of nonVoidedDocs) {
-          const ref = refs.get(item.document.id);
-          if (!ref) continue;
-          if (
-            ref.kind === "billing_note" &&
-            ref.invoiceStatus !== "draft" &&
-            ref.invoiceStatus !== "voided"
-          ) {
-            heldInvoiceIds.add(item.document.id);
-          }
-          if (!billedIn && ref.dealId !== deal.id) {
-            billedIn = ref;
-          }
-        }
-        const myInvoiceIds = nonVoidedDocs
-          .filter((item) => item.document.doc_type === "invoice")
-          .map((item) => item.document.id);
-        const sourceDeals = myInvoiceIds.length
-          ? await fetchSourceDealsForInvoices(userId, myInvoiceIds, deal.id)
-          : [];
-        if (cancelled) return;
-        setBillingRefs({ billedIn, sourceDeals, heldInvoiceIds: [...heldInvoiceIds] });
-      } catch {
-        if (!cancelled) setBillingRefs({ billedIn: null, sourceDeals: [], heldInvoiceIds: [] });
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [userId, deal, nonVoidedDocs]);
 
   // Active billing notes hold their linked invoices. Count those invoices
   // through the note (never alongside it); cross-deal holds arrive through the
@@ -1855,19 +1879,23 @@ export default function DealDetailPage() {
       }
     : null;
 
-  // Billed-in deals collect in the other deal. The lifecycle phases stay
-  // local-factual, but the header pill must agree with the branch card —
-  // never claim "act here" while the only action points elsewhere.
+  // Billed-in deals collect in the other deal. The branch replaces the next
+  // step only when there is no local pending obligation; a multi-document
+  // source deal keeps its local next step and reaches the billing deal from
+  // the banners above.
+  const showBilledInBranch =
+    Boolean(billingRefs.billedIn) && (!mainAction || mainAction.type === "done");
+
   const displayWorkflow = useMemo(
     () =>
-      billingRefs.billedIn
+      showBilledInBranch && billingRefs.billedIn
         ? {
             ...workflow,
             stageLabel: "รวมบิลในงานอื่น",
             stageHint: `ติดตามที่ ${billingRefs.billedIn.dealNumber || billingRefs.billedIn.invoiceNumber || "งานขายอื่น"}`,
           }
         : workflow,
-    [billingRefs.billedIn, workflow],
+    [showBilledInBranch, billingRefs.billedIn, workflow],
   );
 
   // First-run teaching: show the draft → sent → paid model only while the
@@ -1954,7 +1982,7 @@ export default function DealDetailPage() {
             itemSummary,
             workflow: displayWorkflow,
             isOverdue,
-            overdueDueDate: activeDoc?.document.due_date ?? null,
+            overdueDueDate: nextStepPlan.overdueDocument?.due_date ?? null,
             amount: amountDoc ? getDocumentAmount(amountDoc.document) : 0,
             amountLabel,
             billingRefs,
@@ -2025,7 +2053,7 @@ export default function DealDetailPage() {
                 }}
               />{" "}
               <div className="mt-4">
-                {billedInBranchOption ? (
+                {billedInBranchOption && showBilledInBranch ? (
                   <NextStepPanel options={[billedInBranchOption]} />
                 ) : mainAction && mainAction.type !== "done" ? (
                   <>
@@ -2223,54 +2251,33 @@ export default function DealDetailPage() {
                   </p>
                 )}
 
-                {!allDone && (dnAction || billableSentDns.length > 0) && (
-                  <div
-                    className={`mt-3 grid gap-2 ${dnAction && billableSentDns.length > 0 ? "sm:grid-cols-2" : ""}`}
-                  >
-                    {dnAction && (
-                      <Button
-                        variant="secondary"
-                        tone={dnAction.disabled ? "slate" : "teal"}
-                        disabled={dnAction.disabled}
-                        className="w-full justify-center"
-                        onClick={() => {
-                          if (dnAction.disabled || !dnAction.target) return;
-                          if (dnAction.target.type === "form") {
-                            createDocument("delivery_note_from_quotation", {
-                              quotationId: dnAction.target.quotationId,
-                            });
-                          } else {
-                            navigate(`/documents/${dnAction.target.id}`);
-                          }
-                        }}
-                      >
-                        {dnAction.label}
-                        {dnAction.badge && (
-                          <span
-                            className={`ml-2 inline-flex items-center rounded-full px-2 py-0.5 text-label font-medium ${dnAction.disabled ? "bg-white/70 text-ink-500" : "bg-white/70 text-accent-teal"}`}
-                          >
-                            {dnAction.badge}
-                          </span>
-                        )}
-                      </Button>
-                    )}
-                    {billableSentDns.length > 0 && (
-                      <Button
-                        className="w-full justify-center"
-                        onClick={() =>
-                          createDocument("invoice_from_delivery_notes", {
-                            // Every billable note of the deal, not just the
-                            // first one — the button says "N ใบ".
-                            dnIds: billableSentDns.map((item) => item.document.id).join(","),
-                          })
+                {!allDone && dnAction && (
+                  <div className="mt-3 grid gap-2">
+                    <Button
+                      variant="secondary"
+                      tone={dnAction.disabled ? "slate" : "teal"}
+                      disabled={dnAction.disabled}
+                      className="w-full justify-center"
+                      onClick={() => {
+                        if (dnAction.disabled || !dnAction.target) return;
+                        if (dnAction.target.type === "form") {
+                          createDocument("delivery_note_from_quotation", {
+                            quotationId: dnAction.target.quotationId,
+                          });
+                        } else {
+                          navigate(`/documents/${dnAction.target.id}`);
                         }
-                      >
-                        ออกใบแจ้งหนี้จากใบส่งของ
-                        <span className="ml-2 inline-flex items-center rounded-full bg-white/25 px-2 py-0.5 text-label font-medium">
-                          {billableSentDns.length} ใบ
+                      }}
+                    >
+                      {dnAction.label}
+                      {dnAction.badge && (
+                        <span
+                          className={`ml-2 inline-flex items-center rounded-full px-2 py-0.5 text-label font-medium ${dnAction.disabled ? "bg-white/70 text-ink-500" : "bg-white/70 text-accent-teal"}`}
+                        >
+                          {dnAction.badge}
                         </span>
-                      </Button>
-                    )}
+                      )}
+                    </Button>
                   </div>
                 )}
               </Card>
@@ -2293,7 +2300,21 @@ export default function DealDetailPage() {
               activeDoc={activeDoc}
               allDone={allDone}
               hasPaidDocs={hasPaidDocs}
-              hasActiveDnLinks={hasActiveDnLinks}
+              canUnlinkInvoices={canUnlinkBillingNoteInvoices({
+                docType: activeDoc?.document.doc_type ?? "",
+                status: activeDoc?.document.status ?? "",
+                hasActiveLinks: unlinkSafety.hasActiveBillingLinks,
+                linkedInvoiceStatuses: unlinkSafety.linkedInvoiceStatuses,
+                hasActiveReceipt: unlinkSafety.hasActiveReceipt,
+              })}
+              canUnlinkDeliveryNotes={canUnlinkInvoiceDeliveryNotes({
+                docType: activeDoc?.document.doc_type ?? "",
+                status: activeDoc?.document.status ?? "",
+                hasActiveDnLinks: unlinkSafety.hasActiveDnLinks,
+                hasActiveReceipt: unlinkSafety.hasActiveReceipt,
+                hasActiveBillingNoteLink: unlinkSafety.hasActiveBillingLinks,
+              })}
+              unlinkingInvoices={unlinkingInvoices}
               permissions={permissions}
               isDevMode={isDevMode}
               docNumberOverride={docNumberOverride}
@@ -2579,7 +2600,8 @@ export default function DealDetailPage() {
             <div className="rounded-control border border-warning-border bg-warning-soft px-3 py-2 text-label leading-5 text-warning-text">
               <span className="font-semibold">{unlinkDnConfirm.invoiceNo}</span>{" "}
               จะถูกยกเลิกและเก็บไว้เป็นประวัติ ใบส่งของ {unlinkDnConfirm.dns.length}{" "}
-              ใบจะถูกแยกออกและกลับไปออกบิลใหม่ได้ทันที
+              ใบจะถูกแยกออกและกลับไปออกบิลใหม่ได้ทันที ระบบจะคืนสต็อกจากใบแจ้งหนี้ (ถ้ามี)
+              และปรับสถานะเอกสารต้นทางให้อัตโนมัติ
             </div>
             <ul className="divide-y divide-line-faint rounded-control border border-line">
               {unlinkDnConfirm.dns.map((dn) => (

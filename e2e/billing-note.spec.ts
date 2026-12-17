@@ -38,7 +38,7 @@ test.describe.serial("billing note journey", () => {
     // Saving a draft keeps the form open — sync on the insert completing.
     const saveDone = page.waitForResponse(
       (r) =>
-        r.url().includes("/rest/v1/documents") &&
+        r.url().includes("/rest/v1/rpc/create_billing_note_with_links") &&
         r.request().method() === "POST",
     );
     await page.getByRole("button", { name: "บันทึกร่าง" }).click();
