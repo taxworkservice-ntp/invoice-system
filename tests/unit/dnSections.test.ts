@@ -4,19 +4,24 @@ import {
   buildDnSectionPlan,
   buildDnSoHeaderPlan,
   countSectionItems,
+  deriveDnDisplayBlocks,
   DN_SECTION_TAG,
   filterDnRefMarkers,
   filterDnRenderLines,
   findAddSectionMarkerIndex,
   findInsertIndexAboveLine,
   findSectionEndIndex,
+  getDnDuplicateSectionMarkers,
   getDnLineSectionMap,
+  getDnLineSectionMarkerIds,
   getDnSectionDisplayNumbers,
   getDnSectionHeaders,
   getDnSectionMarkersWithoutChildren,
+  getDnSectionSummaries,
   getLegacyDnHeaderForConversion,
   isDnSectionMarker,
   joinDnSectionHeaders,
+  moveDnLineToSection,
   planDnRows,
   resolveSectionSoHeader,
   splitDnSectionHeaders,
@@ -459,5 +464,168 @@ describe("section insertion helpers", () => {
       formLine("blank", true, "   "),
     ];
     expect(findAddSectionMarkerIndex(lines)).toBeNull();
+  });
+});
+
+describe("display sections for the multi-SO form cards", () => {
+  const formLine = (id: string, isSectionMarker = false, item_name = id) => ({
+    id,
+    isSectionMarker,
+    item_name,
+  });
+
+  it("groups named headings with following items and keeps blank markers ungrouped", () => {
+    const lines = [
+      formLine("u0"),
+      formLine("blank0", true, "  "),
+      formLine("u1"),
+      formLine("m1", true, "  SO1  "),
+      formLine("a"),
+      formLine("b"),
+      formLine("blank1", true, ""),
+      formLine("c"),
+      formLine("m2", true, "SO2"),
+      formLine("d"),
+    ];
+    const blocks = deriveDnDisplayBlocks(lines);
+    expect(blocks.map((block) => block.kind)).toEqual([
+      "ungrouped",
+      "section",
+      "ungrouped",
+      "section",
+    ]);
+    const [u0, s1, u1, s2] = blocks;
+    expect(u0.kind === "ungrouped" && u0.lines.map((line) => line.id)).toEqual([
+      "u0",
+      "blank0",
+      "u1",
+    ]);
+    expect(s1.kind === "section" && s1.marker.id).toBe("m1");
+    expect(s1.kind === "section" && s1.items.map((line) => line.id)).toEqual(["a", "b"]);
+    expect(u1.kind === "ungrouped" && u1.lines.map((line) => line.id)).toEqual([
+      "blank1",
+      "c",
+    ]);
+    expect(s2.kind === "section" && s2.marker.id).toBe("m2");
+    expect(s2.kind === "section" && s2.items.map((line) => line.id)).toEqual(["d"]);
+  });
+
+  it("keeps every line when no named headings exist", () => {
+    const lines = [formLine("a"), formLine("b")];
+    const blocks = deriveDnDisplayBlocks(lines);
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0].kind).toBe("ungrouped");
+    expect(blocks[0].kind === "ungrouped" && blocks[0].lines.map((l) => l.id)).toEqual([
+      "a",
+      "b",
+    ]);
+  });
+
+  it("summarises named headings with named item counts and trimmed names", () => {
+    const lines = [
+      formLine("m1", true, "  SO1  "),
+      formLine("a"),
+      formLine("unnamed", false, "   "),
+      formLine("b"),
+      formLine("m2", true, "SO2"),
+      formLine("c"),
+    ];
+    expect(getDnSectionSummaries(lines)).toEqual([
+      { markerId: "m1", name: "SO1", itemCount: 2 },
+      { markerId: "m2", name: "SO2", itemCount: 1 },
+    ]);
+    expect([...getDnLineSectionMarkerIds(lines).entries()]).toEqual([
+      ["a", "m1"],
+      ["unnamed", "m1"],
+      ["b", "m1"],
+      ["c", "m2"],
+    ]);
+  });
+
+  it("flags duplicate trimmed case-insensitive headings without blocking", () => {
+    const lines = [
+      formLine("m1", true, "SO-1"),
+      formLine("a"),
+      formLine("m2", true, "  so-1 "),
+      formLine("b"),
+      formLine("m3", true, "SO-2"),
+      formLine("m4", true, "SO-2"),
+      formLine("c"),
+    ];
+    const duplicates = getDnDuplicateSectionMarkers(lines);
+    expect(duplicates.get("m1")).toBe("SO-1");
+    expect(duplicates.get("m2")).toBe("SO-1");
+    expect(duplicates.get("m3")).toBe("SO-2");
+    expect(duplicates.get("m4")).toBe("SO-2");
+    // Unique headings are never flagged.
+    expect(getDnDuplicateSectionMarkers([formLine("m1", true, "SO-1"), formLine("a")]).size).toBe(
+      0,
+    );
+  });
+});
+
+describe("move item to SO section", () => {
+  const formLine = (id: string, isSectionMarker = false, item_name = id) => ({
+    id,
+    isSectionMarker,
+    item_name,
+  });
+  const ids = (lines: { id: string }[]) => lines.map((line) => line.id);
+  const base = () => [
+    formLine("m1", true, "SO1"),
+    formLine("a"),
+    formLine("b"),
+    formLine("m2", true, "SO2"),
+    formLine("c"),
+  ];
+
+  it("inserts at the end of the target section, before the next marker or end", () => {
+    expect(ids(moveDnLineToSection(base(), "b", { kind: "section", markerId: "m2" })!)).toEqual([
+      "m1",
+      "a",
+      "m2",
+      "c",
+      "b",
+    ]);
+    expect(ids(moveDnLineToSection(base(), "c", { kind: "section", markerId: "m1" })!)).toEqual([
+      "m1",
+      "a",
+      "b",
+      "c",
+      "m2",
+    ]);
+    // Moving the last item of a section to its own end keeps the order.
+    expect(ids(moveDnLineToSection(base(), "b", { kind: "section", markerId: "m1" })!)).toEqual(
+      ids(base()),
+    );
+  });
+
+  it("moves a line out to the ungrouped top without duplicating or dropping lines", () => {
+    const moved = moveDnLineToSection(base(), "b", { kind: "ungrouped" })!;
+    expect(ids(moved)).toEqual(["b", "m1", "a", "m2", "c"]);
+    expect(moved).toHaveLength(base().length);
+    expect(new Set(ids(moved)).size).toBe(base().length);
+    // It is now outside every named section by the shared display derivation.
+    expect(getDnLineSectionMarkerIds(moved).get("b")).toBeNull();
+  });
+
+  it("moves ungrouped lines into a named section", () => {
+    const lines = [formLine("u"), formLine("m1", true, "SO1"), formLine("a")];
+    const moved = moveDnLineToSection(lines, "u", { kind: "section", markerId: "m1" })!;
+    expect(ids(moved)).toEqual(["m1", "a", "u"]);
+    expect(getDnLineSectionMarkerIds(moved).get("u")).toBe("m1");
+  });
+
+  it("returns null for invalid source or target so callers keep state", () => {
+    expect(moveDnLineToSection(base(), "missing", { kind: "ungrouped" })).toBeNull();
+    expect(moveDnLineToSection(base(), "m1", { kind: "ungrouped" })).toBeNull();
+    expect(moveDnLineToSection(base(), "a", { kind: "section", markerId: "missing" })).toBeNull();
+    const withBlank = [...base(), formLine("blank", true, "   ")];
+    expect(
+      moveDnLineToSection(withBlank, "a", { kind: "section", markerId: "blank" }),
+    ).toBeNull();
+    expect(
+      moveDnLineToSection(base(), "a", { kind: "section", markerId: "a" }),
+    ).toBeNull();
   });
 });

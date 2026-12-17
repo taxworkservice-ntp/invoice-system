@@ -104,7 +104,7 @@ export function DnSectionMarkerRow({
         },
         {
           key: "remove",
-          label: "ลบหัวข้อ SO นี้",
+          label: "ลบหัวข้อ SO นี้ (รายการด้านในยังอยู่)",
           icon: <Trash2 className="h-3.5 w-3.5 shrink-0" />,
           danger: true,
           onSelect: onRemove,
@@ -150,7 +150,7 @@ export function DnSectionMarkerRow({
             หัวข้อนี้ยังไม่มีรายการด้านล่าง — จะไม่พิมพ์บนใบส่งของ
           </p>
           <p className="mt-1 text-label leading-4 text-ink-500">
-            กด "เพิ่มรายการในกลุ่มนี้" ด้านล่างเพื่อเพิ่มรายการใต้หัวข้อนี้
+            กด "เพิ่มรายการใน SO นี้" ด้านล่างเพื่อเพิ่มรายการใต้หัวข้อนี้
           </p>
         </>
       ) : isBlank ? (
@@ -169,7 +169,7 @@ export function DnSectionMarkerRow({
           className="mt-2 inline-flex min-h-11 w-full items-center justify-center gap-1 rounded-control border border-dashed border-card-border bg-white px-2 py-1.5 text-label font-medium text-ink-600 transition-colors hover:border-primary hover:text-primary-deep md:min-h-0"
         >
           <Plus className="h-3.5 w-3.5" />
-          เพิ่มรายการในกลุ่มนี้
+          เพิ่มรายการใน SO นี้
         </button>
       ) : null}
     </div>

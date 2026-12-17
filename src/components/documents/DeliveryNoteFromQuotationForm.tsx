@@ -24,13 +24,21 @@ import { resolveDocNumber } from "../../lib/docNumber";
 import {
   DN_SECTION_TAG,
   countSectionItems,
+  deriveDnDisplayBlocks,
   findAddSectionMarkerIndex,
   findInsertIndexAboveLine,
   findSectionEndIndex,
+  getDnDuplicateSectionMarkers,
+  getDnLineSectionMarkerIds,
   getDnSectionDisplayNumbers,
   getDnSectionMarkersWithoutChildren,
+  getDnSectionSummaries,
   getLegacyDnHeaderForConversion,
   isDnSectionMarker,
+  moveDnLineToSection,
+  type DnDisplaySection,
+  type DnDisplayUngrouped,
+  type DnSectionMoveTarget,
 } from "../../lib/dnGroups";
 import { businessTodayString } from "../../lib/devDate";
 import {
@@ -41,7 +49,9 @@ import {
 } from "../../lib/documentLine";
 import {
   focusLineInput,
+  focusLineRow,
   moveLine as moveLineInList,
+  refocusLineInput,
   removeLine as removeLineFromList,
 } from "../../lib/lineDraft";
 import { calculateLineAmounts, calculateTax } from "../../lib/tax";
@@ -59,12 +69,14 @@ import {
 import { Modal } from "../ui/Modal";
 import { PoTaskFields } from "./PoTaskFields";
 import { DnSectionMarkerRow } from "./DnSectionMarkerRow";
+import { DnSectionCard } from "./DnSectionCard";
 import { DeliveryNoteStepHeader } from "./DeliveryNoteStepHeader";
 import { DeliveryNoteWizardFooter } from "./DeliveryNoteWizardFooter";
 import { DeliveryDateChoice } from "./DeliveryDateChoice";
 import { DnOptionalDetails } from "./DnOptionalDetails";
 import { DnLineRowActions } from "./DnLineRowActions";
 import {
+  DN_WIZARD_ERRORS,
   adjacentDnWizardStep,
   isValidIsoDate,
   validateDnWizardStep,
@@ -629,6 +641,23 @@ export function DeliveryNoteFromQuotationForm({
         : [],
     [requirePriceReview, selectedLines],
   );
+  // Named sections with no deliverable line under them would silently drop off
+  // the saved/printed document — block them (same run-splitting as print).
+  const emptySectionIds = useMemo(
+    () => getDnSectionMarkersWithoutChildren(selectedLines),
+    [selectedLines],
+  );
+  const emptyNamedSections = useMemo(
+    () =>
+      getDnSectionSummaries(selectedLines).filter((section) =>
+        emptySectionIds.has(section.markerId),
+      ),
+    [selectedLines, emptySectionIds],
+  );
+  const emptySectionNames = useMemo(
+    () => emptyNamedSections.map((section) => section.name),
+    [emptyNamedSections],
+  );
   const wizardValidation = useMemo(
     () => ({
       requireCustomer: false,
@@ -636,6 +665,7 @@ export function DeliveryNoteFromQuotationForm({
       issueDate,
       itemCount: itemLineCount,
       emptyMarkerCount: emptyMarkerIds.length,
+      emptySectionNames,
       pendingPriceReviewCount: pricePendingIds.length,
       amountDisplay,
     }),
@@ -644,6 +674,7 @@ export function DeliveryNoteFromQuotationForm({
       issueDate,
       itemLineCount,
       emptyMarkerIds.length,
+      emptySectionNames,
       pricePendingIds.length,
       amountDisplay,
     ],
@@ -721,6 +752,11 @@ export function DeliveryNoteFromQuotationForm({
   }, [hideCompleted, lines]);
 
   const hiddenCompletedCount = lines.length - visibleLines.length;
+  // Display sections mirror the print run-splitting; saved payload stays flat.
+  const displayBlocks = useMemo(() => deriveDnDisplayBlocks(visibleLines), [visibleLines]);
+  const namedSections = useMemo(() => getDnSectionSummaries(lines), [lines]);
+  const duplicateSectionNames = useMemo(() => getDnDuplicateSectionMarkers(lines), [lines]);
+  const lineSectionMarkerIds = useMemo(() => getDnLineSectionMarkerIds(lines), [lines]);
 
   const tax = useMemo(() => {
     return calculateTax(
@@ -740,21 +776,6 @@ export function DeliveryNoteFromQuotationForm({
 
   // Form badges mirror the printed G / G.j hierarchy whenever grouping is on.
   const lineNumbers = useMemo(() => getDnSectionDisplayNumbers(lines), [lines]);
-  const emptySectionIds = useMemo(() => getDnSectionMarkersWithoutChildren(lines), [lines]);
-  // Item ids nested under a non-blank marker — indented as a visual section.
-  // Mirrors getDnSectionDisplayNumbers: a blank marker ends the run.
-  const inSectionIds = useMemo(() => {
-    const ids = new Set<string>();
-    let inSection = false;
-    for (const line of lines) {
-      if (line.isSectionMarker) {
-        inSection = line.item_name.trim() !== "";
-        continue;
-      }
-      if (inSection) ids.add(line.id);
-    }
-    return ids;
-  }, [lines]);
 
   const moveLine = (lineId: string, direction: "up" | "down") => {
     setStepError(null);
@@ -822,6 +843,33 @@ export function DeliveryNoteFromQuotationForm({
     setLines((current) =>
       current.map((line) => (line.id === lineId ? { ...line, ...patch } : line)),
     );
+  };
+
+  /** Rename typing for marker lines — blank↔named swaps the row container, so
+   * keep focus/caret in the same heading input across that transition. */
+  const handleSectionNameChange = (lineId: string, value: string) => {
+    const previous = lines.find((line) => line.id === lineId);
+    updateLine(lineId, { item_name: value });
+    if (previous && !previous.item_name.trim() !== !value.trim()) {
+      refocusLineInput(lineId);
+    }
+  };
+
+  const focusDnSection = (markerId: string) => {
+    window.setTimeout(() => {
+      const section = document.getElementById(`dn-section-${markerId}`);
+      if (!section) return;
+      section.scrollIntoView({ behavior: "smooth", block: "center" });
+      section.focus({ preventScroll: true });
+    }, 40);
+  };
+
+  /** Move an item line into a named SO section or out to the ungrouped area. */
+  const moveItemToSection = (lineId: string, target: DnSectionMoveTarget) => {
+    setStepError(null);
+    setSaveError("");
+    setLines((current) => moveDnLineToSection(current, lineId, target) ?? current);
+    focusLineRow(lineId);
   };
 
   /** Apply a catalog item to a line (dropdown pick or exact-name typing).
@@ -947,6 +995,9 @@ export function DeliveryNoteFromQuotationForm({
         setStepError(`กรุณายืนยันราคาอีก ${pricePendingIds.length} รายการก่อนไปขั้นตอนถัดไป`);
         setEditingLineId(pricePendingIds[0]);
       }
+      if (result.code === "empty-section" && emptyNamedSections[0]) {
+        focusDnSection(emptyNamedSections[0].markerId);
+      }
       return;
     }
     setStepError(null);
@@ -991,6 +1042,14 @@ export function DeliveryNoteFromQuotationForm({
       setStep(2);
       setStepError("กรุณาระบุเลข SO หรือชื่อหัวข้อให้ครบทุกหัวข้อ");
       if (firstEmpty) setEditingLineId(firstEmpty.id);
+      return;
+    }
+    // Named SO headings with zero item lines under them would silently vanish
+    // from the saved/printed note — surface the section instead of dropping it.
+    if (emptyNamedSections.length > 0) {
+      setStep(2);
+      setStepError(DN_WIZARD_ERRORS.emptySection(emptyNamedSections[0].name));
+      focusDnSection(emptyNamedSections[0].markerId);
       return;
     }
     // Required print mode — never pre-selected, the officer picks every time.
@@ -1235,6 +1294,457 @@ export function DeliveryNoteFromQuotationForm({
     ? DN_AMOUNT_DISPLAY_COPY[amountDisplay].title
     : "ยังไม่ได้เลือก";
 
+  const sectionMoveFor = (line: DeliveryLine) => ({
+    sections: namedSections.map((section) => ({
+      markerId: section.markerId,
+      name: section.name,
+    })),
+    currentMarkerId: lineSectionMarkerIds.get(line.id) ?? null,
+    onMove: (targetMarkerId: string | null) =>
+      moveItemToSection(
+        line.id,
+        targetMarkerId == null
+          ? { kind: "ungrouped" }
+          : { kind: "section", markerId: targetMarkerId },
+      ),
+  });
+
+  const markerRowFields = (line: DeliveryLine) => {
+    const index = lines.findIndex((item) => item.id === line.id);
+    const markerNumber = lineNumbers.get(line.id);
+    return (
+      <DnSectionMarkerRow
+        value={line.item_name}
+        onChange={(value) => handleSectionNameChange(line.id, value)}
+        onRemove={() => removeLine(line.id)}
+        onMoveUp={() => moveLine(line.id, "up")}
+        onMoveDown={() => moveLine(line.id, "down")}
+        canMoveUp={index > 0}
+        canMoveDown={index < lines.length - 1}
+        warnEmpty={emptySectionIds.has(line.id)}
+        sectionNumber={markerNumber ?? undefined}
+        itemCount={countSectionItems(lines, line.id)}
+        onAddItem={() => addItemToSection(line.id)}
+      />
+    );
+  };
+
+  const renderDesktopMarkerRow = (line: DeliveryLine) => (
+    <tr key={line.id} id={`dn-line-${line.id}`} tabIndex={-1} className="focus:outline-none">
+      <td colSpan={7} className="px-3 py-2">
+        {markerRowFields(line)}
+      </td>
+    </tr>
+  );
+
+  const renderDesktopItemRow = (line: DeliveryLine) => {
+    const index = lines.findIndex((item) => item.id === line.id);
+    const remaining = line.source
+      ? round3(line.source.quantity - line.delivered - line.pending)
+      : null;
+    const fullTarget = remaining != null ? Math.max(0, remaining) : null;
+    const over = remaining !== null && line.quantity > Math.max(0, remaining);
+    const lineCalc = calculateLineAmounts({
+      unit_price: line.unit_price,
+      quantity: line.quantity,
+      discount_percent: line.discount_percent,
+    });
+    const done = line.quantity > 0;
+    const needsPrice = requirePriceReview && !line.price_confirmed;
+    const openEditor = () => setEditingLineId(line.id);
+
+    return (
+      <tr
+        key={line.id}
+        id={`dn-line-${line.id}`}
+        tabIndex={-1}
+        className="focus:outline-none"
+      >
+        <td className="min-w-0 px-3 py-2 align-top">
+          <div className="flex items-start gap-2">
+            <span
+              className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-label font-semibold leading-none ${
+                done
+                  ? "border-success-border bg-paid-bg text-paid-text"
+                  : "border-primary-border bg-primary-soft text-primary"
+              }`}
+              title={done ? "ใส่จำนวนแล้ว" : "ยังไม่ได้ใส่จำนวน"}
+            >
+              {done ? (
+                <Check className="h-3 w-3" />
+              ) : (
+                (lineNumbers.get(line.id) ?? index + 1)
+              )}
+            </span>
+            <div className="min-w-0 flex-1">
+              <button
+                type="button"
+                onClick={openEditor}
+                title="แก้ไขรายการ"
+                className="block min-w-0 text-left"
+              >
+                <span className="block text-body font-medium text-ink-900">
+                  {line.item_name || (
+                    <span className="font-normal text-ink-400">
+                      ยังไม่ระบุชื่อ — แตะเพื่อเพิ่ม
+                    </span>
+                  )}
+                </span>
+              </button>
+              {line.source?.item_sku && (
+                <span className="block text-label text-ink-500">
+                  SKU: {line.source.item_sku}
+                </span>
+              )}
+              {line.line_note.trim() && (
+                <span className="block line-clamp-2 text-label text-ink-500">
+                  {line.line_note}
+                </span>
+              )}
+              {over && (
+                <button
+                  type="button"
+                  onClick={openEditor}
+                  className="mt-0.5 block text-left text-label font-medium text-warning-text"
+                >
+                  เกินคงเหลือ{" "}
+                  {formatQty(round3(line.quantity - Math.max(0, remaining!)))}{" "}
+                  {line.unit} — ตรวจสอบก่อนส่ง
+                </button>
+              )}
+              {needsPrice && (
+                <button
+                  type="button"
+                  onClick={openEditor}
+                  className="mt-0.5 block text-left text-label font-medium text-warning-text"
+                >
+                  รอการยืนยันราคา — แตะเพื่อยืนยัน
+                </button>
+              )}
+              {line.hide_amounts_on_print && (
+                <span className="mt-0.5 block text-label text-ink-400">
+                  ซ่อนราคาใน PDF
+                </span>
+              )}
+            </div>
+          </div>
+        </td>
+        <td className="px-2 py-2 align-top">
+          <div className="flex items-center justify-end gap-1.5">
+            <NumericInput
+              bare
+              ariaLabel={`จำนวนส่ง ${line.item_name || `รายการที่ ${index + 1}`}`}
+              value={line.quantity}
+              maxFractionDigits={3}
+              onValueChange={(next) => updateQuantity(line.id, String(next))}
+              className="min-h-11 w-20 rounded-control border border-card-border bg-white px-2 py-1 text-right text-body tabular-nums text-ink-900 focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20 md:min-h-0"
+            />
+            {fullTarget != null && fullTarget > 0 && (
+              <button
+                type="button"
+                onClick={() => setQuantityToRemaining(line.id)}
+                disabled={line.quantity === fullTarget}
+                title={`ใส่คงเหลือทั้งหมด ${formatQty(fullTarget)} ${line.unit}`.trim()}
+                className={`rounded-control border px-2 py-1 text-label font-medium transition-colors ${
+                  line.quantity === fullTarget
+                    ? "cursor-default border-card-border bg-white text-ink-300"
+                    : "border-primary-border bg-primary-soft text-primary-deep hover:bg-primary-soft/70"
+                }`}
+              >
+                เต็ม
+              </button>
+            )}
+          </div>
+          {remaining != null && (
+            <div className="mt-0.5 text-right text-label text-ink-500">
+              คงเหลือ {formatQty(Math.max(0, remaining))}
+            </div>
+          )}
+        </td>
+        <td className="whitespace-nowrap px-2 py-2 align-top text-ink-600">
+          {line.unit || "—"}
+        </td>
+        <td className="whitespace-nowrap px-2 py-2 text-right align-top tabular-nums text-ink-700">
+          ฿{formatCurrency(line.unit_price)}
+        </td>
+        <td className="whitespace-nowrap px-2 py-2 text-right align-top tabular-nums text-ink-600">
+          {line.discount_percent ? `${formatQty(line.discount_percent)}%` : "—"}
+        </td>
+        <td className="whitespace-nowrap px-2 py-2 text-right align-top font-medium tabular-nums text-ink-900">
+          ฿{formatCurrency(lineCalc.lineTotal)}
+        </td>
+        <td className="px-2 py-2 align-top">
+          <div className="flex justify-end">
+            <DnLineRowActions
+              itemName={line.item_name}
+              position={index + 1}
+              canMoveUp={index > 0}
+              canMoveDown={index < lines.length - 1}
+              onEdit={openEditor}
+              onPriceHistory={
+                line.item_id
+                  ? () => setPriceHistoryLineId(line.id)
+                  : undefined
+              }
+              onInsertSectionAbove={() => insertSectionMarkerAbove(line.id)}
+              sectionMove={sectionMoveFor(line)}
+              onMoveUp={() => moveLine(line.id, "up")}
+              onMoveDown={() => moveLine(line.id, "down")}
+              onDelete={() => removeLine(line.id)}
+            />
+          </div>
+        </td>
+      </tr>
+    );
+  };
+
+  const renderMobileMarkerRow = (line: DeliveryLine) => (
+    <div key={line.id} id={`dn-line-${line.id}`} tabIndex={-1} className="focus:outline-none">
+      {markerRowFields(line)}
+    </div>
+  );
+
+  const renderMobileItemCard = (line: DeliveryLine) => {
+    const index = lines.findIndex((item) => item.id === line.id);
+    const remaining = line.source
+      ? round3(line.source.quantity - line.delivered - line.pending)
+      : null;
+    const fullTarget = remaining != null ? Math.max(0, remaining) : null;
+    const over = remaining !== null && line.quantity > Math.max(0, remaining);
+    const lineCalc = calculateLineAmounts({
+      unit_price: line.unit_price,
+      quantity: line.quantity,
+      discount_percent: line.discount_percent,
+    });
+    const needsPrice = requirePriceReview && !line.price_confirmed;
+    const openEditor = () => setEditingLineId(line.id);
+    return (
+      <div
+        key={line.id}
+        id={`dn-line-${line.id}`}
+        tabIndex={-1}
+        className="rounded-card border border-card-border bg-white p-3 focus:outline-none"
+      >
+        <div className="flex items-start gap-2">
+          <div className="min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={openEditor}
+              className="block min-w-0 text-left"
+            >
+              <span className="block text-body font-medium text-ink-900">
+                {line.item_name || (
+                  <span className="font-normal text-ink-400">
+                    ยังไม่ระบุชื่อ — แตะเพื่อเพิ่ม
+                  </span>
+                )}
+              </span>
+            </button>
+            <div className="mt-0.5 text-label text-ink-500">
+              {remaining != null
+                ? `คงเหลือ ${formatQty(Math.max(0, remaining))} ${line.unit || ""}`.trim()
+                : line.unit || "—"}
+            </div>
+            {line.line_note.trim() && (
+              <div className="line-clamp-2 text-label text-ink-500">
+                {line.line_note}
+              </div>
+            )}
+          </div>
+          <DnLineRowActions
+            itemName={line.item_name}
+            position={index + 1}
+            canMoveUp={index > 0}
+            canMoveDown={index < lines.length - 1}
+            onEdit={openEditor}
+            onPriceHistory={
+              line.item_id ? () => setPriceHistoryLineId(line.id) : undefined
+            }
+            onInsertSectionAbove={() => insertSectionMarkerAbove(line.id)}
+            sectionMove={sectionMoveFor(line)}
+            onMoveUp={() => moveLine(line.id, "up")}
+            onMoveDown={() => moveLine(line.id, "down")}
+            onDelete={() => removeLine(line.id)}
+          />
+        </div>
+
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <NumericInput
+            bare
+            ariaLabel={`จำนวนส่ง ${line.item_name || `รายการที่ ${index + 1}`}`}
+            value={line.quantity}
+            maxFractionDigits={3}
+            onValueChange={(next) => updateQuantity(line.id, String(next))}
+            className="min-h-11 w-24 rounded-control border border-card-border bg-white px-3 py-2 text-right text-body tabular-nums text-ink-900 focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20 md:min-h-0"
+          />
+          <span className="text-label text-ink-500">{line.unit || "—"}</span>
+          {fullTarget != null && fullTarget > 0 && (
+            <button
+              type="button"
+              onClick={() => setQuantityToRemaining(line.id)}
+              disabled={line.quantity === fullTarget}
+              title={`ใส่คงเหลือทั้งหมด ${formatQty(fullTarget)} ${line.unit}`.trim()}
+              className={`min-h-11 rounded-control border px-3 py-2 text-label font-medium transition-colors ${
+                line.quantity === fullTarget
+                  ? "cursor-default border-card-border bg-white text-ink-300"
+                  : "border-primary-border bg-primary-soft text-primary-deep hover:bg-primary-soft/70"
+              }`}
+            >
+              เต็ม
+            </button>
+          )}
+          <span className="ml-auto text-right text-label tabular-nums text-ink-600">
+            ฿{formatCurrency(line.unit_price)} ·{" "}
+            <span className="font-medium text-ink-900">
+              ฿{formatCurrency(lineCalc.lineTotal)}
+            </span>
+          </span>
+        </div>
+
+        {over && (
+          <button
+            type="button"
+            onClick={openEditor}
+            className="mt-1.5 block text-left text-label font-medium text-warning-text"
+          >
+            เกินคงเหลือ{" "}
+            {formatQty(round3(line.quantity - Math.max(0, remaining!)))}{" "}
+            {line.unit} — ตรวจสอบก่อนส่ง
+          </button>
+        )}
+        {needsPrice && (
+          <button
+            type="button"
+            onClick={openEditor}
+            className="mt-1 block text-left text-label font-medium text-warning-text"
+          >
+            รอการยืนยันราคา — แตะเพื่อยืนยัน
+          </button>
+        )}
+        {line.hide_amounts_on_print && (
+          <span className="mt-1 block text-label text-ink-400">
+            ซ่อนราคาใน PDF
+          </span>
+        )}
+      </div>
+    );
+  };
+
+  const emptyLinesPlaceholder = (
+    <div className="rounded-control border border-dashed border-card-border px-4 py-6 text-center text-label text-ink-400">
+      ยังไม่มีรายการ — กดปุ่มเพิ่มสินค้าด้านล่าง
+    </div>
+  );
+
+  const renderSectionCard = (block: DnDisplaySection<DeliveryLine>) => {
+    const marker = block.marker;
+    const markerIndex = lines.findIndex((line) => line.id === marker.id);
+    const markerNumber = lineNumbers.get(marker.id);
+    const itemCount = countSectionItems(lines, marker.id);
+    const emptyPlaceholder =
+      block.items.length === 0 && itemCount === 0 ? (
+        <p className="rounded-control border border-dashed border-card-border px-3 py-4 text-center text-label text-ink-400">
+          ยังไม่มีรายการในหัวข้อนี้ — กด "เพิ่มรายการใน SO นี้" ด้านล่าง
+        </p>
+      ) : null;
+    return (
+      <DnSectionCard
+        key={block.key}
+        markerId={marker.id}
+        value={marker.item_name}
+        onChange={(value) => handleSectionNameChange(marker.id, value)}
+        onRemove={() => removeLine(marker.id)}
+        onMoveUp={() => moveLine(marker.id, "up")}
+        onMoveDown={() => moveLine(marker.id, "down")}
+        canMoveUp={markerIndex > 0}
+        canMoveDown={markerIndex >= 0 && markerIndex < lines.length - 1}
+        warnEmpty={emptySectionIds.has(marker.id)}
+        duplicateName={duplicateSectionNames.get(marker.id) ?? null}
+        sectionNumber={markerNumber ?? undefined}
+        itemCount={itemCount}
+        onAddItem={() => addItemToSection(marker.id)}
+      >
+        {!isMobileViewport ? (
+          block.items.length > 0 ? (
+            <div className="overflow-x-auto rounded-control border border-card-border bg-white">
+              <table
+                className="w-full text-body"
+                aria-label={`รายการในหัวข้อ SO ${marker.item_name.trim()}`}
+              >
+                <tbody className="divide-y divide-line-faint">
+                  {block.items.map(renderDesktopItemRow)}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            emptyPlaceholder
+          )
+        ) : block.items.length > 0 ? (
+          <div className="space-y-2">{block.items.map(renderMobileItemCard)}</div>
+        ) : (
+          emptyPlaceholder
+        )}
+      </DnSectionCard>
+    );
+  };
+
+  const renderUngroupedBlock = (block: DnDisplayUngrouped<DeliveryLine>) => {
+    const mixedWithSections = namedSections.length > 0;
+    return (
+      <div key={block.key} className="space-y-2">
+        {mixedWithSections ? (
+          <p className="text-label font-medium text-ink-500">รายการที่ยังไม่จัดกลุ่ม</p>
+        ) : null}
+        {!isMobileViewport ? (
+          <div className="overflow-x-auto rounded-card border border-card-border">
+            <table className="w-full text-body">
+              <thead>
+                <tr className="border-b border-card-border bg-paper-soft/60 text-left text-label text-ink-500">
+                  <th scope="col" className="px-3 py-2 font-medium">
+                    รายการ
+                  </th>
+                  <th scope="col" className="w-40 px-2 py-2 text-right font-medium">
+                    จำนวนส่ง
+                  </th>
+                  <th scope="col" className="w-16 px-2 py-2 font-medium">
+                    หน่วย
+                  </th>
+                  <th scope="col" className="w-24 px-2 py-2 text-right font-medium">
+                    ราคา/หน่วย
+                  </th>
+                  <th scope="col" className="w-16 px-2 py-2 text-right font-medium">
+                    ส่วนลด
+                  </th>
+                  <th scope="col" className="w-28 px-2 py-2 text-right font-medium">
+                    ยอดเงิน
+                  </th>
+                  <th scope="col" className="w-12 px-2 py-2">
+                    <span className="sr-only">จัดการ</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line-faint">
+                {block.lines.map((line) =>
+                  line.isSectionMarker
+                    ? renderDesktopMarkerRow(line)
+                    : renderDesktopItemRow(line),
+                )}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {block.lines.map((line) =>
+              line.isSectionMarker
+                ? renderMobileMarkerRow(line)
+                : renderMobileItemCard(line),
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   return (
     <AppShell title={headerTitle} showBack>
       <div className="pb-4">
@@ -1369,373 +1879,40 @@ export function DeliveryNoteFromQuotationForm({
                 </p>
               )}
 
-              {!isMobileViewport ? (
-                <div className="overflow-x-auto rounded-card border border-card-border">
-                <table className="w-full text-body">
-                  <thead>
-                    <tr className="border-b border-card-border bg-paper-soft/60 text-left text-label text-ink-500">
-                      <th scope="col" className="px-3 py-2 font-medium">
-                        รายการ
-                      </th>
-                      <th scope="col" className="w-40 px-2 py-2 text-right font-medium">
-                        จำนวนส่ง
-                      </th>
-                      <th scope="col" className="w-16 px-2 py-2 font-medium">
-                        หน่วย
-                      </th>
-                      <th scope="col" className="w-24 px-2 py-2 text-right font-medium">
-                        ราคา/หน่วย
-                      </th>
-                      <th scope="col" className="w-16 px-2 py-2 text-right font-medium">
-                        ส่วนลด
-                      </th>
-                      <th scope="col" className="w-28 px-2 py-2 text-right font-medium">
-                        ยอดเงิน
-                      </th>
-                      <th scope="col" className="w-12 px-2 py-2">
-                        <span className="sr-only">จัดการ</span>
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-line-faint">
-                    {visibleLines.map((line) => {
-                      const index = lines.findIndex((item) => item.id === line.id);
-                      if (line.isSectionMarker) {
-                        const markerNumber = lineNumbers.get(line.id);
-                        return (
-                          <tr key={line.id} id={`dn-line-${line.id}`}>
-                            <td colSpan={7} className="px-3 py-2">
-                              <DnSectionMarkerRow
-                                value={line.item_name}
-                                onChange={(value) => updateLine(line.id, { item_name: value })}
-                                onRemove={() => removeLine(line.id)}
-                                onMoveUp={() => moveLine(line.id, "up")}
-                                onMoveDown={() => moveLine(line.id, "down")}
-                                canMoveUp={index > 0}
-                                canMoveDown={index < lines.length - 1}
-                                warnEmpty={emptySectionIds.has(line.id)}
-                                sectionNumber={markerNumber ?? undefined}
-                                itemCount={countSectionItems(lines, line.id)}
-                                onAddItem={() => addItemToSection(line.id)}
-                              />
-                            </td>
-                          </tr>
-                        );
-                      }
-                      const remaining = line.source
-                        ? round3(line.source.quantity - line.delivered - line.pending)
-                        : null;
-                      const fullTarget = remaining != null ? Math.max(0, remaining) : null;
-                      const over = remaining !== null && line.quantity > Math.max(0, remaining);
-                      const lineCalc = calculateLineAmounts({
-                        unit_price: line.unit_price,
-                        quantity: line.quantity,
-                        discount_percent: line.discount_percent,
-                      });
-                      const done = line.quantity > 0;
-                      const needsPrice = requirePriceReview && !line.price_confirmed;
-                      const openEditor = () => setEditingLineId(line.id);
-
-                      return (
-                        <tr key={line.id} id={`dn-line-${line.id}`}>
-                          <td
-                            className={`min-w-0 px-3 py-2 align-top ${inSectionIds.has(line.id) ? "pl-6" : ""}`}
-                          >
-                            <div className="flex items-start gap-2">
-                              <span
-                                className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-label font-semibold leading-none ${
-                                  done
-                                    ? "border-success-border bg-paid-bg text-paid-text"
-                                    : "border-primary-border bg-primary-soft text-primary"
-                                }`}
-                                title={done ? "ใส่จำนวนแล้ว" : "ยังไม่ได้ใส่จำนวน"}
-                              >
-                                {done ? (
-                                  <Check className="h-3 w-3" />
-                                ) : (
-                                  (lineNumbers.get(line.id) ?? index + 1)
-                                )}
-                              </span>
-                              <div className="min-w-0 flex-1">
-                                <button
-                                  type="button"
-                                  onClick={openEditor}
-                                  title="แก้ไขรายการ"
-                                  className="block min-w-0 text-left"
-                                >
-                                  <span className="block text-body font-medium text-ink-900">
-                                    {line.item_name || (
-                                      <span className="font-normal text-ink-400">
-                                        ยังไม่ระบุชื่อ — แตะเพื่อเพิ่ม
-                                      </span>
-                                    )}
-                                  </span>
-                                </button>
-                                {line.source?.item_sku && (
-                                  <span className="block text-label text-ink-500">
-                                    SKU: {line.source.item_sku}
-                                  </span>
-                                )}
-                                {line.line_note.trim() && (
-                                  <span className="block line-clamp-2 text-label text-ink-500">
-                                    {line.line_note}
-                                  </span>
-                                )}
-                                {over && (
-                                  <button
-                                    type="button"
-                                    onClick={openEditor}
-                                    className="mt-0.5 block text-left text-label font-medium text-warning-text"
-                                  >
-                                    เกินคงเหลือ{" "}
-                                    {formatQty(round3(line.quantity - Math.max(0, remaining!)))}{" "}
-                                    {line.unit} — ตรวจสอบก่อนส่ง
-                                  </button>
-                                )}
-                                {needsPrice && (
-                                  <button
-                                    type="button"
-                                    onClick={openEditor}
-                                    className="mt-0.5 block text-left text-label font-medium text-warning-text"
-                                  >
-                                    รอการยืนยันราคา — แตะเพื่อยืนยัน
-                                  </button>
-                                )}
-                                {line.hide_amounts_on_print && (
-                                  <span className="mt-0.5 block text-label text-ink-400">
-                                    ซ่อนราคาใน PDF
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                          </td>
-                          <td className="px-2 py-2 align-top">
-                            <div className="flex items-center justify-end gap-1.5">
-                              <NumericInput
-                                bare
-                                ariaLabel={`จำนวนส่ง ${line.item_name || `รายการที่ ${index + 1}`}`}
-                                value={line.quantity}
-                                maxFractionDigits={3}
-                                onValueChange={(next) => updateQuantity(line.id, String(next))}
-                                className="min-h-11 w-20 rounded-control border border-card-border bg-white px-2 py-1 text-right text-body tabular-nums text-ink-900 focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20 md:min-h-0"
-                              />
-                              {fullTarget != null && fullTarget > 0 && (
-                                <button
-                                  type="button"
-                                  onClick={() => setQuantityToRemaining(line.id)}
-                                  disabled={line.quantity === fullTarget}
-                                  title={`ใส่คงเหลือทั้งหมด ${formatQty(fullTarget)} ${line.unit}`.trim()}
-                                  className={`rounded-control border px-2 py-1 text-label font-medium transition-colors ${
-                                    line.quantity === fullTarget
-                                      ? "cursor-default border-card-border bg-white text-ink-300"
-                                      : "border-primary-border bg-primary-soft text-primary-deep hover:bg-primary-soft/70"
-                                  }`}
-                                >
-                                  เต็ม
-                                </button>
-                              )}
-                            </div>
-                            {remaining != null && (
-                              <div className="mt-0.5 text-right text-label text-ink-500">
-                                คงเหลือ {formatQty(Math.max(0, remaining))}
-                              </div>
-                            )}
-                          </td>
-                          <td className="whitespace-nowrap px-2 py-2 align-top text-ink-600">
-                            {line.unit || "—"}
-                          </td>
-                          <td className="whitespace-nowrap px-2 py-2 text-right align-top tabular-nums text-ink-700">
-                            ฿{formatCurrency(line.unit_price)}
-                          </td>
-                          <td className="whitespace-nowrap px-2 py-2 text-right align-top tabular-nums text-ink-600">
-                            {line.discount_percent ? `${formatQty(line.discount_percent)}%` : "—"}
-                          </td>
-                          <td className="whitespace-nowrap px-2 py-2 text-right align-top font-medium tabular-nums text-ink-900">
-                            ฿{formatCurrency(lineCalc.lineTotal)}
-                          </td>
-                          <td className="px-2 py-2 align-top">
-                            <div className="flex justify-end">
-                              <DnLineRowActions
-                                itemName={line.item_name}
-                                position={index + 1}
-                                canMoveUp={index > 0}
-                                canMoveDown={index < lines.length - 1}
-                                onEdit={openEditor}
-                                onPriceHistory={
-                                  line.item_id
-                                    ? () => setPriceHistoryLineId(line.id)
-                                    : undefined
-                                }
-                                onInsertSectionAbove={() => insertSectionMarkerAbove(line.id)}
-                                onMoveUp={() => moveLine(line.id, "up")}
-                                onMoveDown={() => moveLine(line.id, "down")}
-                                onDelete={() => removeLine(line.id)}
-                              />
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                    {visibleLines.length === 0 && (
-                      <tr>
-                        <td colSpan={7} className="px-4 py-6 text-center text-label text-ink-400">
-                          ยังไม่มีรายการ — กดปุ่มเพิ่มสินค้าด้านล่าง
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-                </div>
-              ) : (
-                <div className="space-y-2">
-                {visibleLines.map((line) => {
-                  const index = lines.findIndex((item) => item.id === line.id);
-                  if (line.isSectionMarker) {
-                    const markerNumber = lineNumbers.get(line.id);
-                    return (
-                      <div key={line.id} id={`dn-line-${line.id}`}>
-                        <DnSectionMarkerRow
-                          value={line.item_name}
-                          onChange={(value) => updateLine(line.id, { item_name: value })}
-                          onRemove={() => removeLine(line.id)}
-                          onMoveUp={() => moveLine(line.id, "up")}
-                          onMoveDown={() => moveLine(line.id, "down")}
-                          canMoveUp={index > 0}
-                          canMoveDown={index < lines.length - 1}
-                          warnEmpty={emptySectionIds.has(line.id)}
-                          sectionNumber={markerNumber ?? undefined}
-                          itemCount={countSectionItems(lines, line.id)}
-                          onAddItem={() => addItemToSection(line.id)}
-                        />
-                      </div>
-                    );
-                  }
-                  const remaining = line.source
-                    ? round3(line.source.quantity - line.delivered - line.pending)
-                    : null;
-                  const fullTarget = remaining != null ? Math.max(0, remaining) : null;
-                  const over = remaining !== null && line.quantity > Math.max(0, remaining);
-                  const lineCalc = calculateLineAmounts({
-                    unit_price: line.unit_price,
-                    quantity: line.quantity,
-                    discount_percent: line.discount_percent,
-                  });
-                  const needsPrice = requirePriceReview && !line.price_confirmed;
-                  const openEditor = () => setEditingLineId(line.id);
-                  return (
-                    <div
-                      key={line.id}
-                      id={`dn-line-${line.id}`}
-                      className={`rounded-card border border-card-border bg-white p-3 ${inSectionIds.has(line.id) ? "ml-4" : ""}`}
-                    >
-                      <div className="flex items-start gap-2">
-                        <div className="min-w-0 flex-1">
-                          <button
-                            type="button"
-                            onClick={openEditor}
-                            className="block min-w-0 text-left"
-                          >
-                            <span className="block text-body font-medium text-ink-900">
-                              {line.item_name || (
-                                <span className="font-normal text-ink-400">
-                                  ยังไม่ระบุชื่อ — แตะเพื่อเพิ่ม
-                                </span>
-                              )}
-                            </span>
-                          </button>
-                          <div className="mt-0.5 text-label text-ink-500">
-                            {remaining != null
-                              ? `คงเหลือ ${formatQty(Math.max(0, remaining))} ${line.unit || ""}`.trim()
-                              : line.unit || "—"}
-                          </div>
-                          {line.line_note.trim() && (
-                            <div className="line-clamp-2 text-label text-ink-500">
-                              {line.line_note}
-                            </div>
-                          )}
-                        </div>
-                        <DnLineRowActions
-                          itemName={line.item_name}
-                          position={index + 1}
-                          canMoveUp={index > 0}
-                          canMoveDown={index < lines.length - 1}
-                          onEdit={openEditor}
-                          onPriceHistory={
-                            line.item_id ? () => setPriceHistoryLineId(line.id) : undefined
-                          }
-                          onInsertSectionAbove={() => insertSectionMarkerAbove(line.id)}
-                          onMoveUp={() => moveLine(line.id, "up")}
-                          onMoveDown={() => moveLine(line.id, "down")}
-                          onDelete={() => removeLine(line.id)}
-                        />
-                      </div>
-
-                      <div className="mt-2 flex flex-wrap items-center gap-2">
-                        <NumericInput
-                          bare
-                          ariaLabel={`จำนวนส่ง ${line.item_name || `รายการที่ ${index + 1}`}`}
-                          value={line.quantity}
-                          maxFractionDigits={3}
-                          onValueChange={(next) => updateQuantity(line.id, String(next))}
-                          className="min-h-11 w-24 rounded-control border border-card-border bg-white px-3 py-2 text-right text-body tabular-nums text-ink-900 focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20 md:min-h-0"
-                        />
-                        <span className="text-label text-ink-500">{line.unit || "—"}</span>
-                        {fullTarget != null && fullTarget > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => setQuantityToRemaining(line.id)}
-                            disabled={line.quantity === fullTarget}
-                            title={`ใส่คงเหลือทั้งหมด ${formatQty(fullTarget)} ${line.unit}`.trim()}
-                            className={`min-h-11 rounded-control border px-3 py-2 text-label font-medium transition-colors ${
-                              line.quantity === fullTarget
-                                ? "cursor-default border-card-border bg-white text-ink-300"
-                                : "border-primary-border bg-primary-soft text-primary-deep hover:bg-primary-soft/70"
-                            }`}
-                          >
-                            เต็ม
-                          </button>
-                        )}
-                        <span className="ml-auto text-right text-label tabular-nums text-ink-600">
-                          ฿{formatCurrency(line.unit_price)} ·{" "}
-                          <span className="font-medium text-ink-900">
-                            ฿{formatCurrency(lineCalc.lineTotal)}
+              {namedSections.length > 1 && (
+                <div className="rounded-control border border-card-border bg-paper-soft/60 px-3 py-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-label font-medium text-ink-600">
+                      {namedSections.length} หัวข้อ SO · {itemLineCount} รายการ
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {namedSections.map((section) => (
+                        <button
+                          key={section.markerId}
+                          type="button"
+                          onClick={() => focusDnSection(section.markerId)}
+                          className="inline-flex min-h-11 max-w-full items-center gap-1 rounded-full border border-card-border bg-white px-2.5 py-1 text-label font-medium text-ink-700 transition-colors hover:border-primary hover:text-primary md:min-h-0"
+                        >
+                          <span className="text-ink-400">
+                            {lineNumbers.get(section.markerId) ?? "•"}
                           </span>
-                        </span>
-                      </div>
-
-                      {over && (
-                        <button
-                          type="button"
-                          onClick={openEditor}
-                          className="mt-1.5 block text-left text-label font-medium text-warning-text"
-                        >
-                          เกินคงเหลือ{" "}
-                          {formatQty(round3(line.quantity - Math.max(0, remaining!)))}{" "}
-                          {line.unit} — ตรวจสอบก่อนส่ง
+                          <span className="truncate">{section.name}</span>
                         </button>
-                      )}
-                      {needsPrice && (
-                        <button
-                          type="button"
-                          onClick={openEditor}
-                          className="mt-1 block text-left text-label font-medium text-warning-text"
-                        >
-                          รอการยืนยันราคา — แตะเพื่อยืนยัน
-                        </button>
-                      )}
-                      {line.hide_amounts_on_print && (
-                        <span className="mt-1 block text-label text-ink-400">
-                          ซ่อนราคาใน PDF
-                        </span>
-                      )}
+                      ))}
                     </div>
-                  );
-                })}
-                {visibleLines.length === 0 && (
-                  <div className="rounded-control border border-dashed border-card-border px-4 py-6 text-center text-label text-ink-400">
-                    ยังไม่มีรายการ — กดปุ่มเพิ่มสินค้าด้านล่าง
                   </div>
-                )}
+                </div>
+              )}
+
+              {visibleLines.length === 0 ? (
+                emptyLinesPlaceholder
+              ) : (
+                <div className="space-y-3">
+                  {displayBlocks.map((block) =>
+                    block.kind === "section"
+                      ? renderSectionCard(block)
+                      : renderUngroupedBlock(block),
+                  )}
                 </div>
               )}
 

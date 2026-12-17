@@ -1,0 +1,179 @@
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { AlertTriangle, ChevronDown, Plus, Trash2 } from "lucide-react";
+import { ActionMenu, type ActionMenuSection } from "../ui/ActionMenu";
+import { IconButton } from "../ui/IconButton";
+import { Input } from "../ui/Input";
+
+export interface DnSectionCardProps {
+  /** Marker line id — anchors the card as `dn-section-<id>` / `dn-line-<id>`. */
+  markerId: string;
+  value: string;
+  onChange: (value: string) => void;
+  onRemove: () => void;
+  onMoveUp?: () => void;
+  onMoveDown?: () => void;
+  canMoveUp?: boolean;
+  canMoveDown?: boolean;
+  /** Named heading with zero item lines under it (blocks save). */
+  warnEmpty?: boolean;
+  /** Canonical duplicate name when another heading shares this trimmed name. */
+  duplicateName?: string | null;
+  sectionNumber?: string;
+  itemCount: number;
+  onAddItem?: () => void;
+  addItemLabel?: string;
+  children?: ReactNode;
+}
+
+/**
+ * Section container for a named SO heading and its item lines. The marker
+ * line itself stays the same data-model row (qty 0, DN_SECTION_TAG note) —
+ * this component only groups the existing lines visually and offers a local
+ * collapse toggle.
+ */
+export function DnSectionCard({
+  markerId,
+  value,
+  onChange,
+  onRemove,
+  onMoveUp,
+  onMoveDown,
+  canMoveUp,
+  canMoveDown,
+  warnEmpty = false,
+  duplicateName = null,
+  sectionNumber,
+  itemCount,
+  onAddItem,
+  addItemLabel = "เพิ่มรายการใน SO นี้",
+  children,
+}: DnSectionCardProps) {
+  const [collapsed, setCollapsed] = useState(false);
+  const bodyId = useId();
+  const previousItemCount = useRef(itemCount);
+
+  // Adding/moving an item into a collapsed section re-opens it so the change
+  // is visible immediately.
+  useEffect(() => {
+    if (itemCount > previousItemCount.current) setCollapsed(false);
+    previousItemCount.current = itemCount;
+  }, [itemCount]);
+
+  const sections: ActionMenuSection[] = [
+    {
+      key: "section",
+      items: [
+        {
+          key: "up",
+          label: "ย้ายขึ้น",
+          disabled: !canMoveUp,
+          onSelect: () => onMoveUp?.(),
+        },
+        {
+          key: "down",
+          label: "ย้ายลง",
+          disabled: !canMoveDown,
+          onSelect: () => onMoveDown?.(),
+        },
+        {
+          key: "remove",
+          label: "ลบหัวข้อ SO นี้ (รายการด้านในยังอยู่)",
+          icon: <Trash2 className="h-3.5 w-3.5 shrink-0" />,
+          danger: true,
+          onSelect: onRemove,
+        },
+      ],
+    },
+  ];
+
+  return (
+    <div id={`dn-line-${markerId}`}>
+      <section
+        id={`dn-section-${markerId}`}
+        tabIndex={-1}
+        aria-label={`หัวข้อ SO ${value.trim() || sectionNumber || ""}`.trim()}
+        className={`rounded-card border bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 ${
+          warnEmpty ? "border-warning-border" : "border-card-border"
+        }`}
+      >
+        <div
+          className={`rounded-t-card p-3 ${
+            warnEmpty ? "bg-warning-soft/40" : "bg-paper-soft/50"
+          }`}
+        >
+          <div className="flex items-start gap-2">
+            <IconButton
+              aria-label={collapsed ? "ขยายหัวข้อ SO" : "ย่อหัวข้อ SO"}
+              title={collapsed ? "ขยายหัวข้อ SO" : "ย่อหัวข้อ SO"}
+              aria-expanded={!collapsed}
+              aria-controls={bodyId}
+              onClick={() => setCollapsed((current) => !current)}
+              className="mt-5"
+            >
+              <ChevronDown
+                className={`h-4 w-4 transition-transform ${collapsed ? "-rotate-90" : ""}`}
+              />
+            </IconButton>
+            {sectionNumber ? (
+              <span className="mt-5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary/10 text-label font-semibold text-primary">
+                {sectionNumber}
+              </span>
+            ) : null}
+            <div className="min-w-0 flex-1">
+              <Input
+                label="เลข SO / ชื่อหัวข้อกลุ่ม"
+                value={value}
+                onChange={(event) => onChange(event.target.value)}
+                placeholder="เช่น SO-2026-001"
+              />
+              <p className="mt-1 text-label leading-4 text-ink-400">
+                พิมพ์เป็นหัวข้อเหนือรายการในหัวข้อนี้ · ใช้ชื่อกลุ่มงานแทนเลข SO ได้
+              </p>
+            </div>
+            <div className="mt-5">
+              <ActionMenu
+                triggerLabel={`ตัวเลือกหัวข้อ SO ${value.trim() || sectionNumber || ""}`.trim()}
+                sections={sections}
+                align="right"
+              />
+            </div>
+          </div>
+
+          <div className="mt-2 flex flex-wrap items-center gap-2 md:pl-10">
+            <span className="inline-flex items-center rounded-full border border-card-border bg-white px-2.5 py-1 text-label font-medium text-ink-600">
+              {itemCount} รายการ
+            </span>
+            {duplicateName ? (
+              <span className="inline-flex items-center gap-1 rounded-full border border-warning-border bg-warning-soft px-2.5 py-1 text-label font-medium text-warning-text">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                มีเลข SO ซ้ำกัน: {duplicateName}
+              </span>
+            ) : null}
+          </div>
+
+          {warnEmpty ? (
+            <p className="mt-2 text-label leading-4 font-medium text-warning-text">
+              หัวข้อ SO นี้ยังไม่มีรายการด้านใน — เพิ่มรายการหรือลบหัวข้อนี้ก่อนบันทึก
+            </p>
+          ) : null}
+        </div>
+
+        {!collapsed ? (
+          <div id={bodyId} className="space-y-2 p-2.5 sm:p-3">
+            {children}
+            {onAddItem ? (
+              <button
+                type="button"
+                onClick={onAddItem}
+                className="inline-flex min-h-11 w-full items-center justify-center gap-1 rounded-control border border-dashed border-card-border bg-white px-2 py-1.5 text-label font-medium text-ink-600 transition-colors hover:border-primary hover:text-primary md:min-h-0"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                {addItemLabel}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+      </section>
+    </div>
+  );
+}

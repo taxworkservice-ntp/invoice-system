@@ -527,6 +527,179 @@ export function countSectionItems<
 }
 
 /**
+ * Display blocks derived from the flat marker/item line order (forms only —
+ * the saved payload and print plan stay marker-based). A named SO marker
+ * starts a section containing the following item lines until the next marker;
+ * blank markers end a run without starting a section (their following lines
+ * are ungrouped), matching getDnLineSectionMap and buildDnSectionPlan.
+ */
+export type DnSectionLineLike = {
+  id: string;
+  isSectionMarker: boolean;
+  item_name: string;
+};
+
+export interface DnDisplaySection<T extends DnSectionLineLike> {
+  kind: "section";
+  key: string;
+  marker: T;
+  items: T[];
+}
+
+export interface DnDisplayUngrouped<T extends DnSectionLineLike> {
+  kind: "ungrouped";
+  key: string;
+  lines: T[];
+}
+
+export type DnDisplayBlock<T extends DnSectionLineLike> =
+  | DnDisplaySection<T>
+  | DnDisplayUngrouped<T>;
+
+export function deriveDnDisplayBlocks<T extends DnSectionLineLike>(
+  lines: T[],
+): DnDisplayBlock<T>[] {
+  const blocks: DnDisplayBlock<T>[] = [];
+  let currentSection: DnDisplaySection<T> | null = null;
+  let currentUngrouped: DnDisplayUngrouped<T> | null = null;
+
+  const openUngrouped = (firstLine: T): DnDisplayUngrouped<T> => {
+    const block: DnDisplayUngrouped<T> = {
+      kind: "ungrouped",
+      key: `ungrouped:${firstLine.id}`,
+      lines: [],
+    };
+    blocks.push(block);
+    currentUngrouped = block;
+    return block;
+  };
+
+  for (const line of lines) {
+    if (line.isSectionMarker) {
+      if (getDnSectionHeaderText(line)) {
+        currentSection = null;
+        currentUngrouped = null;
+        const section: DnDisplaySection<T> = {
+          kind: "section",
+          key: `section:${line.id}`,
+          marker: line,
+          items: [],
+        };
+        blocks.push(section);
+        currentSection = section;
+      } else {
+        // Blank markers are ignored as headings (ungrouped) and end the
+        // current section run — same rule as print/display numbering.
+        currentSection = null;
+        const ungrouped = currentUngrouped ?? openUngrouped(line);
+        ungrouped.lines.push(line);
+      }
+      continue;
+    }
+
+    if (currentSection) {
+      currentSection.items.push(line);
+    } else {
+      const ungrouped = currentUngrouped ?? openUngrouped(line);
+      ungrouped.lines.push(line);
+    }
+  }
+
+  return blocks;
+}
+
+/** Ordered named SO headings with their named item-line counts (forms). */
+export interface DnSectionSummary {
+  markerId: string;
+  name: string;
+  itemCount: number;
+}
+
+export function getDnSectionSummaries<T extends DnSectionLineLike>(
+  lines: T[],
+): DnSectionSummary[] {
+  return deriveDnDisplayBlocks(lines)
+    .filter((block): block is DnDisplaySection<T> => block.kind === "section")
+    .map((block) => ({
+      markerId: block.marker.id,
+      name: block.marker.item_name.trim(),
+      itemCount: block.items.filter((item) => item.item_name.trim() !== "").length,
+    }));
+}
+
+/** Marker id of the named section holding each item line (null = ungrouped). */
+export function getDnLineSectionMarkerIds<T extends DnSectionLineLike>(
+  lines: T[],
+): Map<string, string | null> {
+  const sectionByLine = new Map<string, string | null>();
+  for (const block of deriveDnDisplayBlocks(lines)) {
+    if (block.kind === "section") {
+      for (const item of block.items) sectionByLine.set(item.id, block.marker.id);
+    } else {
+      for (const item of block.lines) {
+        if (!item.isSectionMarker) sectionByLine.set(item.id, null);
+      }
+    }
+  }
+  return sectionByLine;
+}
+
+/**
+ * Named headings whose trimmed, case-insensitive text collides with another
+ * heading — marker id → canonical first-written name. Non-blocking warning.
+ */
+export function getDnDuplicateSectionMarkers<T extends DnSectionLineLike>(
+  lines: T[],
+): Map<string, string> {
+  const groups = new Map<string, { name: string; ids: string[] }>();
+  for (const line of lines) {
+    if (!line.isSectionMarker) continue;
+    const name = getDnSectionHeaderText(line);
+    if (!name) continue;
+    const key = name.toLowerCase();
+    const existing = groups.get(key);
+    if (existing) existing.ids.push(line.id);
+    else groups.set(key, { name, ids: [line.id] });
+  }
+  const duplicates = new Map<string, string>();
+  for (const group of groups.values()) {
+    if (group.ids.length < 2) continue;
+    for (const id of group.ids) duplicates.set(id, group.name);
+  }
+  return duplicates;
+}
+
+export type DnSectionMoveTarget =
+  | { kind: "ungrouped" }
+  | { kind: "section"; markerId: string };
+
+/**
+ * Move one item line to the end of a named SO section (or to the top of the
+ * list when ungrouping, where it sits outside every section). Removes and
+ * reinserts the same line — never duplicates or deletes. Returns null when the
+ * source/target is invalid so callers can keep the previous state reference.
+ */
+export function moveDnLineToSection<T extends DnSectionLineLike>(
+  lines: T[],
+  lineId: string,
+  target: DnSectionMoveTarget,
+): T[] | null {
+  const fromIndex = lines.findIndex((line) => line.id === lineId);
+  if (fromIndex < 0) return null;
+  const moving = lines[fromIndex];
+  if (moving.isSectionMarker) return null;
+  if (target.kind === "section") {
+    const marker = lines.find((line) => line.id === target.markerId);
+    if (!marker || !marker.isSectionMarker || !getDnSectionHeaderText(marker)) return null;
+  }
+  const without = [...lines.slice(0, fromIndex), ...lines.slice(fromIndex + 1)];
+  const insertAt =
+    target.kind === "ungrouped" ? 0 : findSectionEndIndex(without, target.markerId);
+  without.splice(insertAt, 0, moving);
+  return without;
+}
+
+/**
  * Legacy single-header conversion (form unification): the old whole-doc
  * `dn_so_header` field and marker lines are the same concept, so forms
  * offer only markers. When an old draft carries header text but no markers,
