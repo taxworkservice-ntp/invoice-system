@@ -106,7 +106,7 @@ test.describe("delivery note from quotation — sell by carton", () => {
 
       // --- required steps: delivery date, then the print mode ----
       await page.getByPlaceholder("dd/mm/yyyy").fill("18/10/2026");
-      await page.getByText("แสดงจำนวนเงิน", { exact: true }).click();
+      await page.getByText("แสดงราคาตามปกติ", { exact: true }).click();
 
       const save = page.getByRole("button", { name: "สร้างใบส่งของฉบับร่าง" });
       await expect(save).toBeEnabled();

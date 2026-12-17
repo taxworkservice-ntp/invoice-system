@@ -85,9 +85,9 @@ export function DnSectionMarkerRow({
   // its own prompt rather than the "no children" warning.
   const isBlank = !value.trim();
   const warning = isBlank
-    ? "ยังไม่ได้กรอกข้อความหัวข้อกลุ่ม — กรอกข้อความเพื่อให้หัวข้อแสดงบนใบส่งของ"
+    ? "ยังไม่ได้กรอกชื่อหัวข้อกลุ่ม"
     : warnEmpty
-      ? "หัวข้อนี้ยังไม่มีรายการอยู่ข้างใต้ — จะไม่แสดงบนใบส่งของจนกว่าจะมีรายการ"
+      ? "หัวข้อนี้ยังไม่มีรายการอยู่ข้างใต้ — จะไม่พิมพ์บนใบส่งของ"
       : null;
   return (
     <div
@@ -101,10 +101,10 @@ export function DnSectionMarkerRow({
         ) : null}
         <div className="min-w-0 flex-1">
           <Input
-            label="หัวข้อกลุ่ม / SECTION"
+            label="ชื่อหัวข้อกลุ่ม"
             value={value}
             onChange={(event) => onChange(event.target.value)}
-            placeholder="SO7944758301/Z033248905 Part no.25120021 (เห็ด)"
+            placeholder="เช่น SO7944758301/Z033248905 Part no.25120021"
           />
         </div>
         <LineMoveButtons
@@ -125,13 +125,11 @@ export function DnSectionMarkerRow({
       </div>
       {warning ? (
         <p className="mt-1 text-label leading-4 font-medium text-warning-text">{warning}</p>
-      ) : (
+      ) : itemCount != null && itemCount > 0 ? (
         <p className="mt-1 text-label leading-4 text-ink-400">
-          บรรทัดนี้ไม่คิดมูลค่า — จะพิมพ์เป็นหัวข้อกลุ่มเหนือรายการในใบส่งของ
-          และติดไปกับใบกำกับภาษีที่ออกต่อจากใบนี้
-          {itemCount != null && itemCount > 0 ? ` · กลุ่มนี้มี ${itemCount} รายการแล้ว` : ""}
+          หัวข้อนี้มี {itemCount} รายการ
         </p>
-      )}
+      ) : null}
       {onAddItem ? (
         <button
           type="button"

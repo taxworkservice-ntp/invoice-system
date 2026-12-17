@@ -1703,7 +1703,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
     }
     // No-default date: the officer must pick explicitly (pre-filled dates get skipped).
     if (!issueDate) {
-      setError("กรุณาเลือกวันที่ออกเอกสาร");
+      setError(isDeliveryNote ? "กรุณาเลือกวันที่ส่งของ" : "กรุณาเลือกวันที่ออกเอกสาร");
       scrollToId("deal-date");
       return;
     }
@@ -1756,7 +1756,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
       // to force a deliberate choice on every delivery note.
       if (isDeliveryNote && amountDisplay == null) {
         setAmountDisplaySubmitAttempted(true);
-        setError("กรุณาเลือกการแสดงจำนวนเงินใน PDF ก่อนบันทึก");
+        setError("กรุณาเลือกรูปแบบใบส่งของก่อนบันทึก");
         return;
       }
       // Mandatory DN price review (opt-in): block save until every line
@@ -2267,18 +2267,19 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
           <div className="mt-4 flex flex-wrap gap-2 text-label text-ink-500">
             <span className="rounded-full bg-page-bg px-2.5 py-1">1 ลูกค้า</span>
             <span className="rounded-full bg-page-bg px-2.5 py-1">2 วันที่</span>
-            {isDeliveryNote && (
-              <span className="rounded-full bg-page-bg px-2.5 py-1">3 จำนวนเงินใน PDF</span>
+            <span className="rounded-full bg-page-bg px-2.5 py-1">3 รายการ</span>
+            {isDeliveryNote ? (
+              <>
+                <span className="rounded-full bg-page-bg px-2.5 py-1">4 รูปแบบใบส่งของ</span>
+                <span className="rounded-full bg-page-bg px-2.5 py-1">5 รายละเอียด</span>
+                <span className="rounded-full bg-page-bg px-2.5 py-1">6 ตรวจสอบและบันทึก</span>
+              </>
+            ) : (
+              <>
+                <span className="rounded-full bg-page-bg px-2.5 py-1">4 รายละเอียด</span>
+                <span className="rounded-full bg-page-bg px-2.5 py-1">5 ตรวจสอบและบันทึก</span>
+              </>
             )}
-            <span className="rounded-full bg-page-bg px-2.5 py-1">
-              {isDeliveryNote ? "4 รายการ" : "3 รายการ"}
-            </span>
-            <span className="rounded-full bg-page-bg px-2.5 py-1">
-              {isDeliveryNote ? "5 รายละเอียด" : "4 รายละเอียด"}
-            </span>
-            <span className="rounded-full bg-page-bg px-2.5 py-1">
-              {isDeliveryNote ? "6 ตรวจสอบและบันทึก" : "5 ตรวจสอบและบันทึก"}
-            </span>
           </div>
         </div>
       )}
@@ -2747,16 +2748,15 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                       onChange={toggleGrouping}
                       label={
                         <>
-                          ส่งของหลาย SO ในใบเดียว{" "}
+                          แยกหัวข้อกลุ่มในใบส่งของ{" "}
                           <span className="font-normal text-ink-400">
-                            (เพิ่มหัวข้อกลุ่มเหนือรายการ)
+                            (เมื่อส่งหลายงานในใบเดียว)
                           </span>
                         </>
                       }
                     />
                     <p className="mt-1 text-label leading-4 text-ink-400">
-                      เปิดเพื่อเพิ่มหัวข้อกลุ่มเหนือรายการ — ใบส่งของจะพิมพ์แยกกลุ่มตามหัวข้อ
-                      ปิดจะลบหัวข้อทั้งหมด (รายการสินค้าไม่หาย)
+                      เปิดเพื่อเพิ่มหัวข้อกลุ่มเหนือรายการ — ปิดจะลบหัวข้อทั้งหมด (รายการสินค้าไม่หาย)
                     </p>
                     {legacyHeaderConverted && groupingEnabled && (
                       <p className="mt-1 text-label leading-4 text-ink-500">
@@ -3130,7 +3130,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                       className="w-full inline-flex items-center justify-center gap-1.5 rounded-control border border-dashed border-card-border bg-paper-soft/60 px-3 py-1.5 text-label font-medium text-ink-600 transition-colors hover:border-primary hover:text-primary-deep active:translate-y-[1px]"
                     >
                       <PlusCircle className="h-4 w-4" />
-                      เพิ่มหัวข้อกลุ่ม (SO ของลูกค้า)
+                      เพิ่มหัวข้อกลุ่ม
                     </button>
                   )}
                 </div>
@@ -3200,14 +3200,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
             )}
 
             {isDeliveryNote && (
-              <FormStep
-                id="deal-print"
-                number={4}
-                title="สิ่งที่พิมพ์บนใบส่งของ"
-                description="บังคับเลือก 1 แบบก่อนบันทึก — มีผลกับ PDF เท่านั้น ยอดในระบบยังอยู่ครบ"
-                status={printEff ? "done" : dnStepPrintDone ? "waiting" : "todo"}
-                active={linesEff && !dnStepPrintDone}
-              >
+              <FormStep id="deal-print" number={4} title="รูปแบบใบส่งของ" description="เลือกว่าจะให้ PDF แสดงราคาอย่างไร">
                 <DnAmountDisplayPicker
                   value={amountDisplay}
                   showError={amountDisplaySubmitAttempted}

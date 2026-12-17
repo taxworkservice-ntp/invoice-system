@@ -910,13 +910,13 @@ export function DeliveryNoteFromQuotationForm({
     // and a DN of markers alone is not a delivery.
     if (!selectedLines.some((line) => !line.isSectionMarker)) {
       setSaveAttempted(true);
-      setError("กรุณาเพิ่มอย่างน้อย 1 รายการสินค้า");
+      setError("กรุณาเพิ่มรายการสินค้าอย่างน้อย 1 รายการ");
       scrollToId("dn-step-lines");
       return;
     }
     if (selectedLines.some((line) => line.isSectionMarker && !line.item_name.trim())) {
       setSaveAttempted(true);
-      setError("กรุณากรอกข้อความหัวข้อกลุ่มให้ครบทุกหัวข้อ");
+      setError("กรุณากรอกชื่อหัวข้อกลุ่มให้ครบทุกหัวข้อ");
       const firstEmpty = selectedLines.find(
         (line) => line.isSectionMarker && !line.item_name.trim(),
       );
@@ -927,7 +927,7 @@ export function DeliveryNoteFromQuotationForm({
     if (amountDisplay == null) {
       setAmountDisplaySubmitAttempted(true);
       setSaveAttempted(true);
-      setError("กรุณาเลือกการแสดงจำนวนเงินใน PDF ก่อนบันทึก");
+      setError("กรุณาเลือกรูปแบบใบส่งของก่อนบันทึก");
       scrollToId("dn-step-print");
       return;
     }
@@ -1260,14 +1260,9 @@ export function DeliveryNoteFromQuotationForm({
           <FormStepRail steps={guideSteps} onSelect={(id) => scrollToId(id)} activeId={spyActive} />
           <div className="min-w-0 space-y-4">
             {overDeliveryLines.length > 0 && (
-              <div className="flex items-start gap-3 rounded-control border border-warning-border bg-warning-soft p-3 text-body text-warning-text">
+              <div className="mb-3 flex items-start gap-2 rounded-control border border-warning-border bg-warning-soft/60 px-3 py-2 text-label leading-5 text-warning-text">
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                <div>
-                  <p className="font-medium">มีรายการที่เกินจำนวนคงเหลือจากใบเสนอราคา</p>
-                  <p className="mt-0.5 text-label leading-5">
-                    ระบบอนุญาตให้บันทึกได้ แต่ควรตรวจสอบกับลูกค้าก่อนส่งของ
-                  </p>
-                </div>
+                <p className="font-medium">มีรายการที่เกินจำนวนคงเหลือจากใบเสนอราคา — ตรวจสอบก่อนส่ง</p>
               </div>
             )}
 
@@ -1313,8 +1308,8 @@ export function DeliveryNoteFromQuotationForm({
                 </label>
               </div>
               {amountDisplay !== null && amountDisplay !== "full" && (
-                <p className="mb-3 rounded-control border border-line bg-paper-field px-3 py-2 text-label leading-5 text-ink-500">
-                  โหมดนี้ซ่อนราคาใน PDF — กดชื่อรายการเพื่อแก้ไขราคา (มีไว้คิดยอดออกบิลต่อเท่านั้น)
+                <p className="mb-3 text-label leading-5 text-ink-500">
+                  PDF จะไม่พิมพ์ราคา — ตัวเลขในหน้านี้เก็บไว้สำหรับออกบิลต่อ
                 </p>
               )}
               {legacyHeaderConverted && (
@@ -1616,7 +1611,7 @@ export function DeliveryNoteFromQuotationForm({
                   onClick={addSectionMarker}
                 >
                   <Plus className="h-4 w-4 mr-1.5" />
-                  เพิ่มหัวข้อกลุ่ม (SO ของลูกค้า)
+                  เพิ่มหัวข้อกลุ่ม
                 </Button>
               </div>
               <button
@@ -1686,17 +1681,9 @@ export function DeliveryNoteFromQuotationForm({
             <FormStep
               id="dn-step-print"
               number={2}
-              title="สิ่งที่พิมพ์บนใบส่งของ"
-              description="มีผลกับ PDF เท่านั้น — ยอดในระบบยังอยู่ครบไว้ออกบิลต่อ"
-              status={s2Status}
-              active={s2Status === "todo" && s1Eff}
+              title="รูปแบบใบส่งของ"
+              description="เลือกว่าจะให้ PDF แสดงราคาอย่างไร"
             >
-              {saveAttempted && !step2Done && (
-                <div className="mb-3 flex items-start gap-2 rounded-control border border-warning-border bg-warning-soft/60 px-3 py-2 text-label leading-5 text-warning-text">
-                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                  <p className="font-medium">เลือกการแสดงจำนวนเงิน 1 แบบก่อนบันทึก</p>
-                </div>
-              )}
               <DnAmountDisplayPicker
                 value={amountDisplay}
                 showError={amountDisplaySubmitAttempted}
@@ -1755,25 +1742,24 @@ export function DeliveryNoteFromQuotationForm({
                     </span>
                   </div>
                   <div className="mt-1 flex justify-between">
-                    <span>มูลค่าอ้างอิง</span>
+                    <span>ยอดรวมในระบบ</span>
                     <span className="tabular-nums">฿{formatCurrency(tax.total)}</span>
                   </div>
                   {amountDisplay === "full" ? (
                     <p className="mt-2 text-label leading-5 text-primary-deep">
-                      PDF ใบส่งของจะแสดงราคาและยอดรวมด้วย
+                      PDF ใบส่งของจะแสดงราคาและยอดรวมตามปกติ
                     </p>
                   ) : amountDisplay === "blank" ? (
                     <p className="mt-2 text-label leading-5 text-ink-500">
-                      มูลค่านี้ใช้สำหรับรวมออกใบแจ้งหนี้ภายหลัง แต่ PDF
-                      ใบส่งของจะเว้นช่องให้กรอกด้วยมือ
+                      PDF ใบส่งของจะไม่พิมพ์จำนวนและราคา — ยอดนี้เก็บไว้ในระบบ
                     </p>
                   ) : amountDisplay === "hidden" ? (
                     <p className="mt-2 text-label leading-5 text-ink-500">
-                      มูลค่านี้ใช้สำหรับรวมออกใบแจ้งหนี้ภายหลัง แต่ PDF ใบส่งของจะไม่แสดงราคา
+                      PDF ใบส่งของจะแสดงเฉพาะรายการ จำนวน และหน่วย
                     </p>
                   ) : (
                     <p className="mt-2 text-label leading-5 text-ink-400">
-                      เลือกการแสดงจำนวนเงินใน PDF ที่ขั้นตอนที่ 2 ก่อนบันทึก
+                      เลือกรูปแบบใบส่งของในขั้นตอนที่ 2 ก่อนบันทึก
                     </p>
                   )}
                 </div>
@@ -1799,7 +1785,7 @@ export function DeliveryNoteFromQuotationForm({
 
             <FormActionBar
               contextLabel={`${quotation?.customer?.name || ""} · ส่ง ${itemLineCount} รายการ`}
-              totalLabel="มูลค่าอ้างอิง"
+              totalLabel="ยอดรวมในระบบ"
               total={tax.total}
               hint={
                 !issueDate
@@ -1807,9 +1793,9 @@ export function DeliveryNoteFromQuotationForm({
                   : itemLineCount === 0
                     ? "ใส่จำนวนส่งอย่างน้อย 1 รายการ"
                     : emptyMarkerIds.length > 0
-                      ? "กรอกข้อความหัวข้อกลุ่มให้ครบ"
+                      ? "กรอกชื่อหัวข้อกลุ่มให้ครบ"
                       : amountDisplay == null
-                        ? "เลือกการแสดงจำนวนเงินในขั้นตอนที่ 2"
+                        ? "เลือกรูปแบบใบส่งของในขั้นตอนที่ 2"
                         : pricePendingIds.length > 0
                           ? `ยืนยันราคาอีก ${pricePendingIds.length} รายการ`
                           : null
