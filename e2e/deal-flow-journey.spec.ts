@@ -396,6 +396,9 @@ test.describe.serial("deal flow journey · delivery note → invoice → paid", 
     await page.goto(`/deals/${dealId}`);
     await page.getByRole("button", { name: /^ออกใบวางบิล/ }).click();
 
+    // Accordion wizard: step 1 → step 2 (invoices pre-checked) → step 3 summary.
+    await page.getByRole("button", { name: "ถัดไป" }).click();
+    await page.getByRole("button", { name: "ถัดไป" }).click();
     // Saving a draft keeps the form open — sync on the insert completing.
     const saved = page.waitForResponse(
       (r) =>
@@ -592,6 +595,9 @@ test.describe.serial("deal flow journey · quotation → invoice → paid", () =
     await page.goto(`/deals/${dealId}`);
     await page.getByRole("button", { name: /^ออกใบวางบิล/ }).click();
 
+    // Accordion wizard: step 1 → step 2 (invoices pre-checked) → step 3 summary.
+    await page.getByRole("button", { name: "ถัดไป" }).click();
+    await page.getByRole("button", { name: "ถัดไป" }).click();
     const saved = page.waitForResponse(
       (r) =>
         r.url().includes("/rest/v1/rpc/create_billing_note_with_links") &&
@@ -689,6 +695,9 @@ test.describe.serial("deal flow journey · the adjustment note is issued", () =>
     await expect(
       page.getByText(new RegExp(`Journey Adjust ${stamp} · [1-9]\\d* รายการ`)),
     ).toBeVisible();
+    // Accordion wizard: step 1 → step 2 (prefilled items) → step 3 summary.
+    await page.getByRole("button", { name: "ถัดไป" }).click();
+    await page.getByRole("button", { name: "ถัดไป" }).click();
     await page.getByRole("button", { name: "ออกใบลดหนี้" }).last().click();
     await page.waitForURL(DOC_UUID_RE);
     await expect(page.getByText("ออกแล้ว", { exact: true })).toBeVisible();

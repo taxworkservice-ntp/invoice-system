@@ -36,7 +36,9 @@ test.describe("document creation entry points", () => {
     await page.goto("/deals/new?type=billing_note");
 
     await page.waitForURL(/\/documents\/new\?type=billing_note/);
-    await expect(page.getByText("ลูกค้าและวันที่")).toBeVisible();
+    await expect(
+      page.getByText("ขั้นที่ 1 จาก 3 · ลูกค้าและวันที่", { exact: true }),
+    ).toBeVisible();
   });
 
   test("the deal form rejects UI modes that belong to another screen", async ({ page }) => {
@@ -80,7 +82,9 @@ test.describe("document creation entry points", () => {
       expect(billingUrl.searchParams.get("type")).toBe("billing_note");
       expect(billingUrl.searchParams.get("customer_id")).toBe(customer.id);
       // The form must actually honour it — not just carry the param.
-      await expect(page.getByText("ลูกค้าและวันที่")).toBeVisible();
+      await expect(
+        page.getByText("ขั้นที่ 1 จาก 3 · ลูกค้าและวันที่", { exact: true }),
+      ).toBeVisible();
       await expect(page.getByText(customer.name).first()).toBeVisible();
 
       // "รวมใบส่งของ → ออกบิล" must reach the DN→invoice form.
