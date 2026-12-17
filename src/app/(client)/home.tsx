@@ -3,9 +3,10 @@ import { useNavigate } from "react-router-dom";
 import { RefreshCw, Search } from "lucide-react";
 import { isRefSummaryLine } from "../../lib/refSummary";
 import { computeDealFinancialSummary } from "../../lib/dealFinancials";
-import { isDocumentOverdue, pickAmountDocument } from "../../lib/dealStatus";
+import { pickAmountDocument } from "../../lib/dealStatus";
 import {
   getMostUrgentDocument,
+  getOverdueDocument,
   isDashboardDealDone,
   isDealWorkflowComplete,
 } from "../../lib/dealNextStep";
@@ -299,7 +300,9 @@ function deriveDashboardDeal(
   const amountDocument = getAmountDocument(documents);
   const paidAt = getCompletedAt(documents);
   const isDone = isDealDone(documents, billingHeldIds);
-  const isOverdue = isDocumentOverdue(latestDocument);
+  // Coverage-aware overdue: a resolved `sent` source with a past due date
+  // must not mark the deal overdue when no other document is collectible.
+  const isOverdue = getOverdueDocument(documents) !== null;
   const stageInfo = deriveDealStage({
     documents,
     latestDocument,
