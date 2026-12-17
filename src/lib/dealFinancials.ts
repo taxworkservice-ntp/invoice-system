@@ -329,22 +329,27 @@ export function computeDealCompletionStats<T extends FinancialsDocLike>(
   };
 }
 
-export type FinancialSummaryBadgeTone = "neutral" | "warning" | "success";
+export type FinancialSummaryBadgeTone = "neutral" | "warning" | "success" | "info";
 
 /**
  * Deal-page financial summary badge. No collection document yet (quotation /
  * delivery note only) must never read as "paid in full" — it stays neutral.
- * Once a collection document exists, an outstanding balance is amber and a
- * fully settled one is green.
+ * Once a collection document exists, an outstanding balance is amber; green
+ * ("received in full") requires actual money received, so an invoice wiped out
+ * by a full credit note / adjustment with no receipt reads as blue "settled
+ * per documents" instead.
  */
 export function getFinancialSummaryBadge(
-  summary: Pick<DealFinancialSummary, "hasCollectionDoc" | "outstanding">,
+  summary: Pick<DealFinancialSummary, "hasCollectionDoc" | "outstanding" | "amountReceived">,
 ): { label: string; tone: FinancialSummaryBadgeTone } {
   if (!summary.hasCollectionDoc) {
     return { label: "ยังไม่มีเอกสารเรียกเก็บ", tone: "neutral" };
   }
   if (summary.outstanding > 0) {
     return { label: "ยังมียอดค้าง", tone: "warning" };
+  }
+  if (summary.amountReceived <= 0) {
+    return { label: "ครบตามเอกสาร", tone: "info" };
   }
   return { label: "รับครบแล้ว", tone: "success" };
 }

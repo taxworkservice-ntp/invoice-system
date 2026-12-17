@@ -46,7 +46,10 @@ async function addLineItem(page: Page, name: string, price: string) {
 }
 
 async function saveThroughConfirm(page: Page, trigger: string) {
-  await page.getByRole("button", { name: trigger, exact: true }).click();
+  await page
+    .locator(".sticky-action")
+    .getByRole("button", { name: trigger, exact: true })
+    .click();
   const confirm = modal(page, "ยืนยันการบันทึก");
   await expect(confirm).toBeVisible();
   await confirm.getByRole("button", { name: "บันทึก", exact: true }).click();

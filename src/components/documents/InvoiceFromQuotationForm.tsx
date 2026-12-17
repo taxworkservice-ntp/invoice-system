@@ -910,8 +910,8 @@ export function InvoiceFromQuotationForm() {
           </div>
         )}
 
-        <div className="space-y-4 pb-28">
-          <div className="lg:hidden">
+        <div className="space-y-4">
+          <div className="min-w-0 lg:hidden">
             <FormProgress steps={guideSteps} onSelect={scrollToId} />
           </div>
           <div className="lg:grid lg:grid-cols-[auto_minmax(0,1fr)] lg:gap-4">

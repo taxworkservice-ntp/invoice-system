@@ -86,7 +86,10 @@ test.describe("numeric inputs — comma grouping", () => {
       await editor.getByRole("button", { name: "บันทึก", exact: true }).click();
       await expect(editor).toHaveCount(0);
 
-      await page.getByRole("button", { name: "ตรวจสอบและบันทึก" }).click();
+      await page
+        .locator(".sticky-action")
+        .getByRole("button", { name: "ตรวจสอบและบันทึก", exact: true })
+        .click();
       const confirm = page.locator("div.fixed.inset-0").filter({
         has: page.getByRole("heading", { name: "ยืนยันการบันทึก" }),
       });

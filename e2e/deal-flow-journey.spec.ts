@@ -528,7 +528,10 @@ test.describe.serial("deal flow journey · quotation → invoice → paid", () =
     await addLineItem(page, `Journey Item ${stamp}`, "150");
     await pickIssueDate(page);
 
-    await page.getByRole("button", { name: "ตรวจสอบและบันทึก" }).click();
+    await page
+      .locator(".sticky-action")
+      .getByRole("button", { name: "ตรวจสอบและบันทึก", exact: true })
+      .click();
     const confirm = modal(page, "ยืนยันการบันทึก");
     await expect(confirm).toBeVisible();
     await confirm.getByRole("button", { name: "บันทึก", exact: true }).click();

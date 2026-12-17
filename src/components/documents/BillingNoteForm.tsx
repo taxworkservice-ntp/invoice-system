@@ -877,7 +877,7 @@ export function BillingNoteForm({ dealId, documentId, initialCustomerId }: Billi
   return (
     <AppShell title="ใบวางบิล" showBack onBack={requestBack} action={topAction}>
       <div className="space-y-4 pb-24">
-        <div className="lg:hidden">
+        <div className="min-w-0 lg:hidden">
           <FormProgress steps={guideSteps} onSelect={scrollToId} />
         </div>
         <div className="lg:grid lg:grid-cols-[auto_minmax(0,1fr)] lg:gap-4">
@@ -925,22 +925,24 @@ export function BillingNoteForm({ dealId, documentId, initialCustomerId }: Billi
                 </div>
                 <div className="flex items-center gap-2">
                   <Badge status={existingDocument?.status || "draft"} />
-                  <EditableDocNumberInline
-                    value={existingDocument?.doc_number || "-"}
-                    disabled={readOnly}
-                    onSave={async (newValue) => {
-                      if (!currentDocumentId || !userId || readOnly) return;
-                      await assertDocNumberAvailable(userId, newValue, currentDocumentId);
-                      const { error } = await supabase
-                        .from("documents")
-                        .update({ doc_number: newValue })
-                        .eq("id", currentDocumentId);
-                      if (error) throw error;
-                      setExistingDocument((prev) =>
-                        prev ? { ...prev, doc_number: newValue } : prev,
-                      );
-                    }}
-                  />
+                  {currentDocumentId && (
+                    <EditableDocNumberInline
+                      value={existingDocument?.doc_number || "-"}
+                      disabled={readOnly}
+                      onSave={async (newValue) => {
+                        if (!currentDocumentId || !userId || readOnly) return;
+                        await assertDocNumberAvailable(userId, newValue, currentDocumentId);
+                        const { error } = await supabase
+                          .from("documents")
+                          .update({ doc_number: newValue })
+                          .eq("id", currentDocumentId);
+                        if (error) throw error;
+                        setExistingDocument((prev) =>
+                          prev ? { ...prev, doc_number: newValue } : prev,
+                        );
+                      }}
+                    />
+                  )}
                   {!existingDocument?.doc_number && (
                     <span className="text-label text-ink-500">ยังไม่มีเลขที่</span>
                   )}

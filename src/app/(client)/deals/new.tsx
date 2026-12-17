@@ -66,6 +66,7 @@ import {
   getDnSectionSummaries,
   getLegacyDnHeaderForConversion,
   insertDnLineIntoSection,
+  isDnDeliverableItemLine,
   isDnSectionMarker,
   moveDnLineToSection,
   moveDnSection,
@@ -1528,9 +1529,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
     () =>
       isDeliveryNote
         ? lineItems.filter(
-            (lineItem) =>
-              lineItem.isSectionMarker ||
-              (lineItem.item_name.trim() !== "" && Number(lineItem.quantity) > 0),
+            (lineItem) => lineItem.isSectionMarker || isDnDeliverableItemLine(lineItem),
           )
         : lineItems,
     [isDeliveryNote, lineItems],
@@ -1586,7 +1585,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
       if (block.kind === "section") {
         counts.set(
           block.marker.id,
-          block.items.filter((item) => Number(item.quantity) > 0).length,
+          block.items.filter(isDnDeliverableItemLine).length,
         );
       }
     }
@@ -2007,7 +2006,10 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
 
     if (isLineItemDocument) {
       const validItems = lineItems.filter((lineItem) => lineItem.item_name.trim());
-      if (validItems.length === 0) {
+      const hasDeliverableItems = isDeliveryNote
+        ? lineItems.some(isDnDeliverableItemLine)
+        : validItems.length > 0;
+      if (!hasDeliverableItems) {
         if (isDeliveryNote) {
           setDnStep(2);
           setDnStepError("กรุณาเพิ่มรายการสินค้าอย่างน้อย 1 รายการ");
@@ -2400,10 +2402,12 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
     [lineItems],
   );
   const dnNamedItemCount = useMemo(
-    () => lineItems.filter((l) => !l.isSectionMarker && l.item_name.trim()).length,
+    () => lineItems.filter(isDnDeliverableItemLine).length,
     [lineItems],
   );
   const hasDnItemLines = lineItems.some((l) => !l.isSectionMarker);
+  const showDnGrouping = hasDnItemLines || groupingEnabled;
+  const showDnEmptyState = !hasDnItemLines;
   const dnStepLinesDone = isDeliveryNote && dnNamedItemCount > 0 && dnEmptyMarkerIds.length === 0;
   const dnStepPrintDone = isDeliveryNote && amountDisplay != null;
   // Ordered flow state — a step counts as done only with all previous steps
@@ -2444,6 +2448,9 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
    * note's list (a step counts as done only when the earlier ones are), minus
    * the print-mode step, which only exists for delivery notes.
    */
+  // Steps 4/5: node 3 owns the active/waiting state while earlier steps are
+  // incomplete; details is optional and only completes once lines are valid,
+  // and review is the single final `current` step when lines are done.
   const formGuideSteps: FormProgressStep[] = [
     { label: "ลูกค้า", state: custDone ? "done" : "current", targetId: "deal-customer" },
     {
@@ -2458,7 +2465,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
     },
     {
       label: "รายละเอียดเพิ่มเติม",
-      state: linesStepDone ? "done" : hasNamedLine ? "waiting" : dateEff ? "current" : "todo",
+      state: linesStepDone ? "done" : "todo",
       targetId: "deal-additional",
     },
     {
@@ -2475,6 +2482,30 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
       ? ["deal-customer", "deal-date", "deal-lines", "deal-print"]
       : ["deal-customer", "deal-date", "deal-lines", "deal-additional", "deal-review"],
   );
+  const [guideAtPageBottom, setGuideAtPageBottom] = useState(false);
+  useEffect(() => {
+    if (isDeliveryNote) {
+      setGuideAtPageBottom(false);
+      return;
+    }
+    const check = () => {
+      const doc = document.documentElement;
+      setGuideAtPageBottom(
+        window.scrollY + window.innerHeight >= doc.scrollHeight - 2,
+      );
+    };
+    window.addEventListener("scroll", check, { passive: true });
+    window.addEventListener("resize", check);
+    check();
+    return () => {
+      window.removeEventListener("scroll", check);
+      window.removeEventListener("resize", check);
+    };
+  }, [isDeliveryNote]);
+  // The review step's anchor is the bottom-sticky action bar, which can never
+  // pass through the scrollspy band — light step 5 when the page is at bottom.
+  const guideActiveId =
+    !isDeliveryNote && guideAtPageBottom ? "deal-review" : guideSpyActive;
   const dnGuideTarget = !issueDate
     ? "deal-date"
     : dnNamedItemCount === 0
@@ -3045,7 +3076,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
               onOpen={() => handleDnStepOpen(2)}
             >
               <div className="space-y-3">
-                {hasDnItemLines && (
+                {showDnGrouping && (
                   <div className="rounded-control border border-dashed border-card-border px-3 py-2.5">
                     <Switch
                       checked={groupingEnabled}
@@ -3070,7 +3101,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                   </div>
                 )}
 
-                {hasDnItemLines && groupingEnabled && dnNamedSections.length > 1 && (
+                {showDnGrouping && groupingEnabled && dnNamedSections.length > 1 && (
                   <div className="rounded-control border border-card-border bg-paper-soft/60 px-3 py-2">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-label font-medium text-ink-600">
@@ -3111,7 +3142,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                   </div>
                 )}
 
-                {lineItems.length === 0 && (
+                {showDnEmptyState && (
                   <div className="space-y-3 rounded-card border border-dashed border-line bg-paper-field px-4 py-5 text-center">
                     <div className="space-y-1">
                       <p className="text-body font-medium text-ink-700">
@@ -3166,7 +3197,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                   )}
                 </div>
 
-                {lineItems.length > 0 && (
+                {hasDnItemLines && (
                   <div className="flex flex-col gap-2 sm:flex-row">
                     <Button
                       variant="secondary"
@@ -3857,11 +3888,11 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
         </div>
       )}
 
-      <div className="space-y-4 pb-28">
+      <div className="space-y-4">
         {isDeliveryNote && (
           <NextStepBanner state={dnNextStep} onFillAll={addLineItem} onGoto={handleDnGuideGoto} />
         )}
-        <div className="lg:hidden">
+        <div className="min-w-0 lg:hidden">
           <FormProgress steps={guideSteps} onSelect={(id) => scrollToId(id)} />
         </div>
         <div className="lg:grid lg:grid-cols-[auto_minmax(0,1fr)] lg:gap-4">
@@ -3871,7 +3902,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
             className="lg:col-start-1"
             steps={guideSteps}
             onSelect={(id) => scrollToId(id)}
-            activeId={guideSpyActive}
+            activeId={guideActiveId}
           />
           <div className="min-w-0 space-y-4 lg:col-start-2">
             <Card id="deal-customer" tone={custDone ? "success" : undefined}>

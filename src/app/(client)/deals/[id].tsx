@@ -1854,7 +1854,9 @@ export default function DealDetailPage() {
       ? "bg-ink-50 text-ink-500"
       : financialSummaryBadge.tone === "warning"
         ? "bg-warning-soft text-warning-text"
-        : "bg-success-soft text-success-text";
+        : financialSummaryBadge.tone === "info"
+          ? "bg-primary-soft text-primary-deep"
+          : "bg-success-soft text-success-text";
 
   const summaryStats = useMemo(() => {
     const stats = computeDealCompletionStats(
