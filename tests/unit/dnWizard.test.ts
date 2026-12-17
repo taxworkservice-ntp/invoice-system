@@ -9,6 +9,7 @@ import {
   dnWizardStepLabel,
   dnWizardStepMeta,
   dnWizardStepName,
+  getDnValidationFocusKind,
   isEarlierDnStepIncomplete,
   isValidIsoDate,
   navigateDnWizardStep,
@@ -198,6 +199,18 @@ describe("wizard step validation", () => {
     for (const jargon of ["บังคับ", "ค่าเริ่มต้น", "มูลค่าอ้างอิง", "ฟอร์มเปล่า", "SO ของลูกค้า"]) {
       expect(messages).not.toContain(jargon);
     }
+  });
+});
+
+describe("validation focus target mapping", () => {
+  it("routes each issue to banner, field, section or editor", () => {
+    expect(getDnValidationFocusKind("customer")).toBe("banner");
+    expect(getDnValidationFocusKind("no-items")).toBe("banner");
+    expect(getDnValidationFocusKind("empty-marker")).toBe("banner");
+    expect(getDnValidationFocusKind("date")).toBe("field");
+    expect(getDnValidationFocusKind("print-mode")).toBe("field");
+    expect(getDnValidationFocusKind("empty-section")).toBe("section");
+    expect(getDnValidationFocusKind("price-review")).toBe("editor");
   });
 });
 

@@ -46,7 +46,7 @@ export function DeliveryNoteAccordionStep({
         type="button"
         onClick={onOpen}
         aria-expanded={active}
-        aria-controls={bodyId}
+        aria-controls={active ? bodyId : undefined}
         className={`flex min-h-11 w-full items-center gap-3 px-4 py-3 text-left transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 ${
           active ? "rounded-t-card bg-white" : "rounded-card hover:bg-paper-soft/60"
         }`}

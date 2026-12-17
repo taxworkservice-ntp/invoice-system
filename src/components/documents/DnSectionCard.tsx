@@ -19,7 +19,10 @@ export interface DnSectionCardProps {
   /** Canonical duplicate name when another heading shares this trimmed name. */
   duplicateName?: string | null;
   sectionNumber?: string;
+  /** Deliverable item lines (e.g. qty > 0 for Form A) shown as `N รายการส่ง`. */
   itemCount: number;
+  /** All item rows under the section (named or unnamed) — drives auto-expand. */
+  rowCount?: number;
   onAddItem?: () => void;
   addItemLabel?: string;
   children?: ReactNode;
@@ -44,20 +47,23 @@ export function DnSectionCard({
   duplicateName = null,
   sectionNumber,
   itemCount,
+  rowCount,
   onAddItem,
   addItemLabel = "เพิ่มรายการใน SO นี้",
   children,
 }: DnSectionCardProps) {
   const [collapsed, setCollapsed] = useState(false);
   const bodyId = useId();
-  const previousItemCount = useRef(itemCount);
+  const effectiveRowCount = rowCount ?? itemCount;
+  const previousRowCount = useRef(effectiveRowCount);
+  const headingLabel = value.trim() || sectionNumber || "";
 
-  // Adding/moving an item into a collapsed section re-opens it so the change
-  // is visible immediately.
+  // Adding/moving any row (named or unnamed) into a collapsed section re-opens
+  // it so the change is visible and its row is mounted/focusable.
   useEffect(() => {
-    if (itemCount > previousItemCount.current) setCollapsed(false);
-    previousItemCount.current = itemCount;
-  }, [itemCount]);
+    if (effectiveRowCount > previousRowCount.current) setCollapsed(false);
+    previousRowCount.current = effectiveRowCount;
+  }, [effectiveRowCount]);
 
   const sections: ActionMenuSection[] = [
     {
@@ -65,13 +71,13 @@ export function DnSectionCard({
       items: [
         {
           key: "up",
-          label: "ย้ายขึ้น",
+          label: "เลื่อนขึ้น",
           disabled: !canMoveUp,
           onSelect: () => onMoveUp?.(),
         },
         {
           key: "down",
-          label: "ย้ายลง",
+          label: "เลื่อนลง",
           disabled: !canMoveDown,
           onSelect: () => onMoveDown?.(),
         },
@@ -91,7 +97,7 @@ export function DnSectionCard({
       <section
         id={`dn-section-${markerId}`}
         tabIndex={-1}
-        aria-label={`หัวข้อ SO ${value.trim() || sectionNumber || ""}`.trim()}
+        aria-label={`หัวข้อ SO ${headingLabel}`.trim()}
         className={`rounded-card border bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 ${
           warnEmpty ? "border-warning-border" : "border-card-border"
         }`}
@@ -106,7 +112,7 @@ export function DnSectionCard({
               aria-label={collapsed ? "ขยายหัวข้อ SO" : "ย่อหัวข้อ SO"}
               title={collapsed ? "ขยายหัวข้อ SO" : "ย่อหัวข้อ SO"}
               aria-expanded={!collapsed}
-              aria-controls={bodyId}
+              aria-controls={!collapsed ? bodyId : undefined}
               onClick={() => setCollapsed((current) => !current)}
               className="mt-5"
             >
@@ -122,6 +128,7 @@ export function DnSectionCard({
             <div className="min-w-0 flex-1">
               <Input
                 label="เลข SO / ชื่อหัวข้อกลุ่ม"
+                aria-label={`เลข SO / ชื่อหัวข้อกลุ่ม หัวข้อ ${sectionNumber ?? "?"} ${headingLabel}`.trim()}
                 value={value}
                 onChange={(event) => onChange(event.target.value)}
                 placeholder="เช่น SO-2026-001"
@@ -132,7 +139,7 @@ export function DnSectionCard({
             </div>
             <div className="mt-5">
               <ActionMenu
-                triggerLabel={`ตัวเลือกหัวข้อ SO ${value.trim() || sectionNumber || ""}`.trim()}
+                triggerLabel={`ตัวเลือกหัวข้อ SO ${headingLabel}`.trim()}
                 sections={sections}
                 align="right"
               />
@@ -141,7 +148,7 @@ export function DnSectionCard({
 
           <div className="mt-2 flex flex-wrap items-center gap-2 md:pl-10">
             <span className="inline-flex items-center rounded-full border border-card-border bg-white px-2.5 py-1 text-label font-medium text-ink-600">
-              {itemCount} รายการ
+              {itemCount} รายการส่ง
             </span>
             {duplicateName ? (
               <span className="inline-flex items-center gap-1 rounded-full border border-warning-border bg-warning-soft px-2.5 py-1 text-label font-medium text-warning-text">
@@ -153,7 +160,7 @@ export function DnSectionCard({
 
           {warnEmpty ? (
             <p className="mt-2 text-label leading-4 font-medium text-warning-text">
-              หัวข้อ SO นี้ยังไม่มีรายการด้านใน — เพิ่มรายการหรือลบหัวข้อนี้ก่อนบันทึก
+              ยังไม่มีรายการที่ส่งในหัวข้อนี้ — ใส่จำนวนส่งหรือลบหัวข้อนี้
             </p>
           ) : null}
         </div>

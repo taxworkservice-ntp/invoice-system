@@ -22,19 +22,22 @@ import { warmPdfCache } from "../../lib/pdfWarm";
 import { resolveDocNumber } from "../../lib/docNumber";
 import {
   DN_SECTION_TAG,
+  countDnSectionRows,
   countSectionItems,
   deriveDnDisplayBlocks,
   findAddSectionMarkerIndex,
   findInsertIndexAboveLine,
-  findSectionEndIndex,
   getDnDuplicateSectionMarkers,
   getDnLineSectionMarkerIds,
   getDnSectionDisplayNumbers,
   getDnSectionMarkersWithoutChildren,
   getDnSectionSummaries,
   getLegacyDnHeaderForConversion,
+  insertDnLineIntoSection,
   isDnSectionMarker,
   moveDnLineToSection,
+  moveDnSection,
+  removeDnSectionMarker,
   type DnDisplaySection,
   type DnDisplayUngrouped,
   type DnSectionMoveTarget,
@@ -47,6 +50,7 @@ import {
   pendingPriceReviewLines,
 } from "../../lib/documentLine";
 import {
+  focusDomId,
   focusLineInput,
   focusLineRow,
   moveLine as moveLineInList,
@@ -78,6 +82,7 @@ import { DnLineRowActions } from "./DnLineRowActions";
 import {
   DN_WIZARD_ERRORS,
   adjacentDnWizardStep,
+  getDnValidationFocusKind,
   isValidIsoDate,
   navigateDnWizardStep,
   validateDnWizardStep,
@@ -219,6 +224,9 @@ export function DeliveryNoteFromQuotationForm({
   // Baseline of the line when its editor opened — Cancel restores it and drops
   // a still-blank new line (DN draft semantics).
   const lineEditSnapshotRef = useRef<{ id: string; line: DeliveryLine } | null>(null);
+  // Marker of the SO section that launched the editor via "เพิ่มรายการใน SO นี้"
+  // so save-and-add-another keeps the next line inside that section.
+  const lineEditorSectionAnchorRef = useRef<string | null>(null);
   // Line whose price-history sheet is open (null = closed).
   const [priceHistoryLineId, setPriceHistoryLineId] = useState<string | null>(null);
   // Ids created via the add buttons this session — the modal offers
@@ -243,6 +251,9 @@ export function DeliveryNoteFromQuotationForm({
   // expanded. Back/Next only validates on Next and never drops entered data.
   const [step, setStep] = useState<DnWizardStep>(1);
   const [stepError, setStepError] = useState<string | null>(null);
+  const [visitedSteps, setVisitedSteps] = useState<Set<DnWizardStep>>(
+    () => new Set<DnWizardStep>([1]),
+  );
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const isMobileViewport = useIsMobileViewport();
@@ -261,6 +272,12 @@ export function DeliveryNoteFromQuotationForm({
     anchor.setAttribute("tabindex", "-1");
     anchor.scrollIntoView({ behavior: "smooth", block: "start" });
     anchor.focus({ preventScroll: true });
+  }, [step]);
+
+  useEffect(() => {
+    setVisitedSteps((previous) =>
+      previous.has(step) ? previous : new Set(previous).add(step),
+    );
   }, [step]);
 
   // Capture the editor's opening baseline once per opened line.
@@ -735,7 +752,11 @@ export function DeliveryNoteFromQuotationForm({
   };
 
   const handleSaveAndAddAnother = () => {
-    setEditingLineId(addCustomLine());
+    const savedId = editingLineId;
+    if (savedId) newLineIdsRef.current.delete(savedId);
+    lineEditSnapshotRef.current = null;
+    const sectionAnchor = lineEditorSectionAnchorRef.current;
+    openLineEditor(addCustomLine(sectionAnchor), sectionAnchor);
   };
 
   // Header progress: how much of the quotation is already delivered + this round.
@@ -770,6 +791,13 @@ export function DeliveryNoteFromQuotationForm({
   // Display sections mirror the print run-splitting; saved payload stays flat.
   const displayBlocks = useMemo(() => deriveDnDisplayBlocks(visibleLines), [visibleLines]);
   const namedSections = useMemo(() => getDnSectionSummaries(lines), [lines]);
+  const deliverableSectionCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const block of deriveDnDisplayBlocks(selectedLines)) {
+      if (block.kind === "section") counts.set(block.marker.id, block.items.length);
+    }
+    return counts;
+  }, [selectedLines]);
   const duplicateSectionNames = useMemo(() => getDnDuplicateSectionMarkers(lines), [lines]);
   const lineSectionMarkerIds = useMemo(() => getDnLineSectionMarkerIds(lines), [lines]);
 
@@ -879,12 +907,40 @@ export function DeliveryNoteFromQuotationForm({
     }, 40);
   };
 
+  const focusValidationIssue = (
+    code: Parameters<typeof getDnValidationFocusKind>[0],
+    stepAtFailure: DnWizardStep,
+  ) => {
+    const kind = getDnValidationFocusKind(code);
+    if (kind === "section" && emptyNamedSections[0]) {
+      focusDnSection(emptyNamedSections[0].markerId);
+      return;
+    }
+    if (kind === "editor") return;
+    if (kind === "field") {
+      focusDomId(stepAtFailure === 3 ? "dn-step-print" : "dn-step-date");
+      return;
+    }
+    focusDomId("dn-step-error");
+  };
+
   /** Move an item line into a named SO section or out to the ungrouped area. */
   const moveItemToSection = (lineId: string, target: DnSectionMoveTarget) => {
     setStepError(null);
     setSaveError("");
     setLines((current) => moveDnLineToSection(current, lineId, target) ?? current);
     focusLineRow(lineId);
+  };
+
+  /** Reorder a whole named SO section (marker + following item lines). */
+  const moveSectionBlock = (markerId: string, direction: "up" | "down") => {
+    setStepError(null);
+    setSaveError("");
+    setLines((current) => moveDnSection(current, markerId, direction) ?? current);
+    window.setTimeout(() => {
+      const section = document.getElementById(`dn-section-${markerId}`);
+      if (section instanceof HTMLElement) section.focus({ preventScroll: true });
+    }, 20);
   };
 
   /** Apply a catalog item to a line (dropdown pick or exact-name typing).
@@ -929,13 +985,19 @@ export function DeliveryNoteFromQuotationForm({
     return created;
   };
 
-  /** Create a blank item line and return its id — the caller opens the editor modal. */
-  const addCustomLine = () => {
+  const openLineEditor = (lineId: string, sectionAnchor: string | null = null) => {
+    lineEditorSectionAnchorRef.current = sectionAnchor;
+    setEditingLineId(lineId);
+  };
+
+  /** Create a blank item line (inside the anchored section when provided) and
+   * return its id — the caller opens the editor modal. */
+  const addCustomLine = (sectionMarkerId: string | null = null) => {
     setStepError(null);
     setSaveError("");
     const line = blankDeliveryLine();
     newLineIdsRef.current.add(line.id);
-    setLines((current) => [...current, line]);
+    setLines((current) => insertDnLineIntoSection(current, line, sectionMarkerId));
     return line.id;
   };
 
@@ -972,11 +1034,20 @@ export function DeliveryNoteFromQuotationForm({
     setSaveError("");
     const line = blankDeliveryLine();
     newLineIdsRef.current.add(line.id);
-    setLines((current) => {
-      const index = findSectionEndIndex(current, markerId);
-      return [...current.slice(0, index), line, ...current.slice(index)];
-    });
-    setEditingLineId(line.id);
+    setLines((current) => insertDnLineIntoSection(current, line, markerId));
+    openLineEditor(line.id, markerId);
+  };
+
+  /** Delete an SO heading (named or blank): its following items move to the
+   * ungrouped area instead of falling under a previous SO. */
+  const removeSectionMarker = (markerId: string) => {
+    setStepError(null);
+    setSaveError("");
+    if (lineEditorSectionAnchorRef.current === markerId) {
+      lineEditorSectionAnchorRef.current = null;
+    }
+    setEditingLineId((current) => (current === markerId ? null : current));
+    setLines((current) => removeDnSectionMarker(current, markerId) ?? current);
   };
 
   const removeLine = (lineId: string) => {
@@ -984,13 +1055,20 @@ export function DeliveryNoteFromQuotationForm({
     setSaveError("");
     newLineIdsRef.current.delete(lineId);
     if (lineEditSnapshotRef.current?.id === lineId) lineEditSnapshotRef.current = null;
+    if (lineEditorSectionAnchorRef.current === lineId) {
+      lineEditorSectionAnchorRef.current = null;
+    }
     setEditingLineId((current) => (current === lineId ? null : current));
     setLines((current) => removeLineFromList(current, lineId));
   };
 
-  /** Save from the editor: keep the live draft edits and close. */
+  /** Save from the editor: keep the live draft edits, promote a new line to an
+   * existing one, and close. */
   const handleEditorSave = () => {
+    const id = editingLineId;
+    if (id) newLineIdsRef.current.delete(id);
     lineEditSnapshotRef.current = null;
+    lineEditorSectionAnchorRef.current = null;
     setStepError(null);
     setSaveError("");
     setEditingLineId(null);
@@ -1004,6 +1082,7 @@ export function DeliveryNoteFromQuotationForm({
     const id = editingLineId;
     const snapshot = lineEditSnapshotRef.current;
     lineEditSnapshotRef.current = null;
+    lineEditorSectionAnchorRef.current = null;
     setEditingLineId(null);
     if (!id) return;
     const isNewLine = newLineIdsRef.current.has(id);
@@ -1027,11 +1106,9 @@ export function DeliveryNoteFromQuotationForm({
       if (result.code === "print-mode") setAmountDisplaySubmitAttempted(true);
       if (result.code === "price-review" && pricePendingIds.length > 0) {
         setStepError(`กรุณายืนยันราคาอีก ${pricePendingIds.length} รายการก่อนไปขั้นตอนถัดไป`);
-        setEditingLineId(pricePendingIds[0]);
+        openLineEditor(pricePendingIds[0]);
       }
-      if (result.code === "empty-section" && emptyNamedSections[0]) {
-        focusDnSection(emptyNamedSections[0].markerId);
-      }
+      focusValidationIssue(result.code, step);
       return;
     }
     setStepError(null);
@@ -1061,15 +1138,13 @@ export function DeliveryNoteFromQuotationForm({
       if (result.code === "print-mode") setAmountDisplaySubmitAttempted(true);
       if (result.code === "price-review" && pricePendingIds.length > 0) {
         setStepError(`กรุณายืนยันราคาอีก ${pricePendingIds.length} รายการก่อนไปขั้นตอนถัดไป`);
-        setEditingLineId(pricePendingIds[0]);
-      }
-      if (result.code === "empty-section" && emptyNamedSections[0]) {
-        focusDnSection(emptyNamedSections[0].markerId);
+        openLineEditor(pricePendingIds[0]);
       }
       if (result.step !== step) {
         if (step === 2) closeEditor();
         setStep(result.step);
       }
+      focusValidationIssue(result.code, result.step);
       return;
     }
     setStepError(null);
@@ -1085,6 +1160,7 @@ export function DeliveryNoteFromQuotationForm({
     if (!issueDate || !isValidIsoDate(issueDate)) {
       setStep(1);
       setStepError("กรุณาเลือกวันที่ส่งของ");
+      focusDomId("dn-step-date");
       return;
     }
     // Section markers carry no goods — they still need their header text,
@@ -1092,6 +1168,7 @@ export function DeliveryNoteFromQuotationForm({
     if (!selectedLines.some((line) => !line.isSectionMarker)) {
       setStep(2);
       setStepError("กรุณาเพิ่มรายการสินค้าอย่างน้อย 1 รายการ");
+      focusDomId("dn-step-error");
       return;
     }
     if (selectedLines.some((line) => line.isSectionMarker && !line.item_name.trim())) {
@@ -1100,7 +1177,7 @@ export function DeliveryNoteFromQuotationForm({
       );
       setStep(2);
       setStepError("กรุณาระบุเลข SO หรือชื่อหัวข้อให้ครบทุกหัวข้อ");
-      if (firstEmpty) setEditingLineId(firstEmpty.id);
+      if (firstEmpty) openLineEditor(firstEmpty.id);
       return;
     }
     // Named SO headings with zero item lines under them would silently vanish
@@ -1116,6 +1193,7 @@ export function DeliveryNoteFromQuotationForm({
       setAmountDisplaySubmitAttempted(true);
       setStep(3);
       setStepError("กรุณาเลือกรูปแบบใบส่งของก่อนบันทึก");
+      focusDomId("dn-step-print");
       return;
     }
     // Mandatory price review (opt-in): block save until every line price
@@ -1127,7 +1205,7 @@ export function DeliveryNoteFromQuotationForm({
         setStep(2);
         setStepError(`กรุณายืนยันราคาทุกรายการก่อนบันทึกใบส่งของ (เหลือ ${pending.length} รายการ)`);
         // Open the first pending line in the editor so the confirm control is visible.
-        setEditingLineId(pending[0].id);
+        openLineEditor(pending[0].id);
         return;
       }
     }
@@ -1389,7 +1467,7 @@ export function DeliveryNoteFromQuotationForm({
       <DnSectionMarkerRow
         value={line.item_name}
         onChange={(value) => handleSectionNameChange(line.id, value)}
-        onRemove={() => removeLine(line.id)}
+        onRemove={() => removeSectionMarker(line.id)}
         onMoveUp={() => moveLine(line.id, "up")}
         onMoveDown={() => moveLine(line.id, "down")}
         canMoveUp={index > 0}
@@ -1424,7 +1502,7 @@ export function DeliveryNoteFromQuotationForm({
     });
     const done = line.quantity > 0;
     const needsPrice = requirePriceReview && !line.price_confirmed;
-    const openEditor = () => setEditingLineId(line.id);
+    const openEditor = () => openLineEditor(line.id);
 
     return (
       <tr
@@ -1590,7 +1668,7 @@ export function DeliveryNoteFromQuotationForm({
       discount_percent: line.discount_percent,
     });
     const needsPrice = requirePriceReview && !line.price_confirmed;
-    const openEditor = () => setEditingLineId(line.id);
+    const openEditor = () => openLineEditor(line.id);
     return (
       <div
         key={line.id}
@@ -1703,6 +1781,34 @@ export function DeliveryNoteFromQuotationForm({
     );
   };
 
+  const desktopColumnHeaders = (
+    <thead>
+      <tr className="border-b border-card-border bg-paper-soft/60 text-left text-label text-ink-500">
+        <th scope="col" className="px-3 py-2 font-medium">
+          รายการ
+        </th>
+        <th scope="col" className="w-40 px-2 py-2 text-right font-medium">
+          จำนวนส่ง
+        </th>
+        <th scope="col" className="w-16 px-2 py-2 font-medium">
+          หน่วย
+        </th>
+        <th scope="col" className="w-24 px-2 py-2 text-right font-medium">
+          ราคา/หน่วย
+        </th>
+        <th scope="col" className="w-16 px-2 py-2 text-right font-medium">
+          ส่วนลด
+        </th>
+        <th scope="col" className="w-28 px-2 py-2 text-right font-medium">
+          ยอดเงิน
+        </th>
+        <th scope="col" className="w-12 px-2 py-2">
+          <span className="sr-only">จัดการ</span>
+        </th>
+      </tr>
+    </thead>
+  );
+
   const emptyLinesPlaceholder = (
     <div className="rounded-control border border-dashed border-card-border px-4 py-6 text-center text-label text-ink-400">
       ยังไม่มีรายการ — กดปุ่มเพิ่มสินค้าด้านล่าง
@@ -1711,13 +1817,15 @@ export function DeliveryNoteFromQuotationForm({
 
   const renderSectionCard = (block: DnDisplaySection<DeliveryLine>) => {
     const marker = block.marker;
-    const markerIndex = lines.findIndex((line) => line.id === marker.id);
+    const sectionIndex = namedSections.findIndex((section) => section.markerId === marker.id);
     const markerNumber = lineNumbers.get(marker.id);
-    const itemCount = countSectionItems(lines, marker.id);
+    // Deliverable lines only (qty > 0), matching the empty-section guard.
+    const itemCount = deliverableSectionCounts.get(marker.id) ?? 0;
+    const rowCount = countDnSectionRows(lines, marker.id);
     const emptyPlaceholder =
-      block.items.length === 0 && itemCount === 0 ? (
+      itemCount === 0 ? (
         <p className="rounded-control border border-dashed border-card-border px-3 py-4 text-center text-label text-ink-400">
-          ยังไม่มีรายการในหัวข้อนี้ — กด "เพิ่มรายการใน SO นี้" ด้านล่าง
+          ยังไม่มีรายการที่ส่งในหัวข้อนี้ — ใส่จำนวนส่งหรือลบหัวข้อนี้
         </p>
       ) : null;
     return (
@@ -1726,36 +1834,42 @@ export function DeliveryNoteFromQuotationForm({
         markerId={marker.id}
         value={marker.item_name}
         onChange={(value) => handleSectionNameChange(marker.id, value)}
-        onRemove={() => removeLine(marker.id)}
-        onMoveUp={() => moveLine(marker.id, "up")}
-        onMoveDown={() => moveLine(marker.id, "down")}
-        canMoveUp={markerIndex > 0}
-        canMoveDown={markerIndex >= 0 && markerIndex < lines.length - 1}
+        onRemove={() => removeSectionMarker(marker.id)}
+        onMoveUp={() => moveSectionBlock(marker.id, "up")}
+        onMoveDown={() => moveSectionBlock(marker.id, "down")}
+        canMoveUp={sectionIndex > 0}
+        canMoveDown={sectionIndex >= 0 && sectionIndex < namedSections.length - 1}
         warnEmpty={emptySectionIds.has(marker.id)}
         duplicateName={duplicateSectionNames.get(marker.id) ?? null}
         sectionNumber={markerNumber ?? undefined}
         itemCount={itemCount}
+        rowCount={rowCount}
         onAddItem={() => addItemToSection(marker.id)}
       >
         {!isMobileViewport ? (
-          block.items.length > 0 ? (
-            <div className="overflow-x-auto rounded-control border border-card-border bg-white">
-              <table
-                className="w-full text-body"
-                aria-label={`รายการในหัวข้อ SO ${marker.item_name.trim()}`}
-              >
-                <tbody className="divide-y divide-line-faint">
-                  {block.items.map(renderDesktopItemRow)}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            emptyPlaceholder
-          )
-        ) : block.items.length > 0 ? (
-          <div className="space-y-2">{block.items.map(renderMobileItemCard)}</div>
+          <>
+            {block.items.length > 0 ? (
+              <div className="overflow-x-auto rounded-control border border-card-border bg-white">
+                <table
+                  className="w-full text-body"
+                  aria-label={`รายการในหัวข้อ SO ${marker.item_name.trim()}`}
+                >
+                  {desktopColumnHeaders}
+                  <tbody className="divide-y divide-line-faint">
+                    {block.items.map(renderDesktopItemRow)}
+                  </tbody>
+                </table>
+              </div>
+            ) : null}
+            {emptyPlaceholder}
+          </>
         ) : (
-          emptyPlaceholder
+          <>
+            {block.items.length > 0 ? (
+              <div className="space-y-2">{block.items.map(renderMobileItemCard)}</div>
+            ) : null}
+            {emptyPlaceholder}
+          </>
         )}
       </DnSectionCard>
     );
@@ -1771,31 +1885,7 @@ export function DeliveryNoteFromQuotationForm({
         {!isMobileViewport ? (
           <div className="overflow-x-auto rounded-card border border-card-border">
             <table className="w-full text-body">
-              <thead>
-                <tr className="border-b border-card-border bg-paper-soft/60 text-left text-label text-ink-500">
-                  <th scope="col" className="px-3 py-2 font-medium">
-                    รายการ
-                  </th>
-                  <th scope="col" className="w-40 px-2 py-2 text-right font-medium">
-                    จำนวนส่ง
-                  </th>
-                  <th scope="col" className="w-16 px-2 py-2 font-medium">
-                    หน่วย
-                  </th>
-                  <th scope="col" className="w-24 px-2 py-2 text-right font-medium">
-                    ราคา/หน่วย
-                  </th>
-                  <th scope="col" className="w-16 px-2 py-2 text-right font-medium">
-                    ส่วนลด
-                  </th>
-                  <th scope="col" className="w-28 px-2 py-2 text-right font-medium">
-                    ยอดเงิน
-                  </th>
-                  <th scope="col" className="w-12 px-2 py-2">
-                    <span className="sr-only">จัดการ</span>
-                  </th>
-                </tr>
-              </thead>
+              {desktopColumnHeaders}
               <tbody className="divide-y divide-line-faint">
                 {block.lines.map((line) =>
                   line.isSectionMarker
@@ -1859,8 +1949,10 @@ export function DeliveryNoteFromQuotationForm({
             !(step === 1 && !isValidIsoDate(issueDate)) &&
             !(step === 3 && amountDisplay == null) && (
               <div
+                id="dn-step-error"
                 role="alert"
-                className="flex items-start gap-2 rounded-control border border-danger-border bg-danger-soft px-3 py-2 text-label font-medium leading-5 text-danger-text"
+                tabIndex={-1}
+                className="flex items-start gap-2 rounded-control border border-danger-border bg-danger-soft px-3 py-2 text-label font-medium leading-5 text-danger-text focus:outline-none focus-visible:ring-2 focus-visible:ring-danger-border"
               >
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                 <p>{stepError}</p>
@@ -1871,7 +1963,7 @@ export function DeliveryNoteFromQuotationForm({
             step={1}
             id="dn-step-date"
             active={step === 1}
-            done={step1Done}
+            done={visitedSteps.has(1) && step1Done}
             summary={step1Summary}
             onOpen={() => handleStepOpen(1)}
           >
@@ -1921,7 +2013,7 @@ export function DeliveryNoteFromQuotationForm({
             step={2}
             id="dn-step-lines"
             active={step === 2}
-            done={step2Done}
+            done={visitedSteps.has(2) && step2Done}
             summary={step2Summary}
             onOpen={() => handleStepOpen(2)}
           >
@@ -1962,7 +2054,7 @@ export function DeliveryNoteFromQuotationForm({
               )}
               {legacyHeaderConverted && (
                 <p className="text-label leading-5 text-ink-500">
-                  แปลงหัวข้อกลุ่มเดิมเป็นหัวข้อกลุ่มนี้แล้ว — ตรวจสอบก่อนบันทึก
+                  แปลงหัวข้อ SO เดิมเป็นหัวข้อ SO นี้แล้ว — ตรวจสอบก่อนบันทึก
                 </p>
               )}
 
@@ -2007,7 +2099,7 @@ export function DeliveryNoteFromQuotationForm({
                 <Button
                   variant="secondary"
                   className="w-full justify-center sm:w-auto"
-                  onClick={() => setEditingLineId(addCustomLine())}
+                  onClick={() => openLineEditor(addCustomLine())}
                 >
                   <Plus className="mr-1.5 h-4 w-4" />
                   เพิ่มสินค้าหรือบริการ
@@ -2085,7 +2177,7 @@ export function DeliveryNoteFromQuotationForm({
             step={3}
             id="dn-step-print"
             active={step === 3}
-            done={step3Done}
+            done={visitedSteps.has(3) && step3Done}
             summary={step3Summary}
             onOpen={() => handleStepOpen(3)}
           >
@@ -2133,7 +2225,7 @@ export function DeliveryNoteFromQuotationForm({
             step={4}
             id="dn-step-review"
             active={step === 4}
-            done={allRequiredStepsValid}
+            done={visitedSteps.has(4) && allRequiredStepsValid}
             summary={step4Summary}
             onOpen={() => handleStepOpen(4)}
           >
@@ -2243,6 +2335,27 @@ export function DeliveryNoteFromQuotationForm({
                   </div>
                 </div>
               </div>
+
+              {namedSections.length > 0 && (
+                <div className="rounded-control border border-card-border bg-paper-soft/60 px-3 py-2.5">
+                  <div className="text-label text-ink-500">
+                    หัวข้อ SO ({namedSections.length})
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {namedSections.map((section) => (
+                      <span
+                        key={section.markerId}
+                        className="inline-flex max-w-full items-center gap-1 rounded-full border border-card-border bg-white px-2 py-0.5 text-label font-medium text-ink-700"
+                      >
+                        <span className="text-ink-400">
+                          {lineNumbers.get(section.markerId) ?? "•"}
+                        </span>
+                        <span className="truncate">{section.name}</span>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <div className="rounded-control border border-card-border bg-paper-soft/60 px-3 py-2.5">
                 <div className="flex items-center justify-between gap-3">

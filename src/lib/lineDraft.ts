@@ -43,12 +43,25 @@ export function refocusLineInput(id: string): void {
   }, 20);
 }
 
-/** Move focus to a line row/card after a structural move (no scroll jump). */
+/** Move focus to a line row/card after a structural move and bring it into view. */
 export function focusLineRow(id: string): void {
   window.setTimeout(() => {
     const row = document.getElementById(`dn-line-${id}`);
-    if (row instanceof HTMLElement) row.focus({ preventScroll: true });
-  }, 20);
+    if (!(row instanceof HTMLElement)) return;
+    row.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    row.focus({ preventScroll: true });
+  }, 30);
+}
+
+/** Focus an anchor/alert by DOM id (scrolls it into view for visible feedback). */
+export function focusDomId(id: string): void {
+  window.setTimeout(() => {
+    const element = document.getElementById(id);
+    if (!element) return;
+    element.setAttribute("tabindex", "-1");
+    element.scrollIntoView({ behavior: "smooth", block: "center" });
+    element.focus({ preventScroll: true });
+  }, 40);
 }
 
 /** Swap a line with its neighbour. Edge moves return the input unchanged. */

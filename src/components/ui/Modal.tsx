@@ -1,5 +1,6 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { isTopModal, pushModal, removeModal } from "../../lib/modalStack";
 
 interface ModalProps {
   open: boolean;
@@ -31,6 +32,7 @@ export function Modal({
   sheetOnMobile = false,
 }: ModalProps) {
   const wasOpen = useRef(false);
+  const [modalToken] = useState(() => Symbol("modal"));
 
   useEffect(() => {
     if (!open) return;
@@ -55,12 +57,20 @@ export function Modal({
 
   useEffect(() => {
     if (!open) return;
+    pushModal(modalToken);
+    return () => removeModal(modalToken);
+  }, [open, modalToken]);
+
+  useEffect(() => {
+    if (!open) return;
     function handleEsc(e: KeyboardEvent) {
-      if (e.key === "Escape") onClose();
+      if (e.key !== "Escape") return;
+      if (!isTopModal(modalToken)) return;
+      onClose();
     }
     document.addEventListener("keydown", handleEsc);
     return () => document.removeEventListener("keydown", handleEsc);
-  }, [open, onClose]);
+  }, [open, onClose, modalToken]);
 
   if (!open) return null;
 

@@ -27,6 +27,7 @@ import { DnLineRowActions } from "../../../components/documents/DnLineRowActions
 import {
   DN_WIZARD_ERRORS,
   adjacentDnWizardStep,
+  getDnValidationFocusKind,
   isValidIsoDate,
   navigateDnWizardStep,
   validateDnWizardStep,
@@ -53,19 +54,22 @@ import { Switch } from "../../../components/ui/Switch";
 import { calculateLineAmounts, calculateTax } from "../../../lib/tax";
 import {
   DN_SECTION_TAG,
+  countDnSectionRows,
   countSectionItems,
   deriveDnDisplayBlocks,
   findAddSectionMarkerIndex,
   findInsertIndexAboveLine,
-  findSectionEndIndex,
   getDnDuplicateSectionMarkers,
   getDnLineSectionMarkerIds,
   getDnSectionDisplayNumbers,
   getDnSectionMarkersWithoutChildren,
   getDnSectionSummaries,
   getLegacyDnHeaderForConversion,
+  insertDnLineIntoSection,
   isDnSectionMarker,
   moveDnLineToSection,
+  moveDnSection,
+  removeDnSectionMarker,
   type DnDisplaySection,
   type DnDisplayUngrouped,
   type DnSectionMoveTarget,
@@ -87,6 +91,7 @@ import { supabase } from "../../../lib/supabase";
 import { getDocNumberErrorMessage, resolveDocNumber } from "../../../lib/docNumber";
 import { resolveCreation } from "../../../lib/docCreation";
 import {
+  focusDomId,
   focusLineInput,
   focusLineRow,
   moveLine,
@@ -542,6 +547,8 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   // Baseline of a DN line when its editor opened — Cancel restores it and
   // drops a line whose session started blank.
   const lineEditSnapshotRef = useRef<{ id: string; line: LineItemForm } | null>(null);
+  // Marker of the SO section that launched the DN editor via "เพิ่มรายการใน SO นี้".
+  const lineEditorSectionAnchorRef = useRef<string | null>(null);
   useEffect(() => {
     if (!isDeliveryNote) return;
     if (editingLineId == null) {
@@ -621,6 +628,9 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   // Four-step delivery-note wizard state (independent of earlier steps).
   const [dnStep, setDnStep] = useState<DnWizardStep>(1);
   const [dnStepError, setDnStepError] = useState<string | null>(null);
+  const [dnVisitedSteps, setDnVisitedSteps] = useState<Set<DnWizardStep>>(
+    () => new Set<DnWizardStep>([1]),
+  );
   const [dnDetailsOpen, setDnDetailsOpen] = useState(false);
   const [dnAdvancedOpen, setDnAdvancedOpen] = useState(false);
   const dnStepMountedRef = useRef(false);
@@ -637,6 +647,11 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
     anchor.setAttribute("tabindex", "-1");
     anchor.scrollIntoView({ behavior: "smooth", block: "start" });
     anchor.focus({ preventScroll: true });
+  }, [dnStep]);
+  useEffect(() => {
+    setDnVisitedSteps((previous) =>
+      previous.has(dnStep) ? previous : new Set(previous).add(dnStep),
+    );
   }, [dnStep]);
   // Last mode explicitly chosen for this customer — a quiet hint, never a default.
   const [amountHint, setAmountHint] = useState<DnAmountDisplay | null>(null);
@@ -665,7 +680,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
     if (!target) return;
     // Rows are read-only now: open the editor so the confirm control is in
     // front of the officer, and scroll the row into view behind it.
-    setEditingLineId(target.id);
+    openLineEditor(target.id);
     const el = document.getElementById(`dn-line-${target.id}`);
     if (!el) return;
     el.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -1377,12 +1392,29 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
     );
   };
 
-  const addLineItem = () => {
+  const openLineEditor = (lineId: string, sectionAnchor: string | null = null) => {
+    lineEditorSectionAnchorRef.current = sectionAnchor;
+    setEditingLineId(lineId);
+  };
+
+  const addLineItemWithAnchor = (sectionMarkerId: string | null = null) => {
     setDnStepError(null);
     const line = createEmptyLine();
     newLineIdsRef.current.add(line.id);
-    setLineItems((prev) => [...prev, line]);
-    setEditingLineId(line.id);
+    setLineItems((prev) => insertDnLineIntoSection(prev, line, sectionMarkerId));
+    return line.id;
+  };
+
+  const addLineItem = () => {
+    openLineEditor(addLineItemWithAnchor(null));
+  };
+
+  const handleSaveAndAddAnotherLine = () => {
+    const savedId = editingLineId;
+    if (savedId) newLineIdsRef.current.delete(savedId);
+    lineEditSnapshotRef.current = null;
+    const sectionAnchor = lineEditorSectionAnchorRef.current;
+    openLineEditor(addLineItemWithAnchor(sectionAnchor), sectionAnchor);
   };
 
   const closeLineEditor = () => {
@@ -1390,6 +1422,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
     const id = editingLineId;
     const snapshot = lineEditSnapshotRef.current;
     lineEditSnapshotRef.current = null;
+    lineEditorSectionAnchorRef.current = null;
     setEditingLineId(null);
     if (!id) return;
     if (!isDeliveryNote) {
@@ -1416,9 +1449,13 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
     }
   };
 
-  /** DN editor save keeps the live draft edits and closes. */
+  /** DN editor save keeps the live draft edits, promotes a new line to an
+   * existing one, and closes. */
   const handleDnLineEditorSave = () => {
+    const id = editingLineId;
+    if (id) newLineIdsRef.current.delete(id);
     lineEditSnapshotRef.current = null;
+    lineEditorSectionAnchorRef.current = null;
     setDnStepError(null);
     setEditingLineId(null);
   };
@@ -1427,8 +1464,20 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
     setDnStepError(null);
     newLineIdsRef.current.delete(id);
     if (lineEditSnapshotRef.current?.id === id) lineEditSnapshotRef.current = null;
+    if (lineEditorSectionAnchorRef.current === id) lineEditorSectionAnchorRef.current = null;
     setEditingLineId((current) => (current === id ? null : current));
     setLineItems((prev) => removeLine(prev, id));
+  };
+
+  /** Delete an SO heading (named or blank): its following items move to the
+   * ungrouped area instead of falling under a previous SO. */
+  const removeSectionMarkerItem = (markerId: string) => {
+    setDnStepError(null);
+    if (lineEditorSectionAnchorRef.current === markerId) {
+      lineEditorSectionAnchorRef.current = null;
+    }
+    setEditingLineId((current) => (current === markerId ? null : current));
+    setLineItems((prev) => removeDnSectionMarker(prev, markerId) ?? prev);
   };
 
   const editingLine = lineItems.find((lineItem) => lineItem.id === editingLineId) ?? null;
@@ -1436,6 +1485,16 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   const moveLineItem = (id: string, direction: "up" | "down") => {
     setDnStepError(null);
     setLineItems((prev) => moveLine(prev, id, direction));
+  };
+
+  /** Reorder a whole named SO section (marker + following item lines). */
+  const moveSectionBlock = (markerId: string, direction: "up" | "down") => {
+    setDnStepError(null);
+    setLineItems((prev) => moveDnSection(prev, markerId, direction) ?? prev);
+    window.setTimeout(() => {
+      const section = document.getElementById(`dn-section-${markerId}`);
+      if (section instanceof HTMLElement) section.focus({ preventScroll: true });
+    }, 20);
   };
 
   const focusDnSection = (markerId: string) => {
@@ -1517,6 +1576,30 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
       isDeliveryNote ? getDnLineSectionMarkerIds(lineItems) : new Map<string, string | null>(),
     [isDeliveryNote, lineItems],
   );
+  const dnDeliverableSectionCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    if (!isDeliveryNote) return counts;
+    for (const block of deriveDnDisplayBlocks(dnValidationLines)) {
+      if (block.kind === "section") counts.set(block.marker.id, block.items.length);
+    }
+    return counts;
+  }, [isDeliveryNote, dnValidationLines]);
+  const focusValidationIssue = (
+    code: Parameters<typeof getDnValidationFocusKind>[0],
+    stepAtFailure: DnWizardStep,
+  ) => {
+    const kind = getDnValidationFocusKind(code);
+    if (kind === "section" && emptyNamedSections[0]) {
+      focusDnSection(emptyNamedSections[0].markerId);
+      return;
+    }
+    if (kind === "editor") return;
+    if (kind === "field") {
+      focusDomId(stepAtFailure === 3 ? "deal-print" : "deal-customer");
+      return;
+    }
+    focusDomId("dn-step-error");
+  };
   // Item ids nested under a non-blank marker — indented as a visual section.
   // Mirrors getDnSectionDisplayNumbers: a blank marker ends the run.
   const inSectionIds = useMemo(() => {
@@ -1573,16 +1656,13 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
     focusLineInput(marker.id);
   };
 
-  /** Append a blank item at the end of a marker's section. */
+  /** Append a blank item at the end of a marker's section, opened in the editor modal. */
   const addItemToSection = (markerId: string) => {
     setDnStepError(null);
     const line = createEmptyLine();
     newLineIdsRef.current.add(line.id);
-    setLineItems((prev) => {
-      const index = findSectionEndIndex(prev, markerId);
-      return [...prev.slice(0, index), line, ...prev.slice(index)];
-    });
-    setEditingLineId(line.id);
+    setLineItems((prev) => insertDnLineIntoSection(prev, line, markerId));
+    openLineEditor(line.id, markerId);
   };
 
   const updateJobDetail = (id: string, field: string, value: string) => {
@@ -1878,6 +1958,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
       if (isDeliveryNote) {
         setDnStep(1);
         setDnStepError("กรุณาเลือกวันที่ส่งของ");
+        focusDomId("deal-customer");
         return;
       }
       setError("กรุณาเลือกวันที่ออกเอกสาร");
@@ -1917,6 +1998,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
         if (isDeliveryNote) {
           setDnStep(2);
           setDnStepError("กรุณาเพิ่มรายการสินค้าอย่างน้อย 1 รายการ");
+          focusDomId("dn-step-error");
           return;
         }
         setError("กรุณาเพิ่มอย่างน้อย 1 รายการ");
@@ -1931,12 +2013,13 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
           const firstEmpty = lineItems.find(
             (lineItem) => lineItem.isSectionMarker && !lineItem.item_name.trim(),
           );
-          if (firstEmpty) setEditingLineId(firstEmpty.id);
+          if (firstEmpty) openLineEditor(firstEmpty.id);
           return;
         }
         if (!validItems.some((lineItem) => !lineItem.isSectionMarker)) {
           setDnStep(2);
           setDnStepError("กรุณาเพิ่มรายการสินค้าอย่างน้อย 1 รายการ");
+          focusDomId("dn-step-error");
           return;
         }
         // Named SO headings with zero item lines under them would silently
@@ -1954,6 +2037,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
         setAmountDisplaySubmitAttempted(true);
         setDnStep(3);
         setDnStepError("กรุณาเลือกรูปแบบใบส่งของก่อนบันทึก");
+        focusDomId("deal-print");
         return;
       }
       // Mandatory DN price review (opt-in): block save until every line
@@ -1965,7 +2049,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
           setDnStep(2);
           setDnStepError(`กรุณายืนยันราคาทุกรายการก่อนบันทึกใบส่งของ (เหลือ ${pending} รายการ)`);
           const target = findNextPendingPriceReview(validItems);
-          if (target) setEditingLineId(target.id);
+          if (target) openLineEditor(target.id);
           return;
         }
       }
@@ -2440,11 +2524,9 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
           `กรุณายืนยันราคาอีก ${pendingPriceReviewCount} รายการก่อนไปขั้นตอนถัดไป`,
         );
         const target = findNextPendingPriceReview(lineItems);
-        if (target) setEditingLineId(target.id);
+        if (target) openLineEditor(target.id);
       }
-      if (result.code === "empty-section" && emptyNamedSections[0]) {
-        focusDnSection(emptyNamedSections[0].markerId);
-      }
+      focusValidationIssue(result.code, dnStep);
       return;
     }
     setDnStepError(null);
@@ -2474,15 +2556,13 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
           `กรุณายืนยันราคาอีก ${pendingPriceReviewCount} รายการก่อนไปขั้นตอนถัดไป`,
         );
         const nextTarget = findNextPendingPriceReview(lineItems);
-        if (nextTarget) setEditingLineId(nextTarget.id);
-      }
-      if (result.code === "empty-section" && emptyNamedSections[0]) {
-        focusDnSection(emptyNamedSections[0].markerId);
+        if (nextTarget) openLineEditor(nextTarget.id);
       }
       if (result.step !== dnStep) {
         if (dnStep === 2) closeLineEditor();
         setDnStep(result.step);
       }
+      focusValidationIssue(result.code, result.step);
       return;
     }
     setDnStepError(null);
@@ -2531,7 +2611,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
           <DnSectionMarkerRow
             value={item.item_name}
             onChange={(val) => handleSectionNameChange(item.id, val)}
-            onRemove={() => removeLineItem(item.id)}
+            onRemove={() => removeSectionMarkerItem(item.id)}
             onMoveUp={() => moveLineItem(item.id, "up")}
             onMoveDown={() => moveLineItem(item.id, "down")}
             canMoveUp={idx > 0}
@@ -2589,7 +2669,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
             <div className="flex items-start gap-1">
               <button
                 type="button"
-                onClick={() => setEditingLineId(item.id)}
+                onClick={() => openLineEditor(item.id)}
                 title="แก้ไขรายการ"
                 className="min-w-0 flex-1 rounded-control px-0.5 py-0.5 text-left transition-colors hover:bg-paper-field"
               >
@@ -2616,7 +2696,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                 position={idx + 1}
                 canMoveUp={idx > 0}
                 canMoveDown={idx < lineItems.length - 1}
-                onEdit={() => setEditingLineId(item.id)}
+                onEdit={() => openLineEditor(item.id)}
                 onPriceHistory={
                   item.item_id
                     ? () => setPriceHistoryLineId(item.id)
@@ -2673,7 +2753,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
             {needsPriceReview && (
               <button
                 type="button"
-                onClick={() => setEditingLineId(item.id)}
+                onClick={() => openLineEditor(item.id)}
                 className="mt-1 block text-left text-label font-medium text-warning-text"
               >
                 ต้องยืนยันราคา — แตะเพื่อยืนยัน
@@ -2697,31 +2777,36 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
 
   const renderDnSectionCard = (block: DnDisplaySection<LineItemForm>) => {
     const marker = block.marker;
-    const idx = lineItems.findIndex((lineItem) => lineItem.id === marker.id);
+    const sectionIndex = dnNamedSections.findIndex(
+      (section) => section.markerId === marker.id,
+    );
     const markerNumber = lineNumbers?.get(marker.id);
-    const itemCount = countSectionItems(lineItems, marker.id);
+    const itemCount = dnDeliverableSectionCounts.get(marker.id) ?? 0;
+    const rowCount = countDnSectionRows(lineItems, marker.id);
     return (
       <DnSectionCard
         key={block.key}
         markerId={marker.id}
         value={marker.item_name}
         onChange={(value) => handleSectionNameChange(marker.id, value)}
-        onRemove={() => removeLineItem(marker.id)}
-        onMoveUp={() => moveLineItem(marker.id, "up")}
-        onMoveDown={() => moveLineItem(marker.id, "down")}
-        canMoveUp={idx > 0}
-        canMoveDown={idx >= 0 && idx < lineItems.length - 1}
+        onRemove={() => removeSectionMarkerItem(marker.id)}
+        onMoveUp={() => moveSectionBlock(marker.id, "up")}
+        onMoveDown={() => moveSectionBlock(marker.id, "down")}
+        canMoveUp={sectionIndex > 0}
+        canMoveDown={sectionIndex >= 0 && sectionIndex < dnNamedSections.length - 1}
         warnEmpty={emptySectionIds.has(marker.id)}
         duplicateName={dnDuplicateSectionNames.get(marker.id) ?? null}
         sectionNumber={markerNumber ?? undefined}
         itemCount={itemCount}
+        rowCount={rowCount}
         onAddItem={() => addItemToSection(marker.id)}
       >
         {block.items.length > 0 ? (
           <div className="space-y-2">{block.items.map(renderDnItemCard)}</div>
-        ) : itemCount === 0 ? (
+        ) : null}
+        {itemCount === 0 ? (
           <p className="rounded-control border border-dashed border-card-border px-3 py-4 text-center text-label text-ink-400">
-            ยังไม่มีรายการในหัวข้อนี้ — กด "เพิ่มรายการใน SO นี้" ด้านล่าง
+            ยังไม่มีรายการที่ส่งในหัวข้อนี้ — ใส่จำนวนส่งหรือลบหัวข้อนี้
           </p>
         ) : null}
       </DnSectionCard>
@@ -2823,8 +2908,10 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
           <div className="mt-4 space-y-3">
             {showDnTopStepError && dnStepError && (
               <div
+                id="dn-step-error"
                 role="alert"
-                className="flex items-start gap-2 rounded-control border border-danger-border bg-danger-soft px-3 py-2 text-label font-medium leading-5 text-danger-text"
+                tabIndex={-1}
+                className="flex items-start gap-2 rounded-control border border-danger-border bg-danger-soft px-3 py-2 text-label font-medium leading-5 text-danger-text focus:outline-none focus-visible:ring-2 focus-visible:ring-danger-border"
               >
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                 <p>{dnStepError}</p>
@@ -2835,7 +2922,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
               step={1}
               id="deal-customer"
               active={dnStep === 1}
-              done={dnStep1Done}
+              done={dnVisitedSteps.has(1) && dnStep1Done}
               summary={dnStep1Summary}
               onOpen={() => handleDnStepOpen(1)}
             >
@@ -2929,7 +3016,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
               step={2}
               id="deal-lines"
               active={dnStep === 2}
-              done={dnStep2Done}
+              done={dnVisitedSteps.has(2) && dnStep2Done}
               summary={dnStep2Summary}
               onOpen={() => handleDnStepOpen(2)}
             >
@@ -2952,7 +3039,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                   </p>
                   {legacyHeaderConverted && groupingEnabled && (
                     <p className="mt-1 text-label leading-4 text-ink-500">
-                      แปลงหัวข้อกลุ่มเดิมเป็นหัวข้อกลุ่มนี้แล้ว — ตรวจสอบก่อนบันทึก
+                      แปลงหัวข้อ SO เดิมเป็นหัวข้อ SO นี้แล้ว — ตรวจสอบก่อนบันทึก
                     </p>
                   )}
                 </div>
@@ -3155,7 +3242,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                   onDelete={() => {
                     if (editingLine) removeLineItem(editingLine.id);
                   }}
-                  onSaveAndAddAnother={addLineItem}
+                  onSaveAndAddAnother={handleSaveAndAddAnotherLine}
                   onNameChange={(value) => {
                     if (editingLine) updateLineItem(editingLine.id, "item_name", value);
                   }}
@@ -3185,7 +3272,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
               step={3}
               id="deal-print"
               active={dnStep === 3}
-              done={dnStep3Done}
+              done={dnVisitedSteps.has(3) && dnStep3Done}
               summary={amountDisplay ? dnAmountTitle : "ยังไม่เลือก"}
               onOpen={() => handleDnStepOpen(3)}
             >
@@ -3256,7 +3343,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
               step={4}
               id="deal-review"
               active={dnStep === 4}
-              done={dnStep1Done && dnStep2Done && dnStep3Done}
+              done={dnVisitedSteps.has(1) && dnVisitedSteps.has(2) && dnVisitedSteps.has(3) && dnStep1Done && dnStep2Done && dnStep3Done}
               summary={dnStep4Summary}
               onOpen={() => handleDnStepOpen(4)}
             >
@@ -3358,6 +3445,27 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                     </div>
                   </div>
                 </div>
+
+                {dnNamedSections.length > 0 && (
+                  <div className="rounded-control border border-card-border bg-paper-soft/60 px-3 py-2.5">
+                    <div className="text-label text-ink-500">
+                      หัวข้อ SO ({dnNamedSections.length})
+                    </div>
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      {dnNamedSections.map((section) => (
+                        <span
+                          key={section.markerId}
+                          className="inline-flex max-w-full items-center gap-1 rounded-full border border-card-border bg-white px-2 py-0.5 text-label font-medium text-ink-700"
+                        >
+                          <span className="text-ink-400">
+                            {lineNumbers?.get(section.markerId) ?? "•"}
+                          </span>
+                          <span className="truncate">{section.name}</span>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 <div className="rounded-control border border-card-border bg-paper-soft/60 px-3 py-2.5">
                   <div className="flex items-center justify-between gap-3">

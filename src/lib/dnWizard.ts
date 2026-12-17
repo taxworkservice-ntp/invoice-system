@@ -181,6 +181,27 @@ export function validateDnWizardStep(
   }
 }
 
+export type DnValidationFocusKind = "banner" | "field" | "section" | "editor";
+
+/**
+ * Where a blocked validation should move focus/scroll: generic alert banner,
+ * the failing step's field/control, the offending section card, or the line
+ * editor (price review opens the pending line).
+ */
+export function getDnValidationFocusKind(code: DnWizardIssueCode): DnValidationFocusKind {
+  switch (code) {
+    case "empty-section":
+      return "section";
+    case "price-review":
+      return "editor";
+    case "date":
+    case "print-mode":
+      return "field";
+    default:
+      return "banner";
+  }
+}
+
 /**
  * Resolves opening an accordion step.
  *

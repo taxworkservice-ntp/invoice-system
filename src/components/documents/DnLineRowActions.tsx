@@ -87,7 +87,7 @@ export function DnLineRowActions({
       ? [
           {
             key: "move-to-section-empty",
-            label: "ย้ายไปยังหัวข้อ SO (ยังไม่มีหัวข้อ)",
+            label: "ย้ายไป SO อื่น (ยังไม่มีหัวข้อ)",
             disabled: true,
             onSelect: () => undefined,
           },
@@ -140,7 +140,7 @@ export function DnLineRowActions({
     }
     sections.push({
       key: "move-to-section",
-      label: "ย้ายไปยังหัวข้อ SO",
+      label: "ย้ายไป SO อื่น",
       items: moveItems,
     });
   }

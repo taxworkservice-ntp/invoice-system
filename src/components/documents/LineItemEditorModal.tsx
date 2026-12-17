@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { AlertTriangle, ChevronRight, Eye, EyeOff, History } from "lucide-react";
 import { Modal } from "../ui/Modal";
 import { Button } from "../ui/Button";
@@ -142,6 +142,8 @@ export function LineItemEditorModal({
 }: LineItemEditorModalProps) {
   const [dnPriceOpen, setDnPriceOpen] = useState(false);
   const [dnDetailsOpen, setDnDetailsOpen] = useState(false);
+  const pricePanelId = useId();
+  const detailsPanelId = useId();
   const openLineId = line?.id ?? null;
 
   // Each editing session starts with both advanced sections collapsed, except
@@ -303,11 +305,16 @@ export function LineItemEditorModal({
           <div className="rounded-control border border-card-border bg-white">
             <button
               type="button"
-              onClick={() => {
-                if (!needsPriceConfirm) setDnPriceOpen((current) => !current);
-              }}
+              onClick={() => setDnPriceOpen((current) => !current)}
               aria-expanded={pricePanelOpen}
-              className="flex min-h-11 w-full items-center gap-2 rounded-control px-3 py-2.5 text-left text-body font-medium text-ink-700 transition-colors hover:bg-paper-soft focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 md:min-h-0"
+              aria-controls={pricePanelOpen ? pricePanelId : undefined}
+              disabled={needsPriceConfirm}
+              title={
+                needsPriceConfirm
+                  ? "ต้องยืนยันราคาก่อนจึงจะย่อหัวข้อนี้ได้"
+                  : undefined
+              }
+              className="flex min-h-11 w-full items-center gap-2 rounded-control px-3 py-2.5 text-left text-body font-medium text-ink-700 transition-colors hover:bg-paper-soft focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 disabled:cursor-default disabled:hover:bg-white md:min-h-0"
             >
               <ChevronRight
                 className={`h-4 w-4 shrink-0 text-ink-400 transition-transform ${
@@ -317,7 +324,7 @@ export function LineItemEditorModal({
               <span className="min-w-0 flex-1">ราคาและส่วนลด (ใช้คิดเงินต่อ)</span>
               {needsPriceConfirm ? (
                 <span className="shrink-0 text-label font-medium text-warning-text">
-                  ต้องยืนยันราคา
+                  รอยืนยันราคา
                 </span>
               ) : (
                 <span className="shrink-0 text-label tabular-nums text-ink-500">
@@ -326,7 +333,7 @@ export function LineItemEditorModal({
               )}
             </button>
             {pricePanelOpen ? (
-              <div className="space-y-3 border-t border-line-faint px-3 py-3">
+              <div id={pricePanelId} className="space-y-3 border-t border-line-faint px-3 py-3">
                 <div className="grid grid-cols-2 gap-2">
                   <NumericInput
                     label={`ราคา/หน่วย${requirePriceReview && !line.price_confirmed ? " • ต้องยืนยัน" : ""}${pricesInternalOnly ? " (เก็บไว้คิดบิลต่อ)" : ""}`}
@@ -388,6 +395,12 @@ export function LineItemEditorModal({
                     hint="แก้ตัวเลขราคา = ยืนยันอัตโนมัติ"
                   />
                 )}
+
+                {pricesInternalOnly && (
+                  <p className="text-label leading-5 text-ink-400">
+                    โหมดนี้ซ่อนราคาใน PDF — ราคาในหัวข้อนี้มีไว้คิดยอดออกบิลต่อเท่านั้น
+                  </p>
+                )}
               </div>
             ) : null}
           </div>
@@ -397,6 +410,7 @@ export function LineItemEditorModal({
               type="button"
               onClick={() => setDnDetailsOpen((current) => !current)}
               aria-expanded={dnDetailsOpen}
+              aria-controls={dnDetailsOpen ? detailsPanelId : undefined}
               className="flex min-h-11 w-full items-center gap-2 rounded-control px-3 py-2.5 text-left text-body font-medium text-ink-700 transition-colors hover:bg-paper-soft focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 md:min-h-0"
             >
               <ChevronRight
@@ -412,7 +426,7 @@ export function LineItemEditorModal({
               ) : null}
             </button>
             {dnDetailsOpen ? (
-              <div className="space-y-3 border-t border-line-faint px-3 py-3">
+              <div id={detailsPanelId} className="space-y-3 border-t border-line-faint px-3 py-3">
                 <Input
                   label="หมายเหตุของรายการ"
                   value={line.line_note}
@@ -472,11 +486,6 @@ export function LineItemEditorModal({
                     {line.hide_amounts_on_print ? "ซ่อนราคาแล้ว" : "ซ่อนราคาเฉพาะรายการนี้"}
                   </button>
                 </div>
-                {pricesInternalOnly && (
-                  <p className="text-label leading-5 text-ink-400">
-                    โหมดนี้ซ่อนราคาใน PDF — ราคาในหัวข้อ "ราคาและส่วนลด" มีไว้คิดยอดออกบิลต่อเท่านั้น
-                  </p>
-                )}
               </div>
             ) : null}
           </div>

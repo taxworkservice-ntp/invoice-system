@@ -127,6 +127,9 @@ export function DnSectionMarkerRow({
         <div className="min-w-0 flex-1">
           <Input
             label="เลข SO / ชื่อหัวข้อกลุ่ม"
+            aria-label={`เลข SO / ชื่อหัวข้อกลุ่ม${
+              sectionNumber ? ` หัวข้อ ${sectionNumber}` : ""
+            }${value.trim() ? ` ${value.trim()}` : ""}`}
             value={value}
             onChange={(event) => onChange(event.target.value)}
             placeholder="เช่น SO-2026-001"
