@@ -19,6 +19,7 @@ import {
   type DnAmountDisplay,
 } from "../../../components/documents/DocumentOptions";
 import { DeliveryNoteStepHeader } from "../../../components/documents/DeliveryNoteStepHeader";
+import { DeliveryNoteAccordionStep } from "../../../components/documents/DeliveryNoteAccordionStep";
 import { DeliveryNoteWizardFooter } from "../../../components/documents/DeliveryNoteWizardFooter";
 import { DeliveryDateChoice } from "../../../components/documents/DeliveryDateChoice";
 import { DnOptionalDetails } from "../../../components/documents/DnOptionalDetails";
@@ -27,6 +28,7 @@ import {
   DN_WIZARD_ERRORS,
   adjacentDnWizardStep,
   isValidIsoDate,
+  navigateDnWizardStep,
   validateDnWizardStep,
   type DnWizardStep,
 } from "../../../lib/dnWizard";
@@ -2421,6 +2423,34 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
     setDnStep(next);
   };
 
+  /** Open an accordion step; future steps validate every earlier step first. */
+  const handleDnStepOpen = (target: DnWizardStep) => {
+    if (target === dnStep) return;
+    const result = navigateDnWizardStep(dnStep, target, dnWizardValidation);
+    if (!result.ok) {
+      setDnStepError(result.error);
+      if (result.code === "print-mode") setAmountDisplaySubmitAttempted(true);
+      if (result.code === "price-review" && pendingPriceReviewCount > 0) {
+        setDnStepError(
+          `กรุณายืนยันราคาอีก ${pendingPriceReviewCount} รายการก่อนไปขั้นตอนถัดไป`,
+        );
+        const nextTarget = findNextPendingPriceReview(lineItems);
+        if (nextTarget) setEditingLineId(nextTarget.id);
+      }
+      if (result.code === "empty-section" && emptyNamedSections[0]) {
+        focusDnSection(emptyNamedSections[0].markerId);
+      }
+      if (result.step !== dnStep) {
+        if (dnStep === 2) closeLineEditor();
+        setDnStep(result.step);
+      }
+      return;
+    }
+    setDnStepError(null);
+    if (dnStep === 2 && result.step !== 2) closeLineEditor();
+    setDnStep(result.step);
+  };
+
   // ---- Delivery-note section cards (standalone form B) ----
   const dnSectionMoveFor = (item: LineItemForm) => ({
     sections: dnNamedSections.map((section) => ({
@@ -2726,6 +2756,17 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   }
 
   if (isDeliveryNote) {
+    const dnStep1Done = validateDnWizardStep(1, dnWizardValidation).ok;
+    const dnStep2Done = validateDnWizardStep(2, dnWizardValidation).ok;
+    const dnStep3Done = validateDnWizardStep(3, dnWizardValidation).ok;
+    const dnCustomerLabel = selectedCustomer?.name || "ยังไม่เลือก";
+    const dnDateLabel =
+      issueDate && isValidIsoDate(issueDate) ? docDate.date(issueDate) : "ยังไม่เลือก";
+    const dnStep1Summary = `${dnCustomerLabel} · ${dnDateLabel}`;
+    const dnStep2Summary = `${dnNamedItemCount} รายการ${
+      dnNamedSections.length > 0 ? ` · ${dnNamedSections.length} หัวข้อ SO` : ""
+    }`;
+    const dnStep4Summary = `${dnCustomerLabel} · ${dnNamedItemCount} รายการ`;
     return (
       <AppShell title={dnHeaderTitle} showBack>
         <div className="pb-4">
@@ -2740,19 +2781,26 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
             </div>
           )}
 
-          <div className="mt-4">
+          <div className="mt-4 space-y-3">
             {showDnTopStepError && dnStepError && (
               <div
                 role="alert"
-                className="mb-3 flex items-start gap-2 rounded-control border border-danger-border bg-danger-soft px-3 py-2 text-label font-medium leading-5 text-danger-text"
+                className="flex items-start gap-2 rounded-control border border-danger-border bg-danger-soft px-3 py-2 text-label font-medium leading-5 text-danger-text"
               >
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                 <p>{dnStepError}</p>
               </div>
             )}
 
-            {dnStep === 1 && (
-              <Card id="deal-customer" className="space-y-4">
+            <DeliveryNoteAccordionStep
+              step={1}
+              id="deal-customer"
+              active={dnStep === 1}
+              done={dnStep1Done}
+              summary={dnStep1Summary}
+              onOpen={() => handleDnStepOpen(1)}
+            >
+              <div className="space-y-4">
                 <div>
                   <div className="text-label font-medium text-ink-600">
                     ลูกค้า <span className="text-danger">*</span>
@@ -2835,11 +2883,18 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                     }
                   }}
                 />
-              </Card>
-            )}
+              </div>
+            </DeliveryNoteAccordionStep>
 
-            {dnStep === 2 && (
-              <Card id="deal-lines" className="space-y-3">
+            <DeliveryNoteAccordionStep
+              step={2}
+              id="deal-lines"
+              active={dnStep === 2}
+              done={dnStep2Done}
+              summary={dnStep2Summary}
+              onOpen={() => handleDnStepOpen(2)}
+            >
+              <div className="space-y-3">
                 <div className="rounded-control border border-dashed border-card-border px-3 py-2.5">
                   <Switch
                     checked={groupingEnabled}
@@ -3082,17 +3137,21 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                     }
                   }}
                 />
-              </Card>
-            )}
+              </div>
+            </DeliveryNoteAccordionStep>
 
-            {dnStep === 3 && (
-              <Card id="deal-print" className="space-y-3">
-                <div>
-                  <h2 className="text-title font-semibold text-ink-900">รูปแบบใบส่งของ</h2>
-                  <p className="mt-0.5 text-label text-ink-500">
-                    เลือกว่าจะให้ PDF แสดงราคาอย่างไร
-                  </p>
-                </div>
+            <DeliveryNoteAccordionStep
+              step={3}
+              id="deal-print"
+              active={dnStep === 3}
+              done={dnStep3Done}
+              summary={dnAmountTitle}
+              onOpen={() => handleDnStepOpen(3)}
+            >
+              <div className="space-y-3">
+                <p className="text-label text-ink-500">
+                  เลือกว่าจะให้ PDF แสดงราคาอย่างไร
+                </p>
                 <DnAmountDisplayPicker
                   value={amountDisplay}
                   showError={amountDisplaySubmitAttempted}
@@ -3149,11 +3208,18 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                     />
                   </div>
                 </DnOptionalDetails>
-              </Card>
-            )}
+              </div>
+            </DeliveryNoteAccordionStep>
 
-            {dnStep === 4 && (
-              <Card id="deal-review" className="space-y-3">
+            <DeliveryNoteAccordionStep
+              step={4}
+              id="deal-review"
+              active={dnStep === 4}
+              done={dnStep1Done && dnStep2Done && dnStep3Done}
+              summary={dnStep4Summary}
+              onOpen={() => handleDnStepOpen(4)}
+            >
+              <div className="space-y-3">
                 <div className="divide-y divide-line-faint rounded-control border border-card-border bg-paper-soft/60">
                   <div className="flex items-start justify-between gap-3 px-3 py-2.5">
                     <div className="min-w-0">
@@ -3318,8 +3384,8 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                     />
                   </DnOptionalDetails>
                 )}
-              </Card>
-            )}
+              </div>
+            </DeliveryNoteAccordionStep>
           </div>
 
           <DeliveryNoteWizardFooter

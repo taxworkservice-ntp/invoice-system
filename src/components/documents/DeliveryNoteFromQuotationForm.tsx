@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { AlertTriangle, Check, Plus } from "lucide-react";
 import { AppShell } from "../layout/AppShell";
-import { Card } from "../ui/Card";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { Spinner } from "../ui/Spinner";
@@ -71,6 +70,7 @@ import { PoTaskFields } from "./PoTaskFields";
 import { DnSectionMarkerRow } from "./DnSectionMarkerRow";
 import { DnSectionCard } from "./DnSectionCard";
 import { DeliveryNoteStepHeader } from "./DeliveryNoteStepHeader";
+import { DeliveryNoteAccordionStep } from "./DeliveryNoteAccordionStep";
 import { DeliveryNoteWizardFooter } from "./DeliveryNoteWizardFooter";
 import { DeliveryDateChoice } from "./DeliveryDateChoice";
 import { DnOptionalDetails } from "./DnOptionalDetails";
@@ -79,6 +79,7 @@ import {
   DN_WIZARD_ERRORS,
   adjacentDnWizardStep,
   isValidIsoDate,
+  navigateDnWizardStep,
   validateDnWizardStep,
   type DnWizardStep,
 } from "../../lib/dnWizard";
@@ -1018,6 +1019,31 @@ export function DeliveryNoteFromQuotationForm({
     setStep(next);
   };
 
+  /** Open an accordion step; future steps validate every earlier step first. */
+  const handleStepOpen = (target: DnWizardStep) => {
+    if (target === step) return;
+    const result = navigateDnWizardStep(step, target, wizardValidation);
+    if (!result.ok) {
+      setStepError(result.error);
+      if (result.code === "print-mode") setAmountDisplaySubmitAttempted(true);
+      if (result.code === "price-review" && pricePendingIds.length > 0) {
+        setStepError(`กรุณายืนยันราคาอีก ${pricePendingIds.length} รายการก่อนไปขั้นตอนถัดไป`);
+        setEditingLineId(pricePendingIds[0]);
+      }
+      if (result.code === "empty-section" && emptyNamedSections[0]) {
+        focusDnSection(emptyNamedSections[0].markerId);
+      }
+      if (result.step !== step) {
+        if (step === 2) closeEditor();
+        setStep(result.step);
+      }
+      return;
+    }
+    setStepError(null);
+    if (step === 2 && result.step !== 2) closeEditor();
+    setStep(result.step);
+  };
+
   const handleSave = async () => {
     if (!quotation || !userId || selectedLines.length === 0) return;
     setSaveError("");
@@ -1293,6 +1319,20 @@ export function DeliveryNoteFromQuotationForm({
   const amountDisplayTitle = amountDisplay
     ? DN_AMOUNT_DISPLAY_COPY[amountDisplay].title
     : "ยังไม่ได้เลือก";
+  const step1Done = validateDnWizardStep(1, wizardValidation).ok;
+  const step2Done = validateDnWizardStep(2, wizardValidation).ok;
+  const step3Done = validateDnWizardStep(3, wizardValidation).ok;
+  const customerSummaryLabel = quotation.customer?.name || "ยังไม่เลือก";
+  const dateSummaryLabel =
+    issueDate && isValidIsoDate(issueDate) ? docDate.date(issueDate) : "ยังไม่เลือก";
+  const step1Summary = `${customerSummaryLabel} · ${dateSummaryLabel}`;
+  const step2Summary = `${itemLineCount} รายการ${
+    namedSections.length > 0 ? ` · ${namedSections.length} หัวข้อ SO` : ""
+  }`;
+  const step3Summary = amountDisplay
+    ? DN_AMOUNT_DISPLAY_COPY[amountDisplay].title
+    : "ยังไม่เลือก";
+  const step4Summary = `${customerSummaryLabel} · ${itemLineCount} รายการ`;
 
   const sectionMoveFor = (line: DeliveryLine) => ({
     sections: namedSections.map((section) => ({
@@ -1781,21 +1821,28 @@ export function DeliveryNoteFromQuotationForm({
           </div>
         )}
 
-        <div className="mt-4">
+        <div className="mt-4 space-y-3">
           {stepError &&
             !(step === 1 && !isValidIsoDate(issueDate)) &&
             !(step === 3 && amountDisplay == null) && (
               <div
                 role="alert"
-                className="mb-3 flex items-start gap-2 rounded-control border border-danger-border bg-danger-soft px-3 py-2 text-label font-medium leading-5 text-danger-text"
+                className="flex items-start gap-2 rounded-control border border-danger-border bg-danger-soft px-3 py-2 text-label font-medium leading-5 text-danger-text"
               >
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                 <p>{stepError}</p>
               </div>
             )}
 
-          {step === 1 && (
-            <Card id="dn-step-date" className="space-y-4">
+          <DeliveryNoteAccordionStep
+            step={1}
+            id="dn-step-date"
+            active={step === 1}
+            done={step1Done}
+            summary={step1Summary}
+            onOpen={() => handleStepOpen(1)}
+          >
+            <div className="space-y-4">
               <div className="rounded-control border border-card-border bg-paper-soft p-3">
                 <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
                   <div className="min-w-0">
@@ -1834,11 +1881,18 @@ export function DeliveryNoteFromQuotationForm({
         stepError && !isValidIsoDate(issueDate) ? stepError : undefined
       }
               />
-            </Card>
-          )}
+            </div>
+          </DeliveryNoteAccordionStep>
 
-          {step === 2 && (
-            <Card id="dn-step-lines" className="space-y-3">
+          <DeliveryNoteAccordionStep
+            step={2}
+            id="dn-step-lines"
+            active={step === 2}
+            done={step2Done}
+            summary={step2Summary}
+            onOpen={() => handleStepOpen(2)}
+          >
+            <div className="space-y-3">
               {overDeliveryLines.length > 0 && (
                 <div className="flex items-start gap-2 rounded-control border border-warning-border bg-warning-soft/60 px-3 py-2 text-label leading-5 text-warning-text">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -1989,17 +2043,19 @@ export function DeliveryNoteFromQuotationForm({
                 }
                 priceHint={editingLine ? renderPriceHint(editingLine) : null}
               />
-            </Card>
-          )}
+            </div>
+          </DeliveryNoteAccordionStep>
 
-          {step === 3 && (
-            <Card id="dn-step-print" className="space-y-3">
-              <div>
-                <h2 className="text-title font-semibold text-ink-900">รูปแบบใบส่งของ</h2>
-                <p className="mt-0.5 text-label text-ink-500">
-                  เลือกว่าจะให้ PDF แสดงราคาอย่างไร
-                </p>
-              </div>
+          <DeliveryNoteAccordionStep
+            step={3}
+            id="dn-step-print"
+            active={step === 3}
+            done={step3Done}
+            summary={step3Summary}
+            onOpen={() => handleStepOpen(3)}
+          >
+            <div className="space-y-3">
+              <p className="text-label text-ink-500">เลือกว่า PDF จะแสดงราคาอย่างไร</p>
               <DnAmountDisplayPicker
                 value={amountDisplay}
                 showError={amountDisplaySubmitAttempted}
@@ -2035,11 +2091,18 @@ export function DeliveryNoteFromQuotationForm({
                   placeholder="เช่น ส่งบางส่วนจากใบเสนอราคา"
                 />
               </DnOptionalDetails>
-            </Card>
-          )}
+            </div>
+          </DeliveryNoteAccordionStep>
 
-          {step === 4 && (
-            <Card id="dn-step-review" className="space-y-3">
+          <DeliveryNoteAccordionStep
+            step={4}
+            id="dn-step-review"
+            active={step === 4}
+            done={allRequiredStepsValid}
+            summary={step4Summary}
+            onOpen={() => handleStepOpen(4)}
+          >
+            <div className="space-y-3">
               {overDeliveryLines.length > 0 && (
                 <div className="flex items-start gap-2 rounded-control border border-warning-border bg-warning-soft/60 px-3 py-2 text-label leading-5 text-warning-text">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -2220,8 +2283,8 @@ export function DeliveryNoteFromQuotationForm({
                   }
                 />
               </DnOptionalDetails>
-            </Card>
-          )}
+            </div>
+          </DeliveryNoteAccordionStep>
         </div>
 
         <DeliveryNoteWizardFooter
