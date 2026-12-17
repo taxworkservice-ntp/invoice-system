@@ -482,15 +482,16 @@ export default function HomePage() {
     dealsWithRelations: DealWithRelations[],
     lineItemsByDoc: Map<string, DocumentLineItem[]>,
     billingRefs: Map<string, BillingRef>,
+    lineItemsLoaded = false,
   ): DashboardDeal[] {
     const heldDocIds = new Set<string>();
     const invoiceIdsInBillingNote = new Set<string>();
     for (const [docId, ref] of billingRefs) {
       if (ref.kind === "billing_note") {
-        heldDocIds.add(docId);
         // Only an active billing note takes over its invoice; a draft note is
         // not a collection document, so its invoice stays counted directly.
         if (ref.invoiceStatus !== "draft" && ref.invoiceStatus !== "voided") {
+          heldDocIds.add(docId);
           invoiceIdsInBillingNote.add(docId);
         }
       }
@@ -501,7 +502,9 @@ export default function HomePage() {
         ...deal,
         documents: (deal.documents || []).map((doc) => ({
           ...doc,
-          line_items: lineItemsByDoc.get(doc.id) || [],
+          // Until the enrichment pass supplies line items, leave them unknown
+          // (undefined) so coverage-aware completion stays conservative.
+          line_items: lineItemsLoaded ? lineItemsByDoc.get(doc.id) || [] : undefined,
         })),
       }))
       .map((deal) => deriveDashboardDeal(deal, heldDocIds, invoiceIdsInBillingNote));
@@ -588,8 +591,10 @@ export default function HomePage() {
 
       const dealsWithRelations = (data || []) as unknown as DealWithRelations[];
       if (dashboardRequestId.current !== requestId) return;
-      // Fast path: paint list + summaries without heavies.
-      setDeals(buildDashboardDeals(dealsWithRelations, new Map(), new Map()));
+      // Fast path: paint list + summaries without heavies. Line items stay
+      // unknown (undefined) until enrichment so coverage-aware completion is
+      // conservative on the first paint.
+      setDeals(buildDashboardDeals(dealsWithRelations, new Map(), new Map(), false));
       setLoading(false);
       setRefreshing(false);
 
@@ -620,11 +625,13 @@ export default function HomePage() {
           current.push(item);
           lineItemsByDoc.set(item.document_id, current);
         }
+        const lineItemsLoaded = !(lineItemsRes as { error?: unknown }).error;
         setDeals(
           buildDashboardDeals(
             dealsWithRelations,
             lineItemsByDoc,
             billingRefs as Map<string, BillingRef>,
+            lineItemsLoaded,
           ),
         );
       } catch {

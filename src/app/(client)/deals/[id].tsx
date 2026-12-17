@@ -67,6 +67,7 @@ import { pickAmountDocument } from "../../../lib/dealStatus";
 import { DEAL_PHASE_ORDER, type DealPhase } from "../../../lib/dealWorkflow";
 import {
   buildDealNextStepPlan,
+  getSecondaryActionCopy,
   isDocWorkflowResolved,
   type DealNextStepCapabilities,
   type PlannedDealAction,
@@ -104,31 +105,6 @@ const ACTION_DESCRIPTIONS: Record<string, string> = {
 /** The tag on the workflow's next step. */
 const NEXT_STEP_TAG = "ขั้นตอนถัดไป";
 
-/**
- * What a shortcut skips — the tag on the card that is not the next step.
- * The delivery-first option skips nothing (it only reorders), so it has none.
- */
-const ACTION_SKIP_TAGS: Record<string, string | undefined> = {
-  // รับเงินโดยไม่ออกใบวางบิล: payment is recorded per invoice, no
-  // consolidated billing statement. (The tax invoice already exists —
-  // it was issued with the invoice step.)
-  collect: "ข้ามใบวางบิล",
-  // ออกใบแจ้งหนี้โดยไม่บันทึกการส่ง: the invoice is issued, the delivery is not recorded.
-  convert: "ข้ามใบส่งของ",
-};
-
-/**
- * What a shortcut costs — shown as a warning line on its card. Only shortcuts
- * (never the next step) carry one: the next step is the full path, so there
- * is nothing to warn about.
- */
-const ACTION_CONSEQUENCES: Record<string, string | undefined> = {
-  // No consolidated billing statement — collection is tracked per invoice.
-  collect: "เก็บเงินตามใบแจ้งหนี้ทีละใบ ไม่มีเอกสารรวมยอด",
-  // No delivery record — the invoice is issued without recording the shipment.
-  convert: "ออกใบแจ้งหนี้โดยไม่บันทึกการส่งของ",
-};
-
 type PageNextStepDoc = Document & {
   line_items: DocumentLineItem[];
   billing_invoice_ids: string[];
@@ -139,8 +115,11 @@ type MainAction =
   | PlannedDealAction<PageNextStepDoc>
   | null;
 
-function getDocStage(doc: Document): "quote" | "invoice" | "collect" | "done" {
-  if (isDocWorkflowResolved(doc)) return "done";
+function getDocStage(
+  doc: Document,
+  documents?: PageNextStepDoc[],
+): "quote" | "invoice" | "collect" | "done" {
+  if (isDocWorkflowResolved(doc, documents)) return "done";
   if (doc.doc_type === "quotation") return "quote";
   if (doc.doc_type === "billing_note" || doc.status === "partially_paid") return "collect";
   if (doc.doc_type === "invoice") return "invoice";
@@ -216,9 +195,17 @@ function assembleDocsWithMeta(
     current.push(item);
     billingByDoc.set(item.billing_note_id, current);
   }
+  const enrichedDocs: PageNextStepDoc[] = docs.map((doc) => ({
+    ...doc,
+    line_items: lineItemsByDoc.get(doc.id) || [],
+    billing_invoice_ids: (billingByDoc.get(doc.id) || []).map((link) => link.invoice_id),
+  }));
+  const stageById = new Map(
+    enrichedDocs.map((doc) => [doc.id, getDocStage(doc, enrichedDocs)]),
+  );
   return docs.map((doc) => ({
     document: doc,
-    stage: getDocStage(doc),
+    stage: stageById.get(doc.id) || getDocStage(doc),
     line_items: lineItemsByDoc.get(doc.id) || [],
     billing_invoices: billingByDoc.get(doc.id) || [],
   }));
@@ -514,11 +501,20 @@ export default function DealDetailPage() {
           billingByDoc.set(item.billing_note_id, current);
         });
 
+        const enrichedDocs: PageNextStepDoc[] = docs.map((doc) => ({
+          ...doc,
+          line_items: lineItemsByDoc.get(doc.id) || [],
+          billing_invoice_ids: (billingByDoc.get(doc.id) || []).map((link) => link.invoice_id),
+        }));
+        const stageById = new Map(
+          enrichedDocs.map((doc) => [doc.id, getDocStage(doc, enrichedDocs)]),
+        );
+
         if (dashboardStale()) return;
         setDocsWithMeta(
           docs.map((doc) => ({
             document: doc,
-            stage: getDocStage(doc),
+            stage: stageById.get(doc.id) || getDocStage(doc),
             line_items: lineItemsByDoc.get(doc.id) || [],
             billing_invoices: billingByDoc.get(doc.id) || [],
           })),
@@ -1314,14 +1310,12 @@ export default function DealDetailPage() {
         manualStage: deal?.manual_stage ?? null,
         permissions: nextStepCapabilities,
         unavailableDocIds: billingRefs.billedInDocIds,
-        billingHeldIds: billingRefs.heldInvoiceIds,
       }),
     [
       nextStepDocs,
       deal?.manual_stage,
       nextStepCapabilities,
       billingRefs.billedInDocIds,
-      billingRefs.heldInvoiceIds,
     ],
   );
 
@@ -1622,29 +1616,32 @@ export default function DealDetailPage() {
     const build = (
       action: Exclude<NonNullable<MainAction>, { type: "done" }>,
       isNextStep: boolean,
-    ): NextStepOption => ({
-      key: `${action.type}-${action.doc.id}`,
-      label: action.label,
-      // "collect" means two different things: recording payment against an
-      // issued billing note (the full path — nothing skipped), or collecting
-      // straight against an invoice (skips the billing note). The card must
-      // say which one it is.
-      description:
-        action.type === "collect" && action.doc.doc_type === "billing_note"
-          ? "บันทึกรับเงินตามใบวางบิล ระบบจะสร้างใบเสร็จให้โดยอัตโนมัติ"
-          : (ACTION_DESCRIPTIONS[action.type] ?? ""),
-      icon: iconForAction(action.type),
-      // The next step is the app's primary blue; the shortcut that skips a
-      // step says which one it skips.
-      tag: isNextStep ? NEXT_STEP_TAG : ACTION_SKIP_TAGS[action.type],
-      consequence: isNextStep ? undefined : ACTION_CONSEQUENCES[action.type],
-      emphasis: isNextStep ? "primary" : undefined,
-      // The billing note would cover every invoice still waiting to be paid.
-      facts: action.type === "billing" ? unpaidInvoicesFacts : undefined,
-      danger: "danger" in action && action.danger === true,
-      loading: actionLoadingId === action.doc.id,
-      onClick: () => runAction(action),
-    });
+    ): NextStepOption => {
+      const secondaryCopy = isNextStep ? {} : getSecondaryActionCopy(action.variant);
+      return {
+        key: `${action.type}-${action.doc.id}`,
+        label: action.label,
+        // "collect" means two different things: recording payment against an
+        // issued billing note (the full path — nothing skipped), or collecting
+        // straight against an invoice (skips the billing note). The card must
+        // say which one it is.
+        description:
+          action.type === "collect" && action.doc.doc_type === "billing_note"
+            ? "บันทึกรับเงินตามใบวางบิล ระบบจะสร้างใบเสร็จให้โดยอัตโนมัติ"
+            : (ACTION_DESCRIPTIONS[action.type] ?? ""),
+        icon: iconForAction(action.type),
+        // The next step is the app's primary blue; a semantic shortcut that
+        // skips a step says which one it skips.
+        tag: isNextStep ? NEXT_STEP_TAG : secondaryCopy.tag,
+        consequence: isNextStep ? undefined : secondaryCopy.consequence,
+        emphasis: isNextStep ? "primary" : undefined,
+        // The billing note would cover every invoice still waiting to be paid.
+        facts: action.type === "billing" ? unpaidInvoicesFacts : undefined,
+        danger: "danger" in action && action.danger === true,
+        loading: actionLoadingId === action.doc.id,
+        onClick: () => runAction(action),
+      };
+    };
 
     if (!mainAction || mainAction.type === "done") return [];
 

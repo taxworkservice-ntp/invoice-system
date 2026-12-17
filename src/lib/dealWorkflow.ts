@@ -1,5 +1,6 @@
 import type { Document } from "../types";
 import { isManualStage, MANUAL_STAGE_LABELS, type ManualStage } from "./dealStages";
+import { sourceNeedsBilling } from "./workflowCoverage";
 
 export type DealQueue =
   "wait_send" | "wait_invoice" | "wait_collect" | "partial" | "overdue" | "progress" | "done";
@@ -70,7 +71,12 @@ function hasPartialPayment(documents: WorkflowDoc[]) {
 }
 
 function getDnWaitingForInvoice(documents: WorkflowDoc[]) {
-  return documents.filter((doc) => doc.doc_type === "delivery_note" && doc.status === "sent");
+  return documents.filter(
+    (doc) =>
+      doc.doc_type === "delivery_note" &&
+      (doc.status === "sent" || doc.status === "overdue") &&
+      sourceNeedsBilling(doc, documents),
+  );
 }
 
 function getBillingWaitingForPayment(documents: WorkflowDoc[]) {
@@ -103,6 +109,9 @@ export function getQuotationDeliveryProgress(documents: WorkflowDoc[]) {
     0,
   );
   if (delivered <= 0) return null;
+  // Once every quoted quantity is delivered there is no remaining delivery
+  // progress to report — later stages (invoice / collection) take over.
+  if (delivered >= quoted) return null;
   return { delivered, quoted };
 }
 

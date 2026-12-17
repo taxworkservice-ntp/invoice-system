@@ -6,7 +6,7 @@ import {
   type DealStageInfo,
   type WorkflowDoc,
 } from "./dealWorkflow";
-import { computeSourceCoverage } from "./sourceCoverage";
+import { sourceNeedsBilling } from "./workflowCoverage";
 
 /**
  * Shared, pure deal workflow helpers: document completion, overdue selection
@@ -39,6 +39,14 @@ export type DealNextStepActionType =
   | "confirm_receipt"
   | "collect";
 
+export type DealActionVariant =
+  | "collect_billing_note"
+  | "collect_invoice_shortcut"
+  | "collect_partial"
+  | "convert_continuation"
+  | "convert_shortcut"
+  | "delivery_shortcut";
+
 export interface PlannedDealAction<T extends DealNextStepDoc = DealNextStepDoc> {
   type: DealNextStepActionType;
   doc: T;
@@ -46,6 +54,30 @@ export interface PlannedDealAction<T extends DealNextStepDoc = DealNextStepDoc> 
   danger?: boolean;
   /** For `invoice_from_dns`: every sent delivery note the form preselects. */
   dnIds?: string[];
+  /** Semantic role for secondary card copy (shortcut vs full path). */
+  variant?: DealActionVariant;
+}
+
+export interface SecondaryActionCopy {
+  tag?: string;
+  consequence?: string;
+}
+
+/** Copy for a secondary (non-primary) action card, keyed by semantic role. */
+export function getSecondaryActionCopy(variant?: DealActionVariant): SecondaryActionCopy {
+  if (variant === "collect_invoice_shortcut") {
+    return {
+      tag: "ข้ามใบวางบิล",
+      consequence: "เก็บเงินตามใบแจ้งหนี้ทีละใบ ไม่มีเอกสารรวมยอด",
+    };
+  }
+  if (variant === "convert_shortcut") {
+    return {
+      tag: "ข้ามใบส่งของ",
+      consequence: "ออกใบแจ้งหนี้โดยไม่บันทึกการส่งของ",
+    };
+  }
+  return {};
 }
 
 export interface DealNextStepInput<T extends DealNextStepDoc = DealNextStepDoc> {
@@ -80,20 +112,30 @@ const RESOLVED_STATUSES = new Set([
   "issued",
 ]);
 
+const OPEN_SOURCE_STATUSES = new Set(["sent", "overdue", "converted"]);
+
 /**
- * True when a document no longer needs local follow-up. A quotation or a
- * delivery note is resolved only once the database flipped it to `converted`
- * (Phase 1 sets that only when the source's billable quantity is fully
- * covered). Merely having a downstream document is not enough: partial
- * quotation/DN invoices keep the source `sent`.
+ * True when a document no longer needs local follow-up. For quotations and
+ * delivery notes the stored `converted` status is not enough on its own:
+ * - a `sent`/`overdue` source whose billable quantity is fully covered by
+ *   active invoices (or, for a quotation, delivered via DNs) is resolved even
+ *   if a legacy/recreated draft-send path never flipped its status;
+ * - a stale `converted` source that still has uncovered quantity stays open
+ *   for continuation (guards against partial-delivery cascades).
+ * Unknown line items never resolve a sent source.
  */
 export function isDocWorkflowResolved(
-  doc: Pick<DealNextStepDoc, "doc_type" | "status">,
+  doc: DealNextStepDoc,
+  documents?: DealNextStepDoc[],
 ): boolean {
+  if (doc.doc_type === "quotation" || doc.doc_type === "delivery_note") {
+    if (RESOLVED_STATUSES.has(doc.status) && doc.status !== "converted") return true;
+    if (!OPEN_SOURCE_STATUSES.has(doc.status)) return false;
+    if (!documents) return doc.status === "converted";
+    return !sourceNeedsBilling(doc, documents);
+  }
   if (RESOLVED_STATUSES.has(doc.status)) return true;
   switch (doc.doc_type) {
-    case "quotation":
-    case "delivery_note":
     case "invoice":
     case "billing_note":
       return false;
@@ -109,8 +151,9 @@ export function isDocWorkflowResolved(
 }
 
 /**
- * Real closure guard shared by the deal page (`allDone`) and Home. A lone
- * converted document or adjustment note must not close a deal by itself.
+ * Real closure guard for the deal page (`allDone`): a lone converted document
+ * or adjustment note must not close a deal by itself. Home keeps its baseline
+ * all-resolved rule via `isDashboardDealDone`.
  */
 export function isDealWorkflowComplete(
   documents: DealNextStepDoc[],
@@ -121,7 +164,7 @@ export function isDealWorkflowComplete(
   const held = billingHeldIds ? new Set(billingHeldIds) : null;
   const everyResolved = nonVoided.every(
     (doc) =>
-      isDocWorkflowResolved(doc) ||
+      isDocWorkflowResolved(doc, nonVoided) ||
       (doc.status === "in_billing" && Boolean(held?.has(doc.id))),
   );
   if (!everyResolved) return false;
@@ -133,14 +176,23 @@ export function isDealWorkflowComplete(
   );
 }
 
-/** Home done-table rule: an empty/fully-voided deal is still "done". */
+/**
+ * Home done-table rule: an empty/fully-voided deal is still "done"; otherwise
+ * every document must be resolved (lone converted/adjustment deals stay done
+ * as in the baseline Home table). Held in_billing invoices count when supplied.
+ */
 export function isDashboardDealDone(
   documents: DealNextStepDoc[],
   billingHeldIds?: Iterable<string>,
 ): boolean {
   const nonVoided = documents.filter((doc) => doc.status !== "voided");
   if (nonVoided.length === 0) return true;
-  return isDealWorkflowComplete(documents, billingHeldIds);
+  const held = billingHeldIds ? new Set(billingHeldIds) : null;
+  return nonVoided.every(
+    (doc) =>
+      isDocWorkflowResolved(doc, nonVoided) ||
+      (doc.status === "in_billing" && Boolean(held?.has(doc.id))),
+  );
 }
 
 function sortDocsNewestFirst<T extends DealNextStepDoc>(documents: T[]): T[] {
@@ -176,8 +228,23 @@ export function getLatestRelevantDocument<T extends DealNextStepDoc>(
 ): T | null {
   const nonVoided = documents.filter((doc) => doc.status !== "voided");
   if (nonVoided.length === 0) return null;
-  const unresolved = nonVoided.filter((doc) => !isDocWorkflowResolved(doc));
-  return sortDocsNewestFirst(unresolved.length > 0 ? unresolved : nonVoided)[0] || null;
+  const unresolved = nonVoided.filter((doc) => !isDocWorkflowResolved(doc, nonVoided));
+  const sorted = sortDocsNewestFirst(unresolved.length > 0 ? unresolved : nonVoided);
+  const top = sorted[0] || null;
+  if (top?.doc_type === "invoice" && top.status === "in_billing") {
+    // Saving a draft billing note bumps the held invoice's updated_at after
+    // the note's. The note is the real pending draft in that state.
+    const draftNotes = sorted.filter(
+      (doc) => doc.doc_type === "billing_note" && doc.status === "draft",
+    );
+    const holdingDraft =
+      draftNotes.find((note) => (note.billing_invoice_ids || []).includes(top.id)) ||
+      draftNotes.find(
+        (note) => !note.billing_invoice_ids || note.billing_invoice_ids.length === 0,
+      );
+    if (holdingDraft) return holdingDraft;
+  }
+  return top;
 }
 
 /** Home + deal page: earliest-due overdue document, else latest relevant. */
@@ -198,37 +265,6 @@ function hasQuotationDeliveryActivity(
     if (doc.converted_from_id === quoteId) return true;
     return (doc.line_items || []).some((line) => line.source_document_id === quoteId);
   });
-}
-
-function quotationHasRemainingQuantity(
-  quote: DealNextStepDoc,
-  documents: DealNextStepDoc[],
-): boolean {
-  const sourceLines = quote.line_items || [];
-  if (sourceLines.length === 0) {
-    // Legacy/fixture quotations without lines still have an open quote stage.
-    return quote.status === "sent" || quote.status === "overdue";
-  }
-  const activeInvoices = documents.filter(
-    (doc) =>
-      doc.doc_type === "invoice" && doc.status !== "voided" && doc.status !== "draft",
-  );
-  const activeInvoiceIds = new Set(activeInvoices.map((doc) => doc.id));
-  const invoiceLines = activeInvoices.flatMap((invoice) =>
-    (invoice.line_items || []).map((line) => ({
-      document_id: invoice.id,
-      source_document_id: line.source_document_id,
-      source_line_item_id: line.source_line_item_id,
-      quantity: Number(line.quantity) || 0,
-    })),
-  );
-  const coverage = computeSourceCoverage(
-    quote.id,
-    sourceLines.map((line) => ({ id: line.id, quantity: Number(line.quantity) || 0 })),
-    invoiceLines,
-    activeInvoiceIds,
-  );
-  return coverage.hasBillable;
 }
 
 function sendDraftLabel(doc: DealNextStepDoc): string {
@@ -266,9 +302,9 @@ function actionForDoc<T extends DealNextStepDoc>(
       if (!capabilities.canSendDocumentType("quotation")) return null;
       return { type: "send_draft", doc, label: sendDraftLabel(doc) };
     }
-    if (doc.status === "sent" || doc.status === "overdue") {
+    if (doc.status === "sent" || doc.status === "overdue" || doc.status === "converted") {
       if (!capabilities.canSendDocumentType("quotation")) return null;
-      if (!quotationHasRemainingQuantity(doc, ctx.documents)) return null;
+      if (!sourceNeedsBilling(doc, ctx.documents)) return null;
       return hasQuotationDeliveryActivity(doc.id, ctx.documents)
         ? { type: "delivery_from_quote", doc, label: "บันทึกการส่งของ" }
         : { type: "convert", doc, label: "ออกใบแจ้งหนี้ต่อ" };
@@ -281,8 +317,9 @@ function actionForDoc<T extends DealNextStepDoc>(
       if (!capabilities.canSendDocumentType("delivery_note")) return null;
       return { type: "send_draft", doc, label: sendDraftLabel(doc) };
     }
-    if (doc.status === "sent") {
+    if (doc.status === "sent" || doc.status === "overdue" || doc.status === "converted") {
       if (!capabilities.canSendDocumentType("delivery_note")) return null;
+      if (!sourceNeedsBilling(doc, ctx.documents)) return null;
       return {
         type: "invoice_from_dns",
         doc,
@@ -321,7 +358,12 @@ function actionForDoc<T extends DealNextStepDoc>(
     }
     if (doc.status === "partially_paid") {
       if (!capabilities.canRecordPayments) return null;
-      return { type: "collect", doc, label: "รับชำระเพิ่ม" };
+      return {
+        type: "collect",
+        doc,
+        label: "รับชำระเพิ่ม",
+        variant: "collect_partial",
+      };
     }
     return null;
   }
@@ -340,11 +382,17 @@ function actionForDoc<T extends DealNextStepDoc>(
         doc,
         label: overdue ? "เกินกำหนด — บันทึกรับเงิน" : "บันทึกรับเงิน",
         danger: overdue || undefined,
+        variant: "collect_billing_note",
       };
     }
     if (doc.status === "partially_paid") {
       if (!capabilities.canRecordPayments) return null;
-      return { type: "collect", doc, label: "รับชำระเพิ่ม" };
+      return {
+        type: "collect",
+        doc,
+        label: "รับชำระเพิ่ม",
+        variant: "collect_partial",
+      };
     }
     return null;
   }
@@ -373,6 +421,7 @@ function pairedAlternativeFor<T extends DealNextStepDoc>(
         type: "convert",
         doc,
         label: "ออกใบแจ้งหนี้โดยไม่บันทึกการส่ง",
+        variant: "convert_shortcut",
       };
     }
     if (primary.type === "convert") {
@@ -380,6 +429,7 @@ function pairedAlternativeFor<T extends DealNextStepDoc>(
         type: "delivery_from_quote",
         doc,
         label: "ส่งของก่อน แล้วออกใบแจ้งหนี้ภายหลัง",
+        variant: "delivery_shortcut",
       };
     }
   }
@@ -389,7 +439,12 @@ function pairedAlternativeFor<T extends DealNextStepDoc>(
     primary.type === "billing" &&
     ctx.capabilities.canRecordPayments
   ) {
-    return { type: "collect", doc, label: "รับเงินโดยไม่ออกใบวางบิล" };
+    return {
+      type: "collect",
+      doc,
+      label: "รับเงินโดยไม่ออกใบวางบิล",
+      variant: "collect_invoice_shortcut",
+    };
   }
   return null;
 }
@@ -417,14 +472,17 @@ function buildQuotationContinuationAction<T extends DealNextStepDoc>(
   ctx: ActionContext<T>,
 ): PlannedDealAction<T> | null {
   if (!ctx.capabilities.canSendDocumentType("quotation")) return null;
-  if (quote.status !== "sent" && quote.status !== "overdue") return null;
-  if (!quotationHasRemainingQuantity(quote, ctx.documents)) return null;
+  if (quote.status !== "sent" && quote.status !== "overdue" && quote.status !== "converted") {
+    return null;
+  }
+  if (!sourceNeedsBilling(quote, ctx.documents)) return null;
   return {
     type: "convert",
     doc: quote,
     label: hasQuotationDeliveryActivity(quote.id, ctx.documents)
       ? "ออกใบแจ้งหนี้โดยไม่บันทึกการส่ง"
       : "ออกใบแจ้งหนี้ต่อ",
+    variant: "convert_continuation",
   };
 }
 
@@ -488,7 +546,10 @@ export function buildDealNextStepPlan<T extends DealNextStepDoc>(
   });
 
   const pendingDns = nonVoided.filter(
-    (doc) => doc.doc_type === "delivery_note" && doc.status === "sent",
+    (doc) =>
+      doc.doc_type === "delivery_note" &&
+      (doc.status === "sent" || doc.status === "overdue") &&
+      sourceNeedsBilling(doc, nonVoided),
   );
   const availablePendingDns = pendingDns.filter((doc) => !unavailable.has(doc.id));
 
@@ -588,7 +649,7 @@ export function buildDealNextStepPlan<T extends DealNextStepDoc>(
       // remaining local obligation instead of hiding all work.
       const unresolved = [...nonVoided]
         .reverse()
-        .filter((doc) => !isDocWorkflowResolved(doc));
+        .filter((doc) => !isDocWorkflowResolved(doc, nonVoided));
       for (const doc of unresolved) {
         primaryAction = tryDoc(doc);
         if (primaryAction) break;
@@ -599,89 +660,128 @@ export function buildDealNextStepPlan<T extends DealNextStepDoc>(
   let secondaryAction: PlannedDealAction<T> | null = null;
   if (!isDone && primaryAction) {
     const primary = primaryAction as PlannedDealAction<T>;
+    const extras: PlannedDealAction<T>[] = [];
+    const hasDraftReceipt = nonVoided.some(
+      (doc) => doc.doc_type === "receipt" && doc.status === "draft",
+    );
 
-    if (
-      primary.doc.doc_type === "quotation" &&
-      (primary.doc.status === "sent" || primary.doc.status === "overdue")
-    ) {
-      const pendingDnAction =
-        availablePendingDns.length > 0
-          ? buildBulkDnAction(availablePendingDns, capabilities)
-          : null;
-      secondaryAction =
-        (pendingDnAction && !sameAction(pendingDnAction, primary) ? pendingDnAction : null) ??
-        pairedAlternativeFor(primary, ctx);
-    } else {
-      const extras: PlannedDealAction<T>[] = [];
+    // 1. Draft documents still needing a send/confirm are the most immediate
+    //    local obligation — never hide them behind queue extras.
+    for (const doc of [...nonVoided].reverse()) {
+      if (doc.id === primary.doc.id) continue;
+      if (unavailable.has(doc.id)) continue;
+      if (doc.status !== "draft") continue;
+      const action = actionForDoc(doc, ctx);
+      if (!action) continue;
+      if (action.type !== "send_draft" && action.type !== "confirm_receipt") continue;
+      if (sameAction(action, primary)) continue;
+      extras.push(action);
+      break;
+    }
 
-      const primaryCoversAllDns =
-        primary.type === "invoice_from_dns" &&
-        availablePendingDns.every((doc) =>
-          (primary.dnIds || [primary.doc.id]).includes(doc.id),
+    // 2. A waiting billing note's collection action must stay reachable even
+    //    when a sent DN / rollable quotation also needs attention. While a
+    //    draft receipt is awaiting confirmation, the receipt is the payment
+    //    path — do not offer a second collection action beside it.
+    if (extras.length === 0 && !hasDraftReceipt) {
+      const waitingNotes = [...nonVoided]
+        .reverse()
+        .filter(
+          (doc) =>
+            doc.doc_type === "billing_note" &&
+            (doc.status === "sent" ||
+              doc.status === "overdue" ||
+              doc.status === "partially_paid"),
         );
-      if (availablePendingDns.length > 0 && !primaryCoversAllDns) {
-        const dnAction = buildBulkDnAction(availablePendingDns, capabilities);
-        if (dnAction && !sameAction(dnAction, primary)) extras.push(dnAction);
+      for (const note of waitingNotes) {
+        const action = actionForDoc(note, ctx);
+        if (!action || action.type !== "collect") continue;
+        if (sameAction(action, primary)) continue;
+        extras.push(action);
+        break;
       }
+    }
 
+    // 3. Quotation remainder continuation (also covers a converted quote that
+    //    still has billable quantity left).
+    if (extras.length === 0) {
       const billableQuotation = [...nonVoided]
         .reverse()
         .find(
           (doc) =>
             doc.doc_type === "quotation" &&
             doc.id !== primary.doc.id &&
-            (doc.status === "sent" || doc.status === "overdue") &&
+            (doc.status === "sent" ||
+              doc.status === "overdue" ||
+              doc.status === "converted") &&
             !unavailable.has(doc.id) &&
-            quotationHasRemainingQuantity(doc, nonVoided),
+            sourceNeedsBilling(doc, nonVoided),
         );
       if (billableQuotation) {
         const quoteAction = buildQuotationContinuationAction(billableQuotation, ctx);
         if (quoteAction && !sameAction(quoteAction, primary)) extras.push(quoteAction);
       }
+    }
 
-      if (extras.length > 0) {
-        secondaryAction = extras[0];
-      } else {
-        const paired = pairedAlternativeFor(primary, ctx);
-        if (paired) {
-          secondaryAction = paired;
-        } else {
-          const hasDraftReceipt = nonVoided.some(
-            (doc) => doc.doc_type === "receipt" && doc.status === "draft",
-          );
-          for (const doc of [...nonVoided].reverse()) {
-            if (doc.id === primary.doc.id) continue;
-            if (unavailable.has(doc.id)) continue;
-            if (doc.doc_type === "quotation") continue;
-            if (doc.doc_type === "delivery_note" && doc.status === "sent") continue;
-            if (
-              hasDraftReceipt &&
-              (doc.doc_type === "invoice" || doc.doc_type === "billing_note")
-            ) {
-              continue;
-            }
-            if (
-              doc.doc_type === "invoice" &&
-              isInvoiceLinkedToNonVoidedBillingNote(doc.id, nonVoided)
-            ) {
-              continue;
-            }
-            const action = actionForDoc(doc, ctx);
-            if (!action) continue;
-            if (sameAction(action, primary)) continue;
-            if (primary.type === "billing" && action.type === "billing") continue;
-            if (action.type === "invoice_from_dns" && availablePendingDns.length > 0) {
-              const bulk = buildBulkDnAction(availablePendingDns, capabilities);
-              if (bulk && !sameAction(bulk, primary)) {
-                secondaryAction = bulk;
-                break;
-              }
-              continue;
-            }
-            secondaryAction = action;
+    const primaryCoversAllDns =
+      primary.type === "invoice_from_dns" &&
+      availablePendingDns.every((doc) =>
+        (primary.dnIds || [primary.doc.id]).includes(doc.id),
+      );
+    const pendingDnAction =
+      availablePendingDns.length > 0 && !primaryCoversAllDns
+        ? buildBulkDnAction(availablePendingDns, capabilities)
+        : null;
+
+    if (extras.length === 0) {
+      const paired = pairedAlternativeFor(primary, ctx);
+      if (primary.doc.doc_type === "quotation" && pendingDnAction) {
+        // Keep the DN obligation reachable when a quotation leads the stage.
+        if (!sameAction(pendingDnAction, primary)) extras.push(pendingDnAction);
+      } else if (paired) {
+        extras.push(paired);
+      } else if (pendingDnAction && !sameAction(pendingDnAction, primary)) {
+        // Pending sent/converted-partial delivery notes (bulk invoice action).
+        extras.push(pendingDnAction);
+      }
+    }
+
+    if (extras.length > 0) {
+      secondaryAction = extras[0];
+    } else {
+      for (const doc of [...nonVoided].reverse()) {
+        if (doc.id === primary.doc.id) continue;
+        if (unavailable.has(doc.id)) continue;
+        if (doc.doc_type === "quotation") continue;
+        if (doc.doc_type === "delivery_note" && sourceNeedsBilling(doc, nonVoided)) {
+          continue;
+        }
+        if (
+          hasDraftReceipt &&
+          (doc.doc_type === "invoice" || doc.doc_type === "billing_note")
+        ) {
+          continue;
+        }
+        if (
+          doc.doc_type === "invoice" &&
+          isInvoiceLinkedToNonVoidedBillingNote(doc.id, nonVoided)
+        ) {
+          continue;
+        }
+        const action = actionForDoc(doc, ctx);
+        if (!action) continue;
+        if (sameAction(action, primary)) continue;
+        if (primary.type === "billing" && action.type === "billing") continue;
+        if (action.type === "invoice_from_dns" && availablePendingDns.length > 0) {
+          const bulk = buildBulkDnAction(availablePendingDns, capabilities);
+          if (bulk && !sameAction(bulk, primary)) {
+            secondaryAction = bulk;
             break;
           }
+          continue;
         }
+        secondaryAction = action;
+        break;
       }
     }
   }

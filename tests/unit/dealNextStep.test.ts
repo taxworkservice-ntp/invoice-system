@@ -3,6 +3,7 @@ import {
   buildDealNextStepPlan,
   getMostUrgentDocument,
   getOverdueDocument,
+  getSecondaryActionCopy,
   isDashboardDealDone,
   isDealWorkflowComplete,
   isDocWorkflowResolved,
@@ -28,17 +29,17 @@ function line(
 type DocOverrides = Partial<Omit<DealNextStepDoc, "doc_type" | "status" | "line_items">> & {
   doc_type: DocumentType;
   status: DocumentStatus;
-  line_items?: DocumentLineItem[];
+  line_items?: DocumentLineItem[] | undefined;
 };
 
 function doc(id: string, overrides: DocOverrides): DealNextStepDoc {
-  const { line_items = [], ...rest } = overrides;
+  const { line_items, ...rest } = overrides;
   return {
     id,
     doc_number: id,
     doc_type: overrides.doc_type,
     status: overrides.status,
-    line_items,
+    line_items: "line_items" in overrides ? line_items : [],
     due_date: null,
     created_at: "2026-12-01T00:00:00Z",
     updated_at: "2026-12-01T00:00:00Z",
@@ -106,12 +107,20 @@ describe("deal completion rules", () => {
     expect(plan.secondaryAction).toBeNull();
   });
 
-  it("does not let a lone converted paper or adjustment note close the deal", () => {
+  it("keeps the deal-page guard on lone converted adjustments while Home marks resolved deals done", () => {
     expect(
       isDealWorkflowComplete([doc("q-1", { doc_type: "quotation", status: "converted" })]),
     ).toBe(false);
+    // Baseline Home marks a lone converted/adjustment deal done so it never
+    // stays active forever with no action.
     expect(
       isDashboardDealDone([doc("q-1", { doc_type: "quotation", status: "converted" })]),
+    ).toBe(true);
+    expect(
+      isDashboardDealDone([doc("cn-1", { doc_type: "credit_note", status: "issued" })]),
+    ).toBe(true);
+    expect(
+      isDealWorkflowComplete([doc("cn-1", { doc_type: "credit_note", status: "issued" })]),
     ).toBe(false);
     expect(
       isDashboardDealDone([
@@ -646,6 +655,425 @@ describe("workflow permissions and documents billed elsewhere", () => {
       type: "invoice_from_dns",
       dnIds: ["dn-1"],
       doc: { id: "dn-1" },
+    });
+  });
+
+  it("keeps a held in_billing invoice non-success on the deal-page plan while Home marks it done", () => {
+    const inv = doc("inv-1", { doc_type: "invoice", status: "in_billing" });
+    expect(buildDealNextStepPlan({ documents: [inv] }).isDone).toBe(false);
+    expect(isDashboardDealDone([inv], [inv.id])).toBe(true);
+    expect(isDashboardDealDone([inv])).toBe(false);
+  });
+});
+
+describe("coverage-aware source completion", () => {
+  it("resolves a sent quotation fully billed by a recreated/sent invoice and completes once paid", () => {
+    const quote = doc("q-1", {
+      doc_type: "quotation",
+      status: "sent",
+      line_items: [line("ql-1", 10)],
+    });
+    const sentInv = doc("inv-1", {
+      doc_type: "invoice",
+      status: "sent",
+      line_items: [
+        line("inv-marker", 0, quote.id, null),
+        line("inv-line-1", 10, quote.id, "ql-1"),
+      ],
+      updated_at: "2026-12-02T00:00:00Z",
+    });
+
+    expect(isDocWorkflowResolved(quote, [quote, sentInv])).toBe(true);
+    const sentPlan = buildDealNextStepPlan({ documents: [quote, sentInv] });
+    expect(sentPlan.isDone).toBe(false);
+    expect(sentPlan.primaryAction).toMatchObject({
+      type: "billing",
+      label: "ออกใบวางบิล",
+      doc: { id: "inv-1" },
+    });
+    expect(sentPlan.secondaryAction).toMatchObject({
+      type: "collect",
+      label: "รับเงินโดยไม่ออกใบวางบิล",
+      doc: { id: "inv-1" },
+    });
+
+    const paidInv = { ...sentInv, status: "paid" as const };
+    const paidPlan = buildDealNextStepPlan({ documents: [quote, paidInv] });
+    expect(paidPlan.isDone).toBe(true);
+    expect(paidPlan.primaryAction).toBeNull();
+    expect(isDashboardDealDone([quote, paidInv])).toBe(true);
+  });
+
+  it("resolves a sent delivery note fully covered by an active invoice and suppresses duplicate billing", () => {
+    const dn = doc("dn-1", {
+      doc_type: "delivery_note",
+      status: "sent",
+      line_items: [line("dl-1", 5)],
+    });
+    const sentInv = doc("inv-1", {
+      doc_type: "invoice",
+      status: "sent",
+      line_items: [
+        line("inv-marker", 0, dn.id, null),
+        line("inv-line-1", 5, dn.id, "dl-1"),
+      ],
+      updated_at: "2026-12-02T00:00:00Z",
+    });
+
+    expect(isDocWorkflowResolved(dn, [dn, sentInv])).toBe(true);
+    const plan = buildDealNextStepPlan({ documents: [dn, sentInv] });
+    expect(plan.pendingDns).toEqual([]);
+    expect(plan.primaryAction).toMatchObject({
+      type: "billing",
+      label: "ออกใบวางบิล",
+      doc: { id: "inv-1" },
+    });
+    expect(
+      plan.primaryAction?.type === "invoice_from_dns" ||
+        plan.secondaryAction?.type === "invoice_from_dns",
+    ).toBe(false);
+
+    const paidInv = { ...sentInv, status: "paid" as const };
+    const paidPlan = buildDealNextStepPlan({ documents: [dn, paidInv] });
+    expect(paidPlan.isDone).toBe(true);
+    expect(paidPlan.primaryAction).toBeNull();
+  });
+
+  it("does not resolve a sent source when its line items are unknown", () => {
+    const quote = doc("q-1", {
+      doc_type: "quotation",
+      status: "sent",
+      line_items: undefined,
+    });
+    expect(isDocWorkflowResolved(quote, [quote])).toBe(false);
+    const plan = buildDealNextStepPlan({ documents: [quote] });
+    expect(plan.isDone).toBe(false);
+    expect(plan.primaryAction).toMatchObject({
+      type: "convert",
+      label: "ออกใบแจ้งหนี้ต่อ",
+      doc: { id: "q-1" },
+    });
+
+    const converted = doc("q-2", {
+      doc_type: "quotation",
+      status: "converted",
+      line_items: undefined,
+    });
+    expect(isDocWorkflowResolved(converted, [converted])).toBe(true);
+  });
+
+  it("treats zero-qty legacy quotation lines as no remaining billable quantity", () => {
+    const quote = doc("q-1", {
+      doc_type: "quotation",
+      status: "sent",
+      line_items: [line("ql-1", 0)],
+    });
+    expect(isDocWorkflowResolved(quote, [quote])).toBe(true);
+    const plan = buildDealNextStepPlan({ documents: [quote] });
+    expect(plan.isDone).toBe(true);
+    expect(plan.primaryAction).toBeNull();
+    expect(isDashboardDealDone([quote])).toBe(true);
+  });
+
+  it("resolves a zero-line quotation covered by a positive reference-mode invoice row", () => {
+    const quote = doc("q-1", {
+      doc_type: "quotation",
+      status: "sent",
+      line_items: [],
+    });
+    const refInv = doc("inv-1", {
+      doc_type: "invoice",
+      status: "sent",
+      line_items: [line("inv-ref-1", 1, quote.id, null)],
+      updated_at: "2026-12-02T00:00:00Z",
+    });
+    expect(isDocWorkflowResolved(quote, [quote, refInv])).toBe(true);
+    const plan = buildDealNextStepPlan({ documents: [quote, refInv] });
+    expect(plan.primaryAction?.type).toBe("billing");
+    expect(plan.secondaryAction?.type).toBe("collect");
+  });
+
+  it("keeps a converted quotation with remaining quantity open for continuation, and resolves only at zero remaining", () => {
+    const quote = doc("q-1", {
+      doc_type: "quotation",
+      status: "converted",
+      line_items: [line("ql-1", 10)],
+    });
+    const partialPaid = doc("inv-1", {
+      doc_type: "invoice",
+      status: "paid",
+      line_items: [
+        line("inv-marker", 0, quote.id, null),
+        line("inv-line-1", 4, quote.id, "ql-1"),
+      ],
+      updated_at: "2026-12-02T00:00:00Z",
+    });
+
+    expect(isDocWorkflowResolved(quote, [quote, partialPaid])).toBe(false);
+    const partialPlan = buildDealNextStepPlan({ documents: [quote, partialPaid] });
+    expect(partialPlan.isDone).toBe(false);
+    expect(partialPlan.primaryAction).toMatchObject({
+      type: "convert",
+      label: "ออกใบแจ้งหนี้ต่อ",
+      doc: { id: "q-1" },
+    });
+
+    const fullPaid = {
+      ...partialPaid,
+      line_items: [
+        line("inv-marker", 0, quote.id, null),
+        line("inv-line-1", 10, quote.id, "ql-1"),
+      ],
+    };
+    expect(isDocWorkflowResolved(quote, [quote, fullPaid])).toBe(true);
+    const fullPlan = buildDealNextStepPlan({ documents: [quote, fullPaid] });
+    expect(fullPlan.isDone).toBe(true);
+    expect(fullPlan.primaryAction).toBeNull();
+  });
+
+  it("keeps a converted delivery note with remaining quantity open and resolves only when covered", () => {
+    const dn = doc("dn-1", {
+      doc_type: "delivery_note",
+      status: "converted",
+      line_items: [line("dl-1", 5)],
+    });
+    expect(isDocWorkflowResolved(dn, [dn])).toBe(false);
+    const openPlan = buildDealNextStepPlan({ documents: [dn] });
+    expect(openPlan.isDone).toBe(false);
+    expect(openPlan.primaryAction).toMatchObject({
+      type: "invoice_from_dns",
+      label: "ออกใบแจ้งหนี้จากใบส่งของ",
+      doc: { id: "dn-1" },
+    });
+
+    const paidInv = doc("inv-1", {
+      doc_type: "invoice",
+      status: "paid",
+      line_items: [line("inv-line-1", 5, dn.id, "dl-1")],
+      updated_at: "2026-12-02T00:00:00Z",
+    });
+    expect(isDocWorkflowResolved(dn, [dn, paidInv])).toBe(true);
+    expect(buildDealNextStepPlan({ documents: [dn, paidInv] }).isDone).toBe(true);
+  });
+
+  it("handles multiple quotations independently by remaining coverage", () => {
+    const q1 = doc("q-1", {
+      doc_type: "quotation",
+      status: "converted",
+      line_items: [line("q1-line", 5)],
+    });
+    const q2 = doc("q-2", {
+      doc_type: "quotation",
+      status: "sent",
+      line_items: [line("q2-line", 3)],
+      updated_at: "2026-12-03T00:00:00Z",
+    });
+    const paidInv = doc("inv-1", {
+      doc_type: "invoice",
+      status: "paid",
+      line_items: [line("inv-line", 5, q1.id, "q1-line")],
+      updated_at: "2026-12-02T00:00:00Z",
+    });
+    const plan = buildDealNextStepPlan({ documents: [q1, q2, paidInv] });
+    expect(plan.isDone).toBe(false);
+    expect(plan.primaryAction).toMatchObject({
+      type: "convert",
+      label: "ออกใบแจ้งหนี้ต่อ",
+      doc: { id: "q-2" },
+    });
+  });
+});
+
+describe("draft and billing-note obligations (S1–S2)", () => {
+  it("surfaces a draft delivery-note send alongside a sent DN and open quotation", () => {
+    const quote = doc("q-1", {
+      doc_type: "quotation",
+      status: "sent",
+      line_items: [line("ql-1", 10)],
+    });
+    const dnSent = doc("dn-1", {
+      doc_type: "delivery_note",
+      status: "sent",
+      converted_from_id: quote.id,
+      line_items: [line("dn1-line", 4, quote.id, "ql-1")],
+      created_at: "2026-12-02T00:00:00Z",
+      updated_at: "2026-12-02T00:00:00Z",
+    });
+    const dnDraft = doc("dn-2", {
+      doc_type: "delivery_note",
+      status: "draft",
+      converted_from_id: quote.id,
+      line_items: [line("dn2-line", 6, quote.id, "ql-1")],
+      created_at: "2026-12-03T00:00:00Z",
+      updated_at: "2026-12-03T00:00:00Z",
+    });
+    const plan = buildDealNextStepPlan({ documents: [quote, dnSent, dnDraft] });
+
+    expect(plan.stage.queue).toBe("wait_invoice");
+    expect(plan.primaryAction).toMatchObject({
+      type: "invoice_from_dns",
+      dnIds: ["dn-1"],
+      doc: { id: "dn-1" },
+    });
+    expect(plan.secondaryAction).toMatchObject({
+      type: "send_draft",
+      label: "บันทึกการส่งของ",
+      doc: { id: "dn-2" },
+    });
+  });
+
+  it("keeps a sent billing note's collect action reachable over quote/DN extras", () => {
+    const quote = doc("q-1", {
+      doc_type: "quotation",
+      status: "sent",
+      line_items: [line("ql-1", 5)],
+    });
+    const dn = doc("dn-1", {
+      doc_type: "delivery_note",
+      status: "sent",
+      line_items: [line("dl-1", 5, quote.id, "ql-1")],
+      created_at: "2026-12-02T00:00:00Z",
+      updated_at: "2026-12-02T00:00:00Z",
+    });
+    const note = doc("bn-1", {
+      doc_type: "billing_note",
+      status: "sent",
+      created_at: "2026-12-03T00:00:00Z",
+      updated_at: "2026-12-03T00:00:00Z",
+    });
+    const plan = buildDealNextStepPlan({ documents: [quote, dn, note] });
+
+    expect(plan.stage.queue).toBe("wait_invoice");
+    expect(plan.primaryAction).toMatchObject({
+      type: "invoice_from_dns",
+      dnIds: ["dn-1"],
+    });
+    expect(plan.secondaryAction).toMatchObject({
+      type: "collect",
+      label: "บันทึกรับเงิน",
+      doc: { id: "bn-1" },
+      variant: "collect_billing_note",
+    });
+  });
+
+  it("keeps the paired collect shortcut ahead of a pending-DN extra on an overdue invoice", () => {
+    const overdueInv = doc("inv-1", {
+      doc_type: "invoice",
+      status: "sent",
+      due_date: "2026-12-01",
+    });
+    const sentDn = doc("dn-1", {
+      doc_type: "delivery_note",
+      status: "sent",
+      updated_at: "2026-12-03T00:00:00Z",
+    });
+    const plan = buildDealNextStepPlan({
+      documents: [overdueInv, sentDn],
+      today: "2026-12-17",
+    });
+
+    expect(plan.stage.queue).toBe("overdue");
+    expect(plan.primaryAction).toMatchObject({
+      type: "billing",
+      label: "เกินกำหนด — ออกใบวางบิล",
+      doc: { id: "inv-1" },
+    });
+    expect(plan.secondaryAction).toMatchObject({
+      type: "collect",
+      label: "รับเงินโดยไม่ออกใบวางบิล",
+      doc: { id: "inv-1" },
+      variant: "collect_invoice_shortcut",
+    });
+  });
+
+  it("shows wait_send/draft for an in_billing invoice locked by a newer-updated draft billing note", () => {
+    const inv = doc("inv-1", {
+      doc_type: "invoice",
+      status: "in_billing",
+      updated_at: "2026-12-03T00:00:00Z",
+    });
+    const draftNote = doc("bn-1", {
+      doc_type: "billing_note",
+      status: "draft",
+      billing_invoice_ids: [inv.id],
+      updated_at: "2026-12-02T00:00:00Z",
+    });
+    const plan = buildDealNextStepPlan({ documents: [inv, draftNote] });
+
+    expect(plan.latestDocument?.id).toBe("bn-1");
+    expect(plan.stage.queue).toBe("wait_send");
+    expect(plan.stage.stageLabel).toBe("รอส่งใบวางบิล");
+    expect(plan.stage.stageHint).toBe("ฉบับร่าง");
+    expect(plan.primaryAction).toMatchObject({
+      type: "send_draft",
+      label: "ส่งใบวางบิลให้ลูกค้า",
+      doc: { id: "bn-1" },
+    });
+  });
+});
+
+describe("secondary action copy mapping (S3)", () => {
+  it("keeps skip tags only on shortcuts, not full billing-note collects or continuations", () => {
+    expect(getSecondaryActionCopy("collect_invoice_shortcut")).toEqual({
+      tag: "ข้ามใบวางบิล",
+      consequence: "เก็บเงินตามใบแจ้งหนี้ทีละใบ ไม่มีเอกสารรวมยอด",
+    });
+    expect(getSecondaryActionCopy("convert_shortcut")).toEqual({
+      tag: "ข้ามใบส่งของ",
+      consequence: "ออกใบแจ้งหนี้โดยไม่บันทึกการส่งของ",
+    });
+    expect(getSecondaryActionCopy("collect_billing_note")).toEqual({});
+    expect(getSecondaryActionCopy("convert_continuation")).toEqual({});
+    expect(getSecondaryActionCopy("collect_partial")).toEqual({});
+    expect(getSecondaryActionCopy("delivery_shortcut")).toEqual({});
+    expect(getSecondaryActionCopy(undefined)).toEqual({});
+  });
+
+  it("assigns semantic variants to secondary actions", () => {
+    const partialQuote = doc("q-1", {
+      doc_type: "quotation",
+      status: "sent",
+      line_items: [line("ql-1", 10)],
+    });
+    const partialInv = doc("inv-1", {
+      doc_type: "invoice",
+      status: "sent",
+      line_items: [
+        line("inv-marker", 0, partialQuote.id, null),
+        line("inv-line-1", 4, partialQuote.id, "ql-1"),
+      ],
+      updated_at: "2026-12-02T00:00:00Z",
+    });
+    expect(
+      buildDealNextStepPlan({ documents: [partialQuote, partialInv] }).secondaryAction,
+    ).toMatchObject({ type: "convert", variant: "convert_continuation" });
+
+    const sentInvoice = doc("inv-2", { doc_type: "invoice", status: "sent" });
+    expect(buildDealNextStepPlan({ documents: [sentInvoice] }).secondaryAction).toMatchObject({
+      type: "collect",
+      variant: "collect_invoice_shortcut",
+    });
+
+    const quoteWithDn = doc("q-2", {
+      doc_type: "quotation",
+      status: "sent",
+      line_items: [line("ql-2", 10)],
+    });
+    const convertedDn = doc("dn-2", {
+      doc_type: "delivery_note",
+      status: "converted",
+      converted_from_id: quoteWithDn.id,
+      line_items: [line("dl-2", 4, quoteWithDn.id, "ql-2")],
+      updated_at: "2026-12-02T00:00:00Z",
+    });
+    expect(
+      buildDealNextStepPlan({ documents: [quoteWithDn, convertedDn] }).secondaryAction,
+    ).toMatchObject({ type: "convert", variant: "convert_shortcut" });
+
+    const sentQuote = doc("q-3", { doc_type: "quotation", status: "sent" });
+    expect(buildDealNextStepPlan({ documents: [sentQuote] }).secondaryAction).toMatchObject({
+      type: "delivery_from_quote",
+      variant: "delivery_shortcut",
     });
   });
 });
