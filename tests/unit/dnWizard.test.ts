@@ -9,8 +9,10 @@ import {
   dnWizardStepLabel,
   dnWizardStepMeta,
   dnWizardStepName,
+  getDnValidationFocusKind,
   isEarlierDnStepIncomplete,
   isValidIsoDate,
+  navigateDnWizardStep,
   validateDnWizardStep,
   type DnWizardValidationInput,
 } from "../../src/lib/dnWizard";
@@ -125,6 +127,37 @@ describe("wizard step validation", () => {
     expect(validateDnWizardStep(2, validInput).ok).toBe(true);
   });
 
+  it("step 2 blocks named SO headings with no item lines and names the heading", () => {
+    const result = validateDnWizardStep(2, {
+      ...validInput,
+      emptySectionNames: ["SO-2"],
+    });
+    expect(result).toEqual({
+      ok: false,
+      code: "empty-section",
+      error:
+        'หัวข้อ SO "SO-2" ยังไม่มีรายการด้านใน — เพิ่มรายการหรือลบหัวข้อนี้ก่อนบันทึก',
+    });
+    expect(DN_WIZARD_ERRORS.emptySection("SO-2")).toBe(result.ok ? "" : result.error);
+    // Blank-marker validation still comes first, price review after.
+    expect(
+      validateDnWizardStep(2, {
+        ...validInput,
+        emptyMarkerCount: 1,
+        emptySectionNames: ["SO-2"],
+      }).code,
+    ).toBe("empty-marker");
+    expect(
+      validateDnWizardStep(2, {
+        ...validInput,
+        emptySectionNames: ["SO-2"],
+        pendingPriceReviewCount: 2,
+      }).code,
+    ).toBe("empty-section");
+    // No empty headings keeps the step valid.
+    expect(validateDnWizardStep(2, { ...validInput, emptySectionNames: [] }).ok).toBe(true);
+  });
+
   it("step 3 requires a print mode, independent of earlier steps", () => {
     const earlierMissing: DnWizardValidationInput = {
       requireCustomer: true,
@@ -159,12 +192,98 @@ describe("wizard step validation", () => {
       DN_WIZARD_ERRORS.date,
       DN_WIZARD_ERRORS.noItems,
       DN_WIZARD_ERRORS.emptyMarker,
+      DN_WIZARD_ERRORS.emptySection("SO-2"),
       DN_WIZARD_ERRORS.printMode,
       DN_WIZARD_ERRORS.priceReview(1),
     ].join(" ");
     for (const jargon of ["บังคับ", "ค่าเริ่มต้น", "มูลค่าอ้างอิง", "ฟอร์มเปล่า", "SO ของลูกค้า"]) {
       expect(messages).not.toContain(jargon);
     }
+  });
+});
+
+describe("validation focus target mapping", () => {
+  it("routes each issue to banner, field, section or editor", () => {
+    expect(getDnValidationFocusKind("customer")).toBe("banner");
+    expect(getDnValidationFocusKind("no-items")).toBe("banner");
+    expect(getDnValidationFocusKind("empty-marker")).toBe("banner");
+    expect(getDnValidationFocusKind("date")).toBe("field");
+    expect(getDnValidationFocusKind("print-mode")).toBe("field");
+    expect(getDnValidationFocusKind("empty-section")).toBe("section");
+    expect(getDnValidationFocusKind("price-review")).toBe("editor");
+  });
+});
+
+describe("accordion navigation between steps", () => {
+  it("opens earlier or current steps without validation", () => {
+    const invalid: DnWizardValidationInput = {
+      ...validInput,
+      requireCustomer: true,
+      customerName: "",
+      issueDate: "",
+      itemCount: 0,
+      emptyMarkerCount: 2,
+      emptySectionNames: ["SO-2"],
+      pendingPriceReviewCount: 3,
+      amountDisplay: null,
+    };
+    expect(navigateDnWizardStep(4, 1, invalid)).toEqual({
+      ok: true,
+      step: 1,
+      blockedStep: null,
+      code: null,
+      error: null,
+    });
+    expect(navigateDnWizardStep(3, 2, invalid).ok).toBe(true);
+    expect(navigateDnWizardStep(2, 2, invalid).ok).toBe(true);
+  });
+
+  it("validates earlier steps before opening a future step", () => {
+    // Missing date blocks opening step 2 and stays on step 1 with its error.
+    const dateBlocked = navigateDnWizardStep(1, 2, { ...validInput, issueDate: "" });
+    expect(dateBlocked).toMatchObject({
+      ok: false,
+      step: 1,
+      blockedStep: 1,
+      code: "date",
+      error: DN_WIZARD_ERRORS.date,
+    });
+
+    // Opening step 4 checks steps 1–3 in order.
+    const printBlocked = navigateDnWizardStep(2, 4, { ...validInput, amountDisplay: null });
+    expect(printBlocked).toMatchObject({
+      ok: false,
+      step: 3,
+      blockedStep: 3,
+      code: "print-mode",
+      error: DN_WIZARD_ERRORS.printMode,
+    });
+
+    const emptySectionBlocked = navigateDnWizardStep(1, 3, {
+      ...validInput,
+      emptySectionNames: ["SO-9"],
+    });
+    expect(emptySectionBlocked).toMatchObject({
+      ok: false,
+      step: 2,
+      blockedStep: 2,
+      code: "empty-section",
+    });
+    expect(emptySectionBlocked.error).toContain('หัวข้อ SO "SO-9"');
+
+    // Opening step 3 only validates earlier steps (1 and 2), not step 3 itself.
+    const printStepUnset = navigateDnWizardStep(1, 3, { ...validInput, amountDisplay: null });
+    expect(printStepUnset.ok).toBe(true);
+    expect(printStepUnset.step).toBe(3);
+
+    const openReview = navigateDnWizardStep(1, 4, validInput);
+    expect(openReview).toEqual({
+      ok: true,
+      step: 4,
+      blockedStep: null,
+      code: null,
+      error: null,
+    });
   });
 });
 

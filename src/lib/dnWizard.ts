@@ -98,6 +98,7 @@ export type DnWizardIssueCode =
   | "date"
   | "no-items"
   | "empty-marker"
+  | "empty-section"
   | "price-review"
   | "print-mode";
 
@@ -110,6 +111,8 @@ export interface DnWizardValidationInput {
   itemCount: number;
   /** Section headers that have been added but left blank. */
   emptyMarkerCount: number;
+  /** Named SO headings that have zero item lines under them (blocking). */
+  emptySectionNames?: string[];
   /** Per-line prices still awaiting mandatory confirmation (0 off/exempt). */
   pendingPriceReviewCount?: number;
   amountDisplay: "full" | "hidden" | "blank" | null;
@@ -130,6 +133,8 @@ export const DN_WIZARD_ERRORS = {
   date: "กรุณาเลือกวันที่ส่งของ",
   noItems: "กรุณาเพิ่มรายการสินค้าอย่างน้อย 1 รายการ",
   emptyMarker: "กรุณาระบุเลข SO หรือชื่อหัวข้อให้ครบทุกหัวข้อ",
+  emptySection: (name: string) =>
+    `หัวข้อ SO "${name}" ยังไม่มีรายการด้านใน — เพิ่มรายการหรือลบหัวข้อนี้ก่อนบันทึก`,
   printMode: "กรุณาเลือกรูปแบบใบส่งของก่อนบันทึก",
   priceReview: (count: number) =>
     `กรุณายืนยันราคาทุกรายการก่อนบันทึก (เหลือ ${count} รายการ)`,
@@ -158,6 +163,9 @@ export function validateDnWizardStep(
       if (input.itemCount <= 0) return fail("no-items", DN_WIZARD_ERRORS.noItems);
       if (input.emptyMarkerCount > 0)
         return fail("empty-marker", DN_WIZARD_ERRORS.emptyMarker);
+      const emptySectionName = input.emptySectionNames?.find((name) => name.trim() !== "");
+      if (emptySectionName)
+        return fail("empty-section", DN_WIZARD_ERRORS.emptySection(emptySectionName.trim()));
       const pending = input.pendingPriceReviewCount ?? 0;
       if (pending > 0) return fail("price-review", DN_WIZARD_ERRORS.priceReview(pending));
       return OK;
@@ -171,6 +179,62 @@ export function validateDnWizardStep(
     case 4:
       return OK;
   }
+}
+
+export type DnValidationFocusKind = "banner" | "field" | "section" | "editor";
+
+/**
+ * Where a blocked validation should move focus/scroll: generic alert banner,
+ * the failing step's field/control, the offending section card, or the line
+ * editor (price review opens the pending line).
+ */
+export function getDnValidationFocusKind(code: DnWizardIssueCode): DnValidationFocusKind {
+  switch (code) {
+    case "empty-section":
+      return "section";
+    case "price-review":
+      return "editor";
+    case "date":
+    case "print-mode":
+      return "field";
+    default:
+      return "banner";
+  }
+}
+
+/**
+ * Resolves opening an accordion step.
+ *
+ * Backward/current moves open immediately (the officer can revisit an earlier
+ * step at any time). Forward moves validate every earlier step in order; the
+ * first failing step becomes the active step and carries its error, so the
+ * form can show/scroll it instead of silently refusing the click.
+ */
+export type DnWizardNavigationResult =
+  | { ok: true; step: DnWizardStep; blockedStep: null; code: null; error: null }
+  | { ok: false; step: DnWizardStep; blockedStep: DnWizardStep; code: DnWizardIssueCode; error: string };
+
+export function navigateDnWizardStep(
+  from: DnWizardStep,
+  target: DnWizardStep,
+  input: DnWizardValidationInput,
+): DnWizardNavigationResult {
+  if (target <= from) {
+    return { ok: true, step: target, blockedStep: null, code: null, error: null };
+  }
+  for (let current = 1 as DnWizardStep; current < target; current = (current + 1) as DnWizardStep) {
+    const result = validateDnWizardStep(current, input);
+    if (!result.ok) {
+      return {
+        ok: false,
+        step: current,
+        blockedStep: current,
+        code: result.code,
+        error: result.error,
+      };
+    }
+  }
+  return { ok: true, step: target, blockedStep: null, code: null, error: null };
 }
 
 /**

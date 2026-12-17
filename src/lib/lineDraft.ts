@@ -24,6 +24,46 @@ export function focusLineInput(id: string): void {
   }, 30);
 }
 
+/**
+ * Keep the caret in a section-heading input when its row moves between the
+ * ungrouped list and a section card (blank ↔ named re-renders a new input).
+ */
+export function refocusLineInput(id: string): void {
+  window.setTimeout(() => {
+    const input = document.querySelector(`#dn-line-${id} input`);
+    if (!(input instanceof HTMLInputElement)) return;
+    if (document.activeElement === input) return;
+    input.focus({ preventScroll: true });
+    const end = input.value.length;
+    try {
+      input.setSelectionRange(end, end);
+    } catch {
+      // Non-text inputs do not support selection ranges.
+    }
+  }, 20);
+}
+
+/** Move focus to a line row/card after a structural move and bring it into view. */
+export function focusLineRow(id: string): void {
+  window.setTimeout(() => {
+    const row = document.getElementById(`dn-line-${id}`);
+    if (!(row instanceof HTMLElement)) return;
+    row.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    row.focus({ preventScroll: true });
+  }, 30);
+}
+
+/** Focus an anchor/alert by DOM id (scrolls it into view for visible feedback). */
+export function focusDomId(id: string): void {
+  window.setTimeout(() => {
+    const element = document.getElementById(id);
+    if (!element) return;
+    element.setAttribute("tabindex", "-1");
+    element.scrollIntoView({ behavior: "smooth", block: "center" });
+    element.focus({ preventScroll: true });
+  }, 40);
+}
+
 /** Swap a line with its neighbour. Edge moves return the input unchanged. */
 export function moveLine<T extends { id: string }>(
   lines: T[],

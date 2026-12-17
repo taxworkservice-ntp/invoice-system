@@ -92,12 +92,17 @@ test.describe("delivery note from quotation — sell by carton", () => {
       const editor = page.locator("div.fixed.inset-0");
       await expect(editor.getByText("แก้ไขรายการ")).toBeVisible();
 
-      // Price history is reachable here too — it no longer hides behind the
-      // delivery-note price-review control.
+      // Price controls live in the collapsible price section. When mandatory
+      // price review is pending the section is forced open and its toggle is
+      // disabled, so only click it when it can be opened.
+      const priceToggle = editor.getByRole("button", { name: /ราคาและส่วนลด/ });
+      if (await priceToggle.isEnabled()) await priceToggle.click();
       await expect(
         editor.getByRole("button", { name: "ประวัติราคาขาย" }),
       ).toBeVisible();
 
+      // Carton/unit control lives in the collapsible details section.
+      await editor.getByRole("button", { name: /รายละเอียดเพิ่มเติม/ }).click();
       await editor.getByRole("button", { name: "ขายเป็น ลัง" }).click();
       await expect(editor.getByText("1 ลัง = 12 ชิ้น")).toBeVisible();
 
@@ -107,8 +112,9 @@ test.describe("delivery note from quotation — sell by carton", () => {
       await expect(editor.getByText(/คงเหลือ 10 ลัง/)).toBeVisible();
       await expect(editor.getByLabel(/ราคา\/หน่วย/)).toHaveValue("120.00");
 
-      // Workspaces with mandatory price review need the explicit confirm.
-      const confirm = editor.getByRole("button", { name: /ยืนยันราคา/ });
+      // Workspaces with mandatory price review need the explicit confirm
+      // button (not the section toggle, whose name includes its badge).
+      const confirm = editor.getByRole("button", { name: /^ยืนยันราคา ฿/ });
       if (await confirm.count()) await confirm.first().click();
       await editor.getByRole("button", { name: "บันทึก", exact: true }).click();
 

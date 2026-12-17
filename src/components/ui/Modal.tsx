@@ -1,5 +1,6 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { isTopModal, pushModal, removeModal } from "../../lib/modalStack";
 
 interface ModalProps {
   open: boolean;
@@ -8,6 +9,8 @@ interface ModalProps {
   children: React.ReactNode;
   className?: string;
   size?: "md" | "lg" | "xl" | "full";
+  /** Opt-in mobile bottom-sheet alignment (used by the DN line editor). */
+  sheetOnMobile?: boolean;
 }
 
 let openModalCount = 0;
@@ -19,8 +22,17 @@ const sizeClasses: Record<NonNullable<ModalProps["size"]>, string> = {
   full: "max-w-full",
 };
 
-export function Modal({ open, onClose, title, children, className = "", size = "md" }: ModalProps) {
+export function Modal({
+  open,
+  onClose,
+  title,
+  children,
+  className = "",
+  size = "md",
+  sheetOnMobile = false,
+}: ModalProps) {
   const wasOpen = useRef(false);
+  const [modalToken] = useState(() => Symbol("modal"));
 
   useEffect(() => {
     if (!open) return;
@@ -45,25 +57,37 @@ export function Modal({ open, onClose, title, children, className = "", size = "
 
   useEffect(() => {
     if (!open) return;
+    pushModal(modalToken);
+    return () => removeModal(modalToken);
+  }, [open, modalToken]);
+
+  useEffect(() => {
+    if (!open) return;
     function handleEsc(e: KeyboardEvent) {
-      if (e.key === "Escape") onClose();
+      if (e.key !== "Escape") return;
+      if (!isTopModal(modalToken)) return;
+      onClose();
     }
     document.addEventListener("keydown", handleEsc);
     return () => document.removeEventListener("keydown", handleEsc);
-  }, [open, onClose]);
+  }, [open, onClose, modalToken]);
 
   if (!open) return null;
 
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center"
+      className={`fixed inset-0 z-50 flex justify-center ${
+        sheetOnMobile ? "items-end md:items-center" : "items-center"
+      }`}
       role="dialog"
       aria-modal="true"
       aria-label={title}
     >
       <div className="absolute inset-0 bg-black/30 animate-overlay-in" onClick={onClose} />
       <div
-        className={`relative bg-white border-[0.5px] border-card-border rounded-t-card md:rounded-card w-full ${sizeClasses[size]} max-h-[85vh] overflow-y-auto p-5 shadow-overlay animate-modal-in ${className}`}
+        className={`relative bg-white border-[0.5px] border-card-border rounded-t-card md:rounded-card w-full ${sizeClasses[size]} ${
+          sheetOnMobile ? "max-h-[92vh] md:max-h-[85vh]" : "max-h-[85vh]"
+        } overflow-y-auto p-5 shadow-overlay animate-modal-in ${className}`}
       >
         {title && (
           <div className="flex items-center justify-between mb-4">

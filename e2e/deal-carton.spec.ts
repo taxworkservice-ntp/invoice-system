@@ -58,6 +58,8 @@ test.describe("deal form — carton line", () => {
       // the carton option.
       await page.getByRole("listitem").filter({ hasText: itemName }).first().click();
 
+      // Carton/unit control lives in the collapsible details section.
+      await editor.getByRole("button", { name: /รายละเอียดเพิ่มเติม/ }).click();
       await expect(editor.getByText("1 ลัง = 12 ชิ้น")).toBeVisible();
       await expect(editor.getByText(/คงเหลือ 5 ลัง/)).toBeVisible();
 

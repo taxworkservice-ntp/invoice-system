@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { focusLineInput, moveLine, removeLine } from "../../src/lib/lineDraft";
+import {
+  focusDomId,
+  focusLineInput,
+  focusLineRow,
+  moveLine,
+  removeLine,
+} from "../../src/lib/lineDraft";
 
 interface Row {
   id: string;
@@ -73,5 +79,47 @@ describe("focusLineInput", () => {
     vi.stubGlobal("window", { setTimeout: (fn: () => void) => fn() });
 
     expect(() => focusLineInput("line-2")).not.toThrow();
+  });
+});
+
+describe("focusLineRow / focusDomId", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("scrolls a moved row into view and focuses it", () => {
+    class FakeElement {}
+    vi.stubGlobal("HTMLElement", FakeElement);
+    const row = Object.assign(new FakeElement(), {
+      scrollIntoView: vi.fn(),
+      focus: vi.fn(),
+    });
+    const getElementById = vi.fn(() => row);
+    vi.stubGlobal("document", { getElementById });
+    vi.stubGlobal("window", { setTimeout: (fn: () => void) => fn() });
+
+    focusLineRow("line-9");
+
+    expect(getElementById).toHaveBeenCalledWith("dn-line-line-9");
+    expect(row.scrollIntoView).toHaveBeenCalledWith({ behavior: "smooth", block: "nearest" });
+    expect(row.focus).toHaveBeenCalledWith({ preventScroll: true });
+  });
+
+  it("focuses a validation banner/anchor and makes it programmatically focusable", () => {
+    const element = {
+      setAttribute: vi.fn(),
+      scrollIntoView: vi.fn(),
+      focus: vi.fn(),
+    };
+    const getElementById = vi.fn(() => element);
+    vi.stubGlobal("document", { getElementById });
+    vi.stubGlobal("window", { setTimeout: (fn: () => void) => fn() });
+
+    focusDomId("dn-step-error");
+
+    expect(getElementById).toHaveBeenCalledWith("dn-step-error");
+    expect(element.setAttribute).toHaveBeenCalledWith("tabindex", "-1");
+    expect(element.scrollIntoView).toHaveBeenCalledWith({ behavior: "smooth", block: "center" });
+    expect(element.focus).toHaveBeenCalledWith({ preventScroll: true });
   });
 });

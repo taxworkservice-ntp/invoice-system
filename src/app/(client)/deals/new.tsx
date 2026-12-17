@@ -19,13 +19,17 @@ import {
   type DnAmountDisplay,
 } from "../../../components/documents/DocumentOptions";
 import { DeliveryNoteStepHeader } from "../../../components/documents/DeliveryNoteStepHeader";
+import { DeliveryNoteAccordionStep } from "../../../components/documents/DeliveryNoteAccordionStep";
 import { DeliveryNoteWizardFooter } from "../../../components/documents/DeliveryNoteWizardFooter";
 import { DeliveryDateChoice } from "../../../components/documents/DeliveryDateChoice";
 import { DnOptionalDetails } from "../../../components/documents/DnOptionalDetails";
 import { DnLineRowActions } from "../../../components/documents/DnLineRowActions";
 import {
+  DN_WIZARD_ERRORS,
   adjacentDnWizardStep,
+  getDnValidationFocusKind,
   isValidIsoDate,
+  navigateDnWizardStep,
   validateDnWizardStep,
   type DnWizardStep,
 } from "../../../lib/dnWizard";
@@ -50,14 +54,25 @@ import { Switch } from "../../../components/ui/Switch";
 import { calculateLineAmounts, calculateTax } from "../../../lib/tax";
 import {
   DN_SECTION_TAG,
+  countDnSectionRows,
   countSectionItems,
+  deriveDnDisplayBlocks,
   findAddSectionMarkerIndex,
   findInsertIndexAboveLine,
-  findSectionEndIndex,
+  getDnDuplicateSectionMarkers,
+  getDnLineSectionMarkerIds,
   getDnSectionDisplayNumbers,
   getDnSectionMarkersWithoutChildren,
+  getDnSectionSummaries,
   getLegacyDnHeaderForConversion,
+  insertDnLineIntoSection,
   isDnSectionMarker,
+  moveDnLineToSection,
+  moveDnSection,
+  removeDnSectionMarker,
+  type DnDisplaySection,
+  type DnDisplayUngrouped,
+  type DnSectionMoveTarget,
 } from "../../../lib/dnGroups";
 import {
   PRINT_TITLE_PRESETS,
@@ -69,12 +84,20 @@ import {
   DnSectionMarkerRow,
   LineMoveButtons,
 } from "../../../components/documents/DnSectionMarkerRow";
+import { DnSectionCard } from "../../../components/documents/DnSectionCard";
 import { CustomerPickerModal } from "../../../components/customers/CustomerPickerModal";
 import { Spinner } from "../../../components/ui/Spinner";
 import { supabase } from "../../../lib/supabase";
 import { getDocNumberErrorMessage, resolveDocNumber } from "../../../lib/docNumber";
 import { resolveCreation } from "../../../lib/docCreation";
-import { focusLineInput, moveLine, removeLine } from "../../../lib/lineDraft";
+import {
+  focusDomId,
+  focusLineInput,
+  focusLineRow,
+  moveLine,
+  refocusLineInput,
+  removeLine,
+} from "../../../lib/lineDraft";
 import { NumericInput } from "../../../components/ui/NumericInput";
 import { isDiscountEnabled } from "../../../lib/discounts";
 import type { DocumentLine } from "../../../lib/documentLine";
@@ -521,6 +544,21 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   // lines are still new (an untouched new line is dropped on close).
   const [editingLineId, setEditingLineId] = useState<string | null>(null);
   const newLineIdsRef = useRef<Set<string>>(new Set());
+  // Baseline of a DN line when its editor opened — Cancel restores it and
+  // drops a line whose session started blank.
+  const lineEditSnapshotRef = useRef<{ id: string; line: LineItemForm } | null>(null);
+  // Marker of the SO section that launched the DN editor via "เพิ่มรายการใน SO นี้".
+  const lineEditorSectionAnchorRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!isDeliveryNote) return;
+    if (editingLineId == null) {
+      lineEditSnapshotRef.current = null;
+      return;
+    }
+    if (lineEditSnapshotRef.current?.id === editingLineId) return;
+    const line = lineItems.find((lineItem) => lineItem.id === editingLineId);
+    if (line) lineEditSnapshotRef.current = { id: line.id, line: { ...line } };
+  }, [isDeliveryNote, editingLineId, lineItems]);
   // Last-price hints (เคยขาย…) — shared with the delivery-note form.
   const priceHints = usePriceHints({
     userId,
@@ -590,6 +628,9 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   // Four-step delivery-note wizard state (independent of earlier steps).
   const [dnStep, setDnStep] = useState<DnWizardStep>(1);
   const [dnStepError, setDnStepError] = useState<string | null>(null);
+  const [dnVisitedSteps, setDnVisitedSteps] = useState<Set<DnWizardStep>>(
+    () => new Set<DnWizardStep>([1]),
+  );
   const [dnDetailsOpen, setDnDetailsOpen] = useState(false);
   const [dnAdvancedOpen, setDnAdvancedOpen] = useState(false);
   const dnStepMountedRef = useRef(false);
@@ -606,6 +647,11 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
     anchor.setAttribute("tabindex", "-1");
     anchor.scrollIntoView({ behavior: "smooth", block: "start" });
     anchor.focus({ preventScroll: true });
+  }, [dnStep]);
+  useEffect(() => {
+    setDnVisitedSteps((previous) =>
+      previous.has(dnStep) ? previous : new Set(previous).add(dnStep),
+    );
   }, [dnStep]);
   // Last mode explicitly chosen for this customer — a quiet hint, never a default.
   const [amountHint, setAmountHint] = useState<DnAmountDisplay | null>(null);
@@ -634,7 +680,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
     if (!target) return;
     // Rows are read-only now: open the editor so the confirm control is in
     // front of the officer, and scroll the row into view behind it.
-    setEditingLineId(target.id);
+    openLineEditor(target.id);
     const el = document.getElementById(`dn-line-${target.id}`);
     if (!el) return;
     el.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -1346,32 +1392,92 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
     );
   };
 
-  const addLineItem = () => {
+  const openLineEditor = (lineId: string, sectionAnchor: string | null = null) => {
+    lineEditorSectionAnchorRef.current = sectionAnchor;
+    setEditingLineId(lineId);
+  };
+
+  const addLineItemWithAnchor = (sectionMarkerId: string | null = null) => {
     setDnStepError(null);
     const line = createEmptyLine();
     newLineIdsRef.current.add(line.id);
-    setLineItems((prev) => [...prev, line]);
-    setEditingLineId(line.id);
+    setLineItems((prev) => insertDnLineIntoSection(prev, line, sectionMarkerId));
+    return line.id;
+  };
+
+  const addLineItem = () => {
+    openLineEditor(addLineItemWithAnchor(null));
+  };
+
+  const handleSaveAndAddAnotherLine = () => {
+    const savedId = editingLineId;
+    if (savedId) newLineIdsRef.current.delete(savedId);
+    lineEditSnapshotRef.current = null;
+    const sectionAnchor = lineEditorSectionAnchorRef.current;
+    openLineEditor(addLineItemWithAnchor(sectionAnchor), sectionAnchor);
   };
 
   const closeLineEditor = () => {
     setDnStepError(null);
     const id = editingLineId;
+    const snapshot = lineEditSnapshotRef.current;
+    lineEditSnapshotRef.current = null;
+    lineEditorSectionAnchorRef.current = null;
     setEditingLineId(null);
-    if (!id || !newLineIdsRef.current.has(id)) return;
-    newLineIdsRef.current.delete(id);
-    // An untouched new line is not a line — drop it so rows never pile up empty.
-    const line = lineItems.find((lineItem) => lineItem.id === id);
-    if (line && !line.item_name.trim()) {
-      setLineItems((prev) => removeLine(prev, id));
+    if (!id) return;
+    if (!isDeliveryNote) {
+      if (!newLineIdsRef.current.has(id)) return;
+      newLineIdsRef.current.delete(id);
+      // An untouched new line is not a line — drop it so rows never pile up empty.
+      const line = lineItems.find((lineItem) => lineItem.id === id);
+      if (line && !line.item_name.trim()) {
+        setLineItems((prev) => removeLine(prev, id));
+      }
+      return;
     }
+    const isNewLine = newLineIdsRef.current.has(id);
+    const baseline = snapshot && snapshot.id === id ? snapshot.line : null;
+    if (isNewLine && (!baseline || !baseline.item_name.trim())) {
+      newLineIdsRef.current.delete(id);
+      setLineItems((prev) => removeLine(prev, id));
+      return;
+    }
+    if (baseline) {
+      setLineItems((prev) =>
+        prev.map((lineItem) => (lineItem.id === id ? { ...baseline } : lineItem)),
+      );
+    }
+  };
+
+  /** DN editor save keeps the live draft edits, promotes a new line to an
+   * existing one, and closes. */
+  const handleDnLineEditorSave = () => {
+    const id = editingLineId;
+    if (id) newLineIdsRef.current.delete(id);
+    lineEditSnapshotRef.current = null;
+    lineEditorSectionAnchorRef.current = null;
+    setDnStepError(null);
+    setEditingLineId(null);
   };
 
   const removeLineItem = (id: string) => {
     setDnStepError(null);
     newLineIdsRef.current.delete(id);
+    if (lineEditSnapshotRef.current?.id === id) lineEditSnapshotRef.current = null;
+    if (lineEditorSectionAnchorRef.current === id) lineEditorSectionAnchorRef.current = null;
     setEditingLineId((current) => (current === id ? null : current));
     setLineItems((prev) => removeLine(prev, id));
+  };
+
+  /** Delete an SO heading (named or blank): its following items move to the
+   * ungrouped area instead of falling under a previous SO. */
+  const removeSectionMarkerItem = (markerId: string) => {
+    setDnStepError(null);
+    if (lineEditorSectionAnchorRef.current === markerId) {
+      lineEditorSectionAnchorRef.current = null;
+    }
+    setEditingLineId((current) => (current === markerId ? null : current));
+    setLineItems((prev) => removeDnSectionMarker(prev, markerId) ?? prev);
   };
 
   const editingLine = lineItems.find((lineItem) => lineItem.id === editingLineId) ?? null;
@@ -1381,6 +1487,51 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
     setLineItems((prev) => moveLine(prev, id, direction));
   };
 
+  /** Reorder a whole named SO section (marker + following item lines). */
+  const moveSectionBlock = (markerId: string, direction: "up" | "down") => {
+    setDnStepError(null);
+    setLineItems((prev) => moveDnSection(prev, markerId, direction) ?? prev);
+    window.setTimeout(() => {
+      const section = document.getElementById(`dn-section-${markerId}`);
+      if (section instanceof HTMLElement) section.focus({ preventScroll: true });
+    }, 20);
+  };
+
+  const focusDnSection = (markerId: string) => {
+    window.setTimeout(() => {
+      const section = document.getElementById(`dn-section-${markerId}`);
+      if (!section) return;
+      section.scrollIntoView({ behavior: "smooth", block: "center" });
+      section.focus({ preventScroll: true });
+    }, 40);
+  };
+
+  /** Rename typing for SO headings — keep focus/caret across blank↔named swaps. */
+  const handleSectionNameChange = (lineId: string, value: string) => {
+    const previous = lineItems.find((lineItem) => lineItem.id === lineId);
+    updateLineItem(lineId, "item_name", value);
+    if (previous && !previous.item_name.trim() !== !value.trim()) {
+      refocusLineInput(lineId);
+    }
+  };
+
+  const moveItemToSection = (lineId: string, target: DnSectionMoveTarget) => {
+    setDnStepError(null);
+    setLineItems((prev) => moveDnLineToSection(prev, lineId, target) ?? prev);
+    focusLineRow(lineId);
+  };
+
+  // Only named lines (plus markers) are saved/printed — use that same set for
+  // the empty-section guard so a heading cannot vanish with only unnamed rows.
+  const dnValidationLines = useMemo(
+    () =>
+      isDeliveryNote
+        ? lineItems.filter(
+            (lineItem) => lineItem.isSectionMarker || lineItem.item_name.trim() !== "",
+          )
+        : lineItems,
+    [isDeliveryNote, lineItems],
+  );
   // Form badges mirror the printed G / G.j hierarchy whenever grouping is on.
   const lineNumbers = useMemo(
     () => (isDeliveryNote && groupingEnabled ? getDnSectionDisplayNumbers(lineItems) : null),
@@ -1389,10 +1540,66 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   const emptySectionIds = useMemo(
     () =>
       isDeliveryNote && groupingEnabled
-        ? getDnSectionMarkersWithoutChildren(lineItems)
+        ? getDnSectionMarkersWithoutChildren(dnValidationLines)
         : new Set<string>(),
+    [isDeliveryNote, groupingEnabled, dnValidationLines],
+  );
+  const emptyNamedSections = useMemo(
+    () =>
+      isDeliveryNote && groupingEnabled
+        ? getDnSectionSummaries(dnValidationLines).filter((section) =>
+            emptySectionIds.has(section.markerId),
+          )
+        : [],
+    [isDeliveryNote, groupingEnabled, dnValidationLines, emptySectionIds],
+  );
+  const emptySectionNames = useMemo(
+    () => emptyNamedSections.map((section) => section.name),
+    [emptyNamedSections],
+  );
+  const dnDisplayBlocks = useMemo(
+    () =>
+      isDeliveryNote && groupingEnabled ? deriveDnDisplayBlocks(lineItems) : [],
     [isDeliveryNote, groupingEnabled, lineItems],
   );
+  const dnNamedSections = useMemo(
+    () => (isDeliveryNote ? getDnSectionSummaries(lineItems) : []),
+    [isDeliveryNote, lineItems],
+  );
+  const dnDuplicateSectionNames = useMemo(
+    () =>
+      isDeliveryNote ? getDnDuplicateSectionMarkers(lineItems) : new Map<string, string>(),
+    [isDeliveryNote, lineItems],
+  );
+  const dnLineSectionMarkerIds = useMemo(
+    () =>
+      isDeliveryNote ? getDnLineSectionMarkerIds(lineItems) : new Map<string, string | null>(),
+    [isDeliveryNote, lineItems],
+  );
+  const dnDeliverableSectionCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    if (!isDeliveryNote) return counts;
+    for (const block of deriveDnDisplayBlocks(dnValidationLines)) {
+      if (block.kind === "section") counts.set(block.marker.id, block.items.length);
+    }
+    return counts;
+  }, [isDeliveryNote, dnValidationLines]);
+  const focusValidationIssue = (
+    code: Parameters<typeof getDnValidationFocusKind>[0],
+    stepAtFailure: DnWizardStep,
+  ) => {
+    const kind = getDnValidationFocusKind(code);
+    if (kind === "section" && emptyNamedSections[0]) {
+      focusDnSection(emptyNamedSections[0].markerId);
+      return;
+    }
+    if (kind === "editor") return;
+    if (kind === "field") {
+      focusDomId(stepAtFailure === 3 ? "deal-print" : "deal-customer");
+      return;
+    }
+    focusDomId("dn-step-error");
+  };
   // Item ids nested under a non-blank marker — indented as a visual section.
   // Mirrors getDnSectionDisplayNumbers: a blank marker ends the run.
   const inSectionIds = useMemo(() => {
@@ -1449,16 +1656,13 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
     focusLineInput(marker.id);
   };
 
-  /** Append a blank item at the end of a marker's section. */
+  /** Append a blank item at the end of a marker's section, opened in the editor modal. */
   const addItemToSection = (markerId: string) => {
     setDnStepError(null);
     const line = createEmptyLine();
     newLineIdsRef.current.add(line.id);
-    setLineItems((prev) => {
-      const index = findSectionEndIndex(prev, markerId);
-      return [...prev.slice(0, index), line, ...prev.slice(index)];
-    });
-    setEditingLineId(line.id);
+    setLineItems((prev) => insertDnLineIntoSection(prev, line, markerId));
+    openLineEditor(line.id, markerId);
   };
 
   const updateJobDetail = (id: string, field: string, value: string) => {
@@ -1754,6 +1958,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
       if (isDeliveryNote) {
         setDnStep(1);
         setDnStepError("กรุณาเลือกวันที่ส่งของ");
+        focusDomId("deal-customer");
         return;
       }
       setError("กรุณาเลือกวันที่ออกเอกสาร");
@@ -1793,6 +1998,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
         if (isDeliveryNote) {
           setDnStep(2);
           setDnStepError("กรุณาเพิ่มรายการสินค้าอย่างน้อย 1 รายการ");
+          focusDomId("dn-step-error");
           return;
         }
         setError("กรุณาเพิ่มอย่างน้อย 1 รายการ");
@@ -1807,12 +2013,21 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
           const firstEmpty = lineItems.find(
             (lineItem) => lineItem.isSectionMarker && !lineItem.item_name.trim(),
           );
-          if (firstEmpty) setEditingLineId(firstEmpty.id);
+          if (firstEmpty) openLineEditor(firstEmpty.id);
           return;
         }
         if (!validItems.some((lineItem) => !lineItem.isSectionMarker)) {
           setDnStep(2);
           setDnStepError("กรุณาเพิ่มรายการสินค้าอย่างน้อย 1 รายการ");
+          focusDomId("dn-step-error");
+          return;
+        }
+        // Named SO headings with zero item lines under them would silently
+        // vanish from the saved/printed note — surface the section instead.
+        if (emptyNamedSections.length > 0) {
+          setDnStep(2);
+          setDnStepError(DN_WIZARD_ERRORS.emptySection(emptyNamedSections[0].name));
+          focusDnSection(emptyNamedSections[0].markerId);
           return;
         }
       }
@@ -1822,6 +2037,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
         setAmountDisplaySubmitAttempted(true);
         setDnStep(3);
         setDnStepError("กรุณาเลือกรูปแบบใบส่งของก่อนบันทึก");
+        focusDomId("deal-print");
         return;
       }
       // Mandatory DN price review (opt-in): block save until every line
@@ -1833,7 +2049,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
           setDnStep(2);
           setDnStepError(`กรุณายืนยันราคาทุกรายการก่อนบันทึกใบส่งของ (เหลือ ${pending} รายการ)`);
           const target = findNextPendingPriceReview(validItems);
-          if (target) setEditingLineId(target.id);
+          if (target) openLineEditor(target.id);
           return;
         }
       }
@@ -2276,6 +2492,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
     issueDate,
     itemCount: dnNamedItemCount,
     emptyMarkerCount: dnEmptyMarkerIds.length,
+    emptySectionNames,
     pendingPriceReviewCount,
     amountDisplay,
   };
@@ -2307,8 +2524,9 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
           `กรุณายืนยันราคาอีก ${pendingPriceReviewCount} รายการก่อนไปขั้นตอนถัดไป`,
         );
         const target = findNextPendingPriceReview(lineItems);
-        if (target) setEditingLineId(target.id);
+        if (target) openLineEditor(target.id);
       }
+      focusValidationIssue(result.code, dnStep);
       return;
     }
     setDnStepError(null);
@@ -2325,6 +2543,290 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
     setDnStepError(null);
     setDnStep(next);
   };
+
+  /** Open an accordion step; future steps validate every earlier step first. */
+  const handleDnStepOpen = (target: DnWizardStep) => {
+    if (target === dnStep) return;
+    const result = navigateDnWizardStep(dnStep, target, dnWizardValidation);
+    if (!result.ok) {
+      setDnStepError(result.error);
+      if (result.code === "print-mode") setAmountDisplaySubmitAttempted(true);
+      if (result.code === "price-review" && pendingPriceReviewCount > 0) {
+        setDnStepError(
+          `กรุณายืนยันราคาอีก ${pendingPriceReviewCount} รายการก่อนไปขั้นตอนถัดไป`,
+        );
+        const nextTarget = findNextPendingPriceReview(lineItems);
+        if (nextTarget) openLineEditor(nextTarget.id);
+      }
+      if (result.step !== dnStep) {
+        if (dnStep === 2) closeLineEditor();
+        setDnStep(result.step);
+      }
+      focusValidationIssue(result.code, result.step);
+      return;
+    }
+    setDnStepError(null);
+    if (dnStep === 2 && result.step !== 2) closeLineEditor();
+    setDnStep(result.step);
+  };
+
+  // ---- Delivery-note section cards (standalone form B) ----
+  const dnSectionMoveFor = (item: LineItemForm) => ({
+    sections: dnNamedSections.map((section) => ({
+      markerId: section.markerId,
+      name: section.name,
+    })),
+    currentMarkerId: dnLineSectionMarkerIds.get(item.id) ?? null,
+    onMove: (targetMarkerId: string | null) =>
+      moveItemToSection(
+        item.id,
+        targetMarkerId == null
+          ? { kind: "ungrouped" }
+          : { kind: "section", markerId: targetMarkerId },
+      ),
+  });
+
+  const renderDnMarkerStandalone = (item: LineItemForm) => {
+    const idx = lineItems.findIndex((lineItem) => lineItem.id === item.id);
+    const markerNumber = lineNumbers?.get(item.id);
+    return (
+      <div
+        key={item.id}
+        id={`dn-line-${item.id}`}
+        tabIndex={-1}
+        className="flex gap-2 focus:outline-none"
+      >
+        {markerNumber ? (
+          <span
+            className={`mt-5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border text-label font-semibold leading-none ${
+              item.item_name.trim()
+                ? "border-success-border bg-paid-bg text-paid-text"
+                : "border-primary-border bg-primary-soft text-primary"
+            }`}
+          >
+            {item.item_name.trim() ? <Check className="h-3.5 w-3.5" /> : markerNumber}
+          </span>
+        ) : null}
+        <div className="min-w-0 flex-1">
+          <DnSectionMarkerRow
+            value={item.item_name}
+            onChange={(val) => handleSectionNameChange(item.id, val)}
+            onRemove={() => removeSectionMarkerItem(item.id)}
+            onMoveUp={() => moveLineItem(item.id, "up")}
+            onMoveDown={() => moveLineItem(item.id, "down")}
+            canMoveUp={idx > 0}
+            canMoveDown={idx < lineItems.length - 1}
+            warnEmpty={emptySectionIds.has(item.id)}
+            sectionNumber={markerNumber ?? undefined}
+            itemCount={countSectionItems(lineItems, item.id)}
+            onAddItem={() => addItemToSection(item.id)}
+          />
+        </div>
+      </div>
+    );
+  };
+
+  const renderDnItemCard = (item: LineItemForm) => {
+    const idx = lineItems.findIndex((lineItem) => lineItem.id === item.id);
+    // Non-blocking catalog-price check — blank-form DNs never print
+    // prices, so a deviation there is not a typo signal.
+    const catalogPriceDeviation = !isBlankForm
+      ? priceDeviation({
+          unitPrice: item.unit_price,
+          baseUnitPrice: item.base_unit_price,
+          unit: item.unit,
+          cartonUnit: item.carton_unit,
+          qtyPerCarton: item.qty_per_carton,
+          warnPct: priceWarnPct,
+        })
+      : null;
+    const needsPriceReview = dnPriceReviewRequired && !item.price_confirmed;
+    const named = item.item_name.trim() !== "";
+
+    return (
+      <div
+        key={item.id}
+        id={`dn-line-${item.id}`}
+        tabIndex={-1}
+        className="rounded-card border border-card-border bg-white p-3 focus:outline-none"
+      >
+        <div className="flex items-start gap-2">
+          <span
+            className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-label font-semibold leading-none ${
+              named
+                ? "border-success-border bg-paid-bg text-paid-text"
+                : "border-primary-border bg-primary-soft text-primary"
+            }`}
+            title={named ? "ใส่ชื่อรายการแล้ว" : `รายการที่ ${idx + 1}`}
+          >
+            {named ? (
+              <Check className="h-3.5 w-3.5" />
+            ) : (
+              (lineNumbers?.get(item.id) ?? idx + 1)
+            )}
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-start gap-1">
+              <button
+                type="button"
+                onClick={() => openLineEditor(item.id)}
+                title="แก้ไขรายการ"
+                className="min-w-0 flex-1 rounded-control px-0.5 py-0.5 text-left transition-colors hover:bg-paper-field"
+              >
+                <span className="block text-body font-medium text-ink-900">
+                  {item.item_name || (
+                    <span className="font-normal text-ink-400">
+                      ยังไม่ระบุชื่อ — แตะเพื่อเพิ่ม
+                    </span>
+                  )}
+                </span>
+                {item.item_sku && (
+                  <span className="block text-label text-ink-500">
+                    SKU: {item.item_sku}
+                  </span>
+                )}
+                {(jobDetailsSummaryFor(item) || item.line_note.trim()) && (
+                  <span className="line-clamp-2 block text-label text-ink-500">
+                    {jobDetailsSummaryFor(item) || item.line_note}
+                  </span>
+                )}
+              </button>
+              <DnLineRowActions
+                itemName={item.item_name}
+                position={idx + 1}
+                canMoveUp={idx > 0}
+                canMoveDown={idx < lineItems.length - 1}
+                onEdit={() => openLineEditor(item.id)}
+                onPriceHistory={
+                  item.item_id
+                    ? () => setPriceHistoryLineId(item.id)
+                    : undefined
+                }
+                onInsertSectionAbove={
+                  groupingEnabled
+                    ? () => insertSectionMarkerAbove(item.id)
+                    : undefined
+                }
+                sectionMove={dnSectionMoveFor(item)}
+                onMoveUp={() => moveLineItem(item.id, "up")}
+                onMoveDown={() => moveLineItem(item.id, "down")}
+                onDelete={() => removeLineItem(item.id)}
+              />
+            </div>
+
+            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 text-label text-ink-600">
+              <div className="flex items-center gap-1.5">
+                <NumericInput
+                  bare
+                  ariaLabel={`จำนวนส่ง ${item.item_name || `รายการที่ ${idx + 1}`}`}
+                  value={item.quantity}
+                  maxFractionDigits={3}
+                  onValueChange={(next) =>
+                    updateLineItem(item.id, "quantity", Math.max(0, next))
+                  }
+                  className="min-h-11 w-24 rounded-control border border-card-border bg-white px-3 py-2 text-right text-body tabular-nums text-ink-900 focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20 md:min-h-0"
+                />
+                <span>{item.unit || item.base_unit || "—"}</span>
+              </div>
+              <span className="tabular-nums">
+                ฿
+                {item.unit_price.toLocaleString(undefined, {
+                  minimumFractionDigits: 2,
+                })}
+              </span>
+              {(item.discount_percent ?? 0) > 0 && (
+                <span className="tabular-nums">ลด {item.discount_percent}%</span>
+              )}
+              <span className="font-medium tabular-nums text-ink-900">
+                ฿
+                {calculateLineAmounts(item).lineTotal.toLocaleString(undefined, {
+                  minimumFractionDigits: 2,
+                })}
+              </span>
+              {hasCartonOption(item) && isCartonUnitSelected(item) && (
+                <span>
+                  = {getLineBaseQuantity(item).toLocaleString("th-TH")} {item.base_unit}
+                </span>
+              )}
+            </div>
+
+            {needsPriceReview && (
+              <button
+                type="button"
+                onClick={() => openLineEditor(item.id)}
+                className="mt-1 block text-left text-label font-medium text-warning-text"
+              >
+                ต้องยืนยันราคา — แตะเพื่อยืนยัน
+              </button>
+            )}
+            {catalogPriceDeviation != null && (
+              <div className="mt-1 inline-flex items-center gap-1 text-label font-medium text-warning-text">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                ต่างจากแค็ตตาล็อก ฿
+                {catalogPriceDeviation.toLocaleString(undefined, {
+                  minimumFractionDigits: 2,
+                })}
+                /{item.unit}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const renderDnSectionCard = (block: DnDisplaySection<LineItemForm>) => {
+    const marker = block.marker;
+    const sectionIndex = dnNamedSections.findIndex(
+      (section) => section.markerId === marker.id,
+    );
+    const markerNumber = lineNumbers?.get(marker.id);
+    const itemCount = dnDeliverableSectionCounts.get(marker.id) ?? 0;
+    const rowCount = countDnSectionRows(lineItems, marker.id);
+    return (
+      <DnSectionCard
+        key={block.key}
+        markerId={marker.id}
+        value={marker.item_name}
+        onChange={(value) => handleSectionNameChange(marker.id, value)}
+        onRemove={() => removeSectionMarkerItem(marker.id)}
+        onMoveUp={() => moveSectionBlock(marker.id, "up")}
+        onMoveDown={() => moveSectionBlock(marker.id, "down")}
+        canMoveUp={sectionIndex > 0}
+        canMoveDown={sectionIndex >= 0 && sectionIndex < dnNamedSections.length - 1}
+        warnEmpty={emptySectionIds.has(marker.id)}
+        duplicateName={dnDuplicateSectionNames.get(marker.id) ?? null}
+        sectionNumber={markerNumber ?? undefined}
+        itemCount={itemCount}
+        rowCount={rowCount}
+        onAddItem={() => addItemToSection(marker.id)}
+      >
+        {block.items.length > 0 ? (
+          <div className="space-y-2">{block.items.map(renderDnItemCard)}</div>
+        ) : null}
+        {itemCount === 0 ? (
+          <p className="rounded-control border border-dashed border-card-border px-3 py-4 text-center text-label text-ink-400">
+            ยังไม่มีรายการที่ส่งในหัวข้อนี้ — ใส่จำนวนส่งหรือลบหัวข้อนี้
+          </p>
+        ) : null}
+      </DnSectionCard>
+    );
+  };
+
+  const renderDnUngroupedBlock = (block: DnDisplayUngrouped<LineItemForm>) => (
+    <div key={block.key} className="space-y-2">
+      {dnNamedSections.length > 0 ? (
+        <p className="text-label font-medium text-ink-500">รายการที่ยังไม่จัดกลุ่ม</p>
+      ) : null}
+      <div className="space-y-2">
+        {block.lines.map((lineItem) =>
+          lineItem.isSectionMarker
+            ? renderDnMarkerStandalone(lineItem)
+            : renderDnItemCard(lineItem),
+        )}
+      </div>
+    </div>
+  );
 
   useEffect(() => {
     const hasUnsavedInput = Boolean(
@@ -2378,6 +2880,17 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   }
 
   if (isDeliveryNote) {
+    const dnStep1Done = validateDnWizardStep(1, dnWizardValidation).ok;
+    const dnStep2Done = validateDnWizardStep(2, dnWizardValidation).ok;
+    const dnStep3Done = validateDnWizardStep(3, dnWizardValidation).ok;
+    const dnCustomerLabel = selectedCustomer?.name || "ยังไม่เลือก";
+    const dnDateLabel =
+      issueDate && isValidIsoDate(issueDate) ? docDate.date(issueDate) : "ยังไม่เลือก";
+    const dnStep1Summary = `${dnCustomerLabel} · ${dnDateLabel}`;
+    const dnStep2Summary = `${dnNamedItemCount} รายการ${
+      dnNamedSections.length > 0 ? ` · ${dnNamedSections.length} หัวข้อ SO` : ""
+    }`;
+    const dnStep4Summary = `${dnCustomerLabel} · ${dnNamedItemCount} รายการ`;
     return (
       <AppShell title={dnHeaderTitle} showBack>
         <div className="pb-4">
@@ -2392,19 +2905,28 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
             </div>
           )}
 
-          <div className="mt-4">
+          <div className="mt-4 space-y-3">
             {showDnTopStepError && dnStepError && (
               <div
+                id="dn-step-error"
                 role="alert"
-                className="mb-3 flex items-start gap-2 rounded-control border border-danger-border bg-danger-soft px-3 py-2 text-label font-medium leading-5 text-danger-text"
+                tabIndex={-1}
+                className="flex items-start gap-2 rounded-control border border-danger-border bg-danger-soft px-3 py-2 text-label font-medium leading-5 text-danger-text focus:outline-none focus-visible:ring-2 focus-visible:ring-danger-border"
               >
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                 <p>{dnStepError}</p>
               </div>
             )}
 
-            {dnStep === 1 && (
-              <Card id="deal-customer" className="space-y-4">
+            <DeliveryNoteAccordionStep
+              step={1}
+              id="deal-customer"
+              active={dnStep === 1}
+              done={dnVisitedSteps.has(1) && dnStep1Done}
+              summary={dnStep1Summary}
+              onOpen={() => handleDnStepOpen(1)}
+            >
+              <div className="space-y-4">
                 <div>
                   <div className="text-label font-medium text-ink-600">
                     ลูกค้า <span className="text-danger">*</span>
@@ -2487,11 +3009,18 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                     }
                   }}
                 />
-              </Card>
-            )}
+              </div>
+            </DeliveryNoteAccordionStep>
 
-            {dnStep === 2 && (
-              <Card id="deal-lines" className="space-y-3">
+            <DeliveryNoteAccordionStep
+              step={2}
+              id="deal-lines"
+              active={dnStep === 2}
+              done={dnVisitedSteps.has(2) && dnStep2Done}
+              summary={dnStep2Summary}
+              onOpen={() => handleDnStepOpen(2)}
+            >
+              <div className="space-y-3">
                 <div className="rounded-control border border-dashed border-card-border px-3 py-2.5">
                   <Switch
                     checked={groupingEnabled}
@@ -2510,10 +3039,35 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                   </p>
                   {legacyHeaderConverted && groupingEnabled && (
                     <p className="mt-1 text-label leading-4 text-ink-500">
-                      แปลงหัวข้อกลุ่มเดิมเป็นหัวข้อกลุ่มนี้แล้ว — ตรวจสอบก่อนบันทึก
+                      แปลงหัวข้อ SO เดิมเป็นหัวข้อ SO นี้แล้ว — ตรวจสอบก่อนบันทึก
                     </p>
                   )}
                 </div>
+
+                {groupingEnabled && dnNamedSections.length > 1 && (
+                  <div className="rounded-control border border-card-border bg-paper-soft/60 px-3 py-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-label font-medium text-ink-600">
+                        {dnNamedSections.length} หัวข้อ SO · {dnNamedItemCount} รายการ
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {dnNamedSections.map((section) => (
+                          <button
+                            key={section.markerId}
+                            type="button"
+                            onClick={() => focusDnSection(section.markerId)}
+                            className="inline-flex min-h-11 max-w-full items-center gap-1 rounded-full border border-card-border bg-white px-2.5 py-1 text-label font-medium text-ink-700 transition-colors hover:border-primary hover:text-primary md:min-h-0"
+                          >
+                            <span className="text-ink-400">
+                              {lineNumbers?.get(section.markerId) ?? "•"}
+                            </span>
+                            <span className="truncate">{section.name}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 {dnPriceReviewRequired && pendingPriceReviewCount > 0 && (
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-control border border-warning-border bg-warning-soft px-3 py-2">
@@ -2549,194 +3103,20 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                   </div>
                 )}
 
-                <div className="space-y-2">
-                  {lineItems.map((item, idx) => {
-                    if (item.isSectionMarker) {
-                      if (!groupingEnabled) return null;
-                      const markerNumber = lineNumbers?.get(item.id);
-                      return (
-                        <div key={item.id} id={`dn-line-${item.id}`} className="flex gap-2">
-                          {markerNumber ? (
-                            <span
-                              className={`mt-5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border text-label font-semibold leading-none ${
-                                item.item_name.trim()
-                                  ? "border-success-border bg-paid-bg text-paid-text"
-                                  : "border-primary-border bg-primary-soft text-primary"
-                              }`}
-                            >
-                              {item.item_name.trim() ? (
-                                <Check className="h-3.5 w-3.5" />
-                              ) : (
-                                markerNumber
-                              )}
-                            </span>
-                          ) : null}
-                          <div className="min-w-0 flex-1">
-                            <DnSectionMarkerRow
-                              value={item.item_name}
-                              onChange={(val) => updateLineItem(item.id, "item_name", val)}
-                              onRemove={() => removeLineItem(item.id)}
-                              onMoveUp={() => moveLineItem(item.id, "up")}
-                              onMoveDown={() => moveLineItem(item.id, "down")}
-                              canMoveUp={idx > 0}
-                              canMoveDown={idx < lineItems.length - 1}
-                              warnEmpty={emptySectionIds.has(item.id)}
-                              sectionNumber={markerNumber ?? undefined}
-                              itemCount={countSectionItems(lineItems, item.id)}
-                              onAddItem={() => addItemToSection(item.id)}
-                            />
-                          </div>
-                        </div>
-                      );
-                    }
-
-                    // Non-blocking catalog-price check — blank-form DNs never print
-                    // prices, so a deviation there is not a typo signal.
-                    const catalogPriceDeviation = !isBlankForm
-                      ? priceDeviation({
-                          unitPrice: item.unit_price,
-                          baseUnitPrice: item.base_unit_price,
-                          unit: item.unit,
-                          cartonUnit: item.carton_unit,
-                          qtyPerCarton: item.qty_per_carton,
-                          warnPct: priceWarnPct,
-                        })
-                      : null;
-                    const needsPriceReview = dnPriceReviewRequired && !item.price_confirmed;
-                    const named = item.item_name.trim() !== "";
-
-                    return (
-                      <div
-                        key={item.id}
-                        id={`dn-line-${item.id}`}
-                        className={`rounded-card border border-card-border bg-white p-3 ${
-                          inSectionIds.has(item.id) ? "ml-5 sm:ml-7" : ""
-                        }`}
-                      >
-                        <div className="flex items-start gap-2">
-                          <span
-                            className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-label font-semibold leading-none ${
-                              named
-                                ? "border-success-border bg-paid-bg text-paid-text"
-                                : "border-primary-border bg-primary-soft text-primary"
-                            }`}
-                            title={named ? "ใส่ชื่อรายการแล้ว" : `รายการที่ ${idx + 1}`}
-                          >
-                            {named ? (
-                              <Check className="h-3.5 w-3.5" />
-                            ) : (
-                              (lineNumbers?.get(item.id) ?? idx + 1)
-                            )}
-                          </span>
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-start gap-1">
-                              <button
-                                type="button"
-                                onClick={() => setEditingLineId(item.id)}
-                                title="แก้ไขรายการ"
-                                className="min-w-0 flex-1 rounded-control px-0.5 py-0.5 text-left transition-colors hover:bg-paper-field"
-                              >
-                                <span className="block text-body font-medium text-ink-900">
-                                  {item.item_name || (
-                                    <span className="font-normal text-ink-400">
-                                      ยังไม่ระบุชื่อ — แตะเพื่อเพิ่ม
-                                    </span>
-                                  )}
-                                </span>
-                                {item.item_sku && (
-                                  <span className="block text-label text-ink-500">
-                                    SKU: {item.item_sku}
-                                  </span>
-                                )}
-                                {(jobDetailsSummaryFor(item) || item.line_note.trim()) && (
-                                  <span className="line-clamp-2 block text-label text-ink-500">
-                                    {jobDetailsSummaryFor(item) || item.line_note}
-                                  </span>
-                                )}
-                              </button>
-                              <DnLineRowActions
-                                itemName={item.item_name}
-                                position={idx + 1}
-                                canMoveUp={idx > 0}
-                                canMoveDown={idx < lineItems.length - 1}
-                                onEdit={() => setEditingLineId(item.id)}
-                                onPriceHistory={
-                                  item.item_id
-                                    ? () => setPriceHistoryLineId(item.id)
-                                    : undefined
-                                }
-                                onInsertSectionAbove={
-                                  groupingEnabled
-                                    ? () => insertSectionMarkerAbove(item.id)
-                                    : undefined
-                                }
-                                onMoveUp={() => moveLineItem(item.id, "up")}
-                                onMoveDown={() => moveLineItem(item.id, "down")}
-                                onDelete={() => removeLineItem(item.id)}
-                              />
-                            </div>
-
-                            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 text-label text-ink-600">
-                              <div className="flex items-center gap-1.5">
-                                <NumericInput
-                                  bare
-                                  ariaLabel={`จำนวนส่ง ${item.item_name || `รายการที่ ${idx + 1}`}`}
-                                  value={item.quantity}
-                                  maxFractionDigits={3}
-                                  onValueChange={(next) =>
-                                    updateLineItem(item.id, "quantity", Math.max(0, next))
-                                  }
-                                  className="min-h-11 w-24 rounded-control border border-card-border bg-white px-3 py-2 text-right text-body tabular-nums text-ink-900 focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20 md:min-h-0"
-                                />
-                                <span>{item.unit || item.base_unit || "—"}</span>
-                              </div>
-                              <span className="tabular-nums">
-                                ฿
-                                {item.unit_price.toLocaleString(undefined, {
-                                  minimumFractionDigits: 2,
-                                })}
-                              </span>
-                              {(item.discount_percent ?? 0) > 0 && (
-                                <span className="tabular-nums">ลด {item.discount_percent}%</span>
-                              )}
-                              <span className="font-medium tabular-nums text-ink-900">
-                                ฿
-                                {calculateLineAmounts(item).lineTotal.toLocaleString(undefined, {
-                                  minimumFractionDigits: 2,
-                                })}
-                              </span>
-                              {hasCartonOption(item) && isCartonUnitSelected(item) && (
-                                <span>
-                                  = {getLineBaseQuantity(item).toLocaleString("th-TH")}{" "}
-                                  {item.base_unit}
-                                </span>
-                              )}
-                            </div>
-
-                            {needsPriceReview && (
-                              <button
-                                type="button"
-                                onClick={() => setEditingLineId(item.id)}
-                                className="mt-1 block text-left text-label font-medium text-warning-text"
-                              >
-                                ต้องยืนยันราคา — แตะเพื่อยืนยัน
-                              </button>
-                            )}
-                            {catalogPriceDeviation != null && (
-                              <div className="mt-1 inline-flex items-center gap-1 text-label font-medium text-warning-text">
-                                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                                ต่างจากแค็ตตาล็อก ฿
-                                {catalogPriceDeviation.toLocaleString(undefined, {
-                                  minimumFractionDigits: 2,
-                                })}
-                                /{item.unit}
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
+                <div className="space-y-3">
+                  {groupingEnabled ? (
+                    dnDisplayBlocks.map((block) =>
+                      block.kind === "section"
+                        ? renderDnSectionCard(block)
+                        : renderDnUngroupedBlock(block),
+                    )
+                  ) : (
+                    <div className="space-y-2">
+                      {lineItems
+                        .filter((lineItem) => !lineItem.isSectionMarker)
+                        .map(renderDnItemCard)}
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex flex-col gap-2 sm:flex-row">
@@ -2819,6 +3199,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                 </div>
 
                 <LineItemEditorModal
+                  dnMode
                   open={editingLine != null}
                   line={editingLine}
                   isNew={editingLine != null && newLineIdsRef.current.has(editingLine.id)}
@@ -2830,6 +3211,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                   items={items}
                   sourceSummary={null}
                   onClose={closeLineEditor}
+                  onSave={handleDnLineEditorSave}
                   onOpenPriceHistory={
                     editingLine?.item_id
                       ? () => setPriceHistoryLineId(editingLine.id)
@@ -2860,7 +3242,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                   onDelete={() => {
                     if (editingLine) removeLineItem(editingLine.id);
                   }}
-                  onSaveAndAddAnother={addLineItem}
+                  onSaveAndAddAnother={handleSaveAndAddAnotherLine}
                   onNameChange={(value) => {
                     if (editingLine) updateLineItem(editingLine.id, "item_name", value);
                   }}
@@ -2883,17 +3265,21 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                     }
                   }}
                 />
-              </Card>
-            )}
+              </div>
+            </DeliveryNoteAccordionStep>
 
-            {dnStep === 3 && (
-              <Card id="deal-print" className="space-y-3">
-                <div>
-                  <h2 className="text-title font-semibold text-ink-900">รูปแบบใบส่งของ</h2>
-                  <p className="mt-0.5 text-label text-ink-500">
-                    เลือกว่าจะให้ PDF แสดงราคาอย่างไร
-                  </p>
-                </div>
+            <DeliveryNoteAccordionStep
+              step={3}
+              id="deal-print"
+              active={dnStep === 3}
+              done={dnVisitedSteps.has(3) && dnStep3Done}
+              summary={amountDisplay ? dnAmountTitle : "ยังไม่เลือก"}
+              onOpen={() => handleDnStepOpen(3)}
+            >
+              <div className="space-y-3">
+                <p className="text-label text-ink-500">
+                  เลือกว่าจะให้ PDF แสดงราคาอย่างไร
+                </p>
                 <DnAmountDisplayPicker
                   value={amountDisplay}
                   showError={amountDisplaySubmitAttempted}
@@ -2950,11 +3336,18 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                     />
                   </div>
                 </DnOptionalDetails>
-              </Card>
-            )}
+              </div>
+            </DeliveryNoteAccordionStep>
 
-            {dnStep === 4 && (
-              <Card id="deal-review" className="space-y-3">
+            <DeliveryNoteAccordionStep
+              step={4}
+              id="deal-review"
+              active={dnStep === 4}
+              done={dnVisitedSteps.has(1) && dnVisitedSteps.has(2) && dnVisitedSteps.has(3) && dnStep1Done && dnStep2Done && dnStep3Done}
+              summary={dnStep4Summary}
+              onOpen={() => handleDnStepOpen(4)}
+            >
+              <div className="space-y-3">
                 <div className="divide-y divide-line-faint rounded-control border border-card-border bg-paper-soft/60">
                   <div className="flex items-start justify-between gap-3 px-3 py-2.5">
                     <div className="min-w-0">
@@ -3053,6 +3446,27 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                   </div>
                 </div>
 
+                {dnNamedSections.length > 0 && (
+                  <div className="rounded-control border border-card-border bg-paper-soft/60 px-3 py-2.5">
+                    <div className="text-label text-ink-500">
+                      หัวข้อ SO ({dnNamedSections.length})
+                    </div>
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      {dnNamedSections.map((section) => (
+                        <span
+                          key={section.markerId}
+                          className="inline-flex max-w-full items-center gap-1 rounded-full border border-card-border bg-white px-2 py-0.5 text-label font-medium text-ink-700"
+                        >
+                          <span className="text-ink-400">
+                            {lineNumbers?.get(section.markerId) ?? "•"}
+                          </span>
+                          <span className="truncate">{section.name}</span>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 <div className="rounded-control border border-card-border bg-paper-soft/60 px-3 py-2.5">
                   <div className="flex items-center justify-between gap-3">
                     <div className="text-label text-ink-500">ข้อมูลเพิ่มเติม</div>
@@ -3119,8 +3533,8 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                     />
                   </DnOptionalDetails>
                 )}
-              </Card>
-            )}
+              </div>
+            </DeliveryNoteAccordionStep>
           </div>
 
           <DeliveryNoteWizardFooter
