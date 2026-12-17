@@ -248,6 +248,7 @@ export function DeliveryNoteFromQuotationForm({
   const applyAmountDisplay = (value: DnAmountDisplay) => {
     setAmountDisplaySubmitAttempted(false);
     setStepError(null);
+    setSaveError("");
     setAmountDisplay(value);
     writeLastDnAmount(quotation?.customer_id, value);
     setAmountHint(value);
@@ -755,11 +756,13 @@ export function DeliveryNoteFromQuotationForm({
 
   const moveLine = (lineId: string, direction: "up" | "down") => {
     setStepError(null);
+    setSaveError("");
     setLines((current) => moveLineInList(current, lineId, direction));
   };
 
   const updateQuantity = (lineId: string, value: string) => {
     setStepError(null);
+    setSaveError("");
     const nextQty = Number(value);
     setLines((current) =>
       current.map((line) =>
@@ -772,6 +775,7 @@ export function DeliveryNoteFromQuotationForm({
 
   const setQuantityToRemaining = (lineId: string) => {
     setStepError(null);
+    setSaveError("");
     setLines((current) =>
       current.map((line) => {
         if (line.id !== lineId || !line.source) return line;
@@ -783,6 +787,7 @@ export function DeliveryNoteFromQuotationForm({
 
   const fillAllRemaining = () => {
     setStepError(null);
+    setSaveError("");
     setLines((current) =>
       current.map((line) => {
         if (line.isSectionMarker || !line.source) return line;
@@ -794,6 +799,7 @@ export function DeliveryNoteFromQuotationForm({
 
   const clearZeroLines = () => {
     setStepError(null);
+    setSaveError("");
     setLines((current) =>
       current.filter((line) => {
         if (line.isSectionMarker) return true;
@@ -810,6 +816,7 @@ export function DeliveryNoteFromQuotationForm({
 
   const updateLine = (lineId: string, patch: Partial<DeliveryLine>) => {
     setStepError(null);
+    setSaveError("");
     setLines((current) =>
       current.map((line) => (line.id === lineId ? { ...line, ...patch } : line)),
     );
@@ -860,6 +867,7 @@ export function DeliveryNoteFromQuotationForm({
   /** Create a blank item line and return its id — the caller opens the editor modal. */
   const addCustomLine = () => {
     setStepError(null);
+    setSaveError("");
     const line = blankDeliveryLine();
     newLineIdsRef.current.add(line.id);
     setLines((current) => [...current, line]);
@@ -868,6 +876,7 @@ export function DeliveryNoteFromQuotationForm({
 
   const addSectionMarker = () => {
     setStepError(null);
+    setSaveError("");
     const marker = deliverySectionMarker();
     setLines((current) => {
       // Don't stack empty headers — finish the current one first.
@@ -881,6 +890,7 @@ export function DeliveryNoteFromQuotationForm({
   /** Append a blank item at the end of a marker's section, opened in the editor modal. */
   const addItemToSection = (markerId: string) => {
     setStepError(null);
+    setSaveError("");
     const line = blankDeliveryLine();
     newLineIdsRef.current.add(line.id);
     setLines((current) => {
@@ -892,6 +902,7 @@ export function DeliveryNoteFromQuotationForm({
 
   const removeLine = (lineId: string) => {
     setStepError(null);
+    setSaveError("");
     newLineIdsRef.current.delete(lineId);
     setEditingLineId((current) => (current === lineId ? null : current));
     setLines((current) => removeLineFromList(current, lineId));
@@ -900,6 +911,7 @@ export function DeliveryNoteFromQuotationForm({
   /** Close the editor modal — a still-empty new line is discarded. */
   const closeEditor = () => {
     setStepError(null);
+    setSaveError("");
     const id = editingLineId;
     setEditingLineId(null);
     if (!id || !newLineIdsRef.current.has(id)) return;
@@ -1290,6 +1302,7 @@ export function DeliveryNoteFromQuotationForm({
                 onChange={(value) => {
                   setIssueDate(value);
                   setStepError(null);
+                  setSaveError("");
                 }}
                 error={
         stepError && !isValidIsoDate(issueDate) ? stepError : undefined
@@ -1341,7 +1354,7 @@ export function DeliveryNoteFromQuotationForm({
               )}
 
               {!isMobileViewport ? (
-                <div className="rounded-card border border-card-border">
+                <div className="overflow-x-auto rounded-card border border-card-border">
                 <table className="w-full text-body">
                   <thead>
                     <tr className="border-b border-card-border bg-paper-soft/60 text-left text-label text-ink-500">
@@ -1798,6 +1811,7 @@ export function DeliveryNoteFromQuotationForm({
                 hintValue={amountHint}
                 onChange={(value) => {
                   setStepError(null);
+                  setSaveError("");
                   if (amountDisplay === "hidden" && value === "full") {
                     setPendingAmount(value);
                     return;
@@ -1942,7 +1956,10 @@ export function DeliveryNoteFromQuotationForm({
                   <div className="text-label text-ink-500">ข้อมูลเพิ่มเติม</div>
                   <button
                     type="button"
-                    onClick={() => goToStep(3)}
+                    onClick={() => {
+                      setDetailsOpen(true);
+                      goToStep(3);
+                    }}
                     aria-label="แก้ไขข้อมูลเพิ่มเติม"
                     className="min-h-11 rounded-control px-2 py-1 text-label font-medium text-primary-deep hover:bg-primary-soft md:min-h-0"
                   >

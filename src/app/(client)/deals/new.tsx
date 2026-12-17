@@ -3058,7 +3058,10 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                     <div className="text-label text-ink-500">ข้อมูลเพิ่มเติม</div>
                     <button
                       type="button"
-                      onClick={() => goToDnStep(3)}
+                      onClick={() => {
+                        setDnDetailsOpen(true);
+                        goToDnStep(3);
+                      }}
                       aria-label="แก้ไขข้อมูลเพิ่มเติม"
                       className="min-h-11 shrink-0 rounded-control px-2 py-1 text-label font-medium text-primary-deep hover:bg-primary-soft md:min-h-0"
                     >
