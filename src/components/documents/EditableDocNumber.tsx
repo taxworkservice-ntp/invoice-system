@@ -7,6 +7,7 @@ interface EditableDocNumberProps {
   className?: string;
   placeholder?: string;
   autoGenerate?: () => Promise<string>;
+  disabled?: boolean;
 }
 
 export function EditableDocNumber({
@@ -15,6 +16,7 @@ export function EditableDocNumber({
   className = "",
   placeholder = "เลขที่เอกสาร",
   autoGenerate,
+  disabled = false,
 }: EditableDocNumberProps) {
   const { isDevMode } = useDevMode();
   const [generating, setGenerating] = useState(false);
@@ -22,7 +24,7 @@ export function EditableDocNumber({
   if (!isDevMode) return null;
 
   async function handleGenerate() {
-    if (!autoGenerate) return;
+    if (!autoGenerate || disabled) return;
     setGenerating(true);
     try {
       const num = await autoGenerate();
@@ -39,13 +41,14 @@ export function EditableDocNumber({
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
+        disabled={disabled}
         className="w-full rounded-control border border-warning-border bg-warning-soft px-2.5 py-1.5 text-body font-mono text-ink-900 placeholder:text-ink-400 focus:border-warning focus:outline-none focus:ring-1 focus:ring-warning/20"
       />
       {autoGenerate && (
         <button
           type="button"
           onClick={handleGenerate}
-          disabled={generating}
+          disabled={generating || disabled}
           className="shrink-0 rounded-control border border-warning-border bg-warning-soft px-2.5 py-1.5 text-label font-medium text-warning-text hover:bg-warning-soft disabled:opacity-50"
         >
           {generating ? "..." : "สร้างเลขที่"}
@@ -59,12 +62,14 @@ interface EditableDocNumberInlineProps {
   value: string;
   onSave: (newValue: string) => Promise<void>;
   className?: string;
+  disabled?: boolean;
 }
 
 export function EditableDocNumberInline({
   value,
   onSave,
   className = "",
+  disabled = false,
 }: EditableDocNumberInlineProps) {
   const { isDevMode } = useDevMode();
   const [editing, setEditing] = useState(false);
@@ -73,8 +78,10 @@ export function EditableDocNumberInline({
   const [error, setError] = useState("");
 
   if (!isDevMode) return <span className={className}>{value || "-"}</span>;
+  if (disabled) return <span className={className}>{value || "-"}</span>;
 
   async function handleSave() {
+    if (disabled) return;
     if (draft === value || !draft.trim()) {
       setEditing(false);
       return;
