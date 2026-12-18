@@ -1,6 +1,19 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
+/**
+ * Resolve the npm package root for a module id (handles scoped packages and
+ * Windows/POSIX separators). Chunking by exact package keeps React's ecosystem
+ * (react, react-dom, scheduler, lucide-react) in one acyclic chunk; matching
+ * by substring (`id.includes("react")`) accidentally split scheduler out and
+ * pulled react-router's @remix-run/router into `vendor`, creating a
+ * react-vendor <-> vendor import cycle.
+ */
+function packageName(id: string): string | null {
+  const match = id.match(/[\\/]node_modules[\\/]((?:@[^\\/]+[\\/][^\\/]+)|[^\\/]+)/);
+  return match ? match[1].replace(/\\/g, "/") : null;
+}
+
 export default defineConfig({
   base: "/",
   plugins: [react()],
@@ -30,17 +43,35 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (id.includes("node_modules")) {
-            if (id.includes("exceljs")) return "excel-export";
-          if (id.includes("jspdf")) return "pdf";
-          if (id.includes("pdf-lib")) return "pdf-merge";
-          if (id.includes("html2canvas")) return "html-render";
-            if (id.includes("jszip")) return "zip";
-            if (id.includes("@supabase")) return "supabase";
-            if (id.includes("react-router-dom")) return "router";
-            if (id.includes("react-dom") || id.includes("react")) return "react-vendor";
-            return "vendor";
+          const pkg = packageName(id);
+          if (!pkg) return undefined;
+          if (pkg === "exceljs") return "excel-export";
+          if (pkg === "jspdf") return "pdf";
+          if (pkg === "pdf-lib") return "pdf-merge";
+          if (pkg === "html2canvas") return "html-render";
+          if (pkg === "jszip") return "zip";
+          if (pkg === "@supabase/supabase-js" || pkg.startsWith("@supabase/")) return "supabase";
+          if (
+            pkg === "react-router-dom" ||
+            pkg === "react-router" ||
+            pkg === "@remix-run/router"
+          ) {
+            return "router";
           }
+          // React ecosystem in one acyclic chunk (scheduler MUST live here:
+          // react-dom imports it synchronously; when it was in `vendor`, the
+          // dynamic-import boot order initialized react-vendor before vendor
+          // and crashed with `Cannot set properties of undefined
+          // (setting 'unstable_now')`).
+          if (
+            pkg === "react" ||
+            pkg === "react-dom" ||
+            pkg === "scheduler" ||
+            pkg === "lucide-react"
+          ) {
+            return "react-vendor";
+          }
+          return "vendor";
         },
       },
     },
