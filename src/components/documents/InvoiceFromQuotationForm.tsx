@@ -43,10 +43,11 @@ import {
 } from "../../lib/invoiceFromSources";
 import { computeSourceCoverage, type SourceCoverageInvoiceLine } from "../../lib/sourceCoverage";
 import { WHT_RATE_OPTIONS, VAT_DEFAULT } from "../../constants";
-import type { Customer, Document, DocumentLineItem, DocumentStatus, WhtRate } from "../../types";
+import type { Document, DocumentLineItem, WhtRate } from "../../types";
 import { EditableDocNumber } from "./EditableDocNumber";
 import { PoTaskFields } from "./PoTaskFields";
 import {
+  INVOICE_FROM_QUOTATION_WIZARD_ERRORS,
   INVOICE_FROM_QUOTATION_WIZARD_STEPS,
   INVOICE_FROM_QUOTATION_WIZARD_TOTAL_STEPS,
   adjacentInvoiceFromQuotationWizardStep,
@@ -128,18 +129,6 @@ function buildItemSummary(items: DocumentLineItem[]) {
   return items.length > 2 ? `${summary} และอีก ${items.length - 2} รายการ` : summary;
 }
 
-function getQuotationSubtotal(qt: QuotationOption) {
-  const subtotal = Number(qt.subtotal);
-  if (Number.isFinite(subtotal) && subtotal > 0) return subtotal;
-  return qt.line_items.reduce((sum, l) => sum + Number(l.line_total || 0), 0);
-}
-
-function getQuotationTotal(qt: QuotationOption) {
-  const total = Number(qt.total_amount);
-  if (Number.isFinite(total) && total > 0) return total;
-  return getQuotationSubtotal(qt);
-}
-
 export function InvoiceFromQuotationForm() {
   const navigate = useNavigate();
   const docDate = useDocDate();
@@ -149,10 +138,12 @@ export function InvoiceFromQuotationForm() {
   const userId = profile?.id;
   const { clientProfile } = useClientProfile(userId);
   const businessToday = businessTodayString(clientProfile);
-  const todayString = () => businessToday;
   const { customers, loading: customersLoading, addCustomer } = useCustomers(userId);
   const toast = useToast();
   const [selectedCustomerId, setSelectedCustomerId] = useState("");
+  // Mirrors the selected customer id synchronously so async lookups and the
+  // picker can detect a no-op re-select and never leave a loading flag stuck.
+  const selectedCustomerIdRef = useRef("");
   const [customerPickerOpen, setCustomerPickerOpen] = useState(false);
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
@@ -234,7 +225,8 @@ export function InvoiceFromQuotationForm() {
           .eq("status", "sent")
           .maybeSingle();
 
-        if (!cancelled && qt?.customer_id) {
+        if (!cancelled && qt?.customer_id && qt.customer_id !== selectedCustomerIdRef.current) {
+          selectedCustomerIdRef.current = qt.customer_id;
           setLoadingQts(true);
           setSelectedCustomerId(qt.customer_id);
         }
@@ -445,6 +437,17 @@ export function InvoiceFromQuotationForm() {
     () => quotations.filter((doc) => selectedIds.has(doc.id)),
     [quotations, selectedIds],
   );
+
+  // A completed quotation load clears the transient "no sources" error that a
+  // quick future-step click may have produced while the list was still loading.
+  useEffect(() => {
+    if (loadingQts) return;
+    setStepError((current) =>
+      current === INVOICE_FROM_QUOTATION_WIZARD_ERRORS.noSources && selectedQuotations.length > 0
+        ? null
+        : current,
+    );
+  }, [loadingQts, selectedQuotations.length]);
 
   // Flow-down: follow the first selected quotation's PO/task until the user
   // edits the field manually (manual edits survive selection changes).
@@ -1081,6 +1084,9 @@ export function InvoiceFromQuotationForm() {
                       onClose={() => setCustomerPickerOpen(false)}
                       onSelect={(customer) => {
                         clearStepMessages();
+                        if (customer.id === selectedCustomerIdRef.current) return;
+                        selectedCustomerIdRef.current = customer.id;
+                        setLoadingQts(true);
                         setSelectedCustomerId(customer.id);
                       }}
                       onCreate={async (customer) => addCustomer(customer)}

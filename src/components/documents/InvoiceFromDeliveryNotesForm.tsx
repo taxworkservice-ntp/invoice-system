@@ -40,10 +40,11 @@ import {
 } from "../../lib/invoiceFromSources";
 import { computeSourceCoverage, type SourceCoverageInvoiceLine } from "../../lib/sourceCoverage";
 import { WHT_RATE_OPTIONS, VAT_DEFAULT } from "../../constants";
-import type { Customer, Document, DocumentLineItem, DocumentStatus, WhtRate } from "../../types";
+import type { Document, DocumentLineItem, WhtRate } from "../../types";
 import { EditableDocNumber } from "./EditableDocNumber";
 import { PoTaskFields } from "./PoTaskFields";
 import {
+  INVOICE_FROM_DELIVERY_NOTES_WIZARD_ERRORS,
   INVOICE_FROM_DELIVERY_NOTES_WIZARD_STEPS,
   INVOICE_FROM_DELIVERY_NOTES_WIZARD_TOTAL_STEPS,
   adjacentInvoiceFromDeliveryNotesWizardStep,
@@ -121,18 +122,6 @@ function buildItemSummary(items: DocumentLineItem[]) {
   return items.length > 2 ? `${summary} และอีก ${items.length - 2} รายการ` : summary;
 }
 
-function getDeliveryNoteSubtotal(dn: DeliveryNoteOption) {
-  const subtotal = Number(dn.subtotal);
-  if (Number.isFinite(subtotal) && subtotal > 0) return subtotal;
-  return dn.line_items.reduce((sum, l) => sum + Number(l.line_total || 0), 0);
-}
-
-function getDeliveryNoteTotal(dn: DeliveryNoteOption) {
-  const total = Number(dn.total_amount);
-  if (Number.isFinite(total) && total > 0) return total;
-  return getDeliveryNoteSubtotal(dn);
-}
-
 function trimQty(value: number) {
   return String(Number((Number(value) || 0).toFixed(3)));
 }
@@ -170,11 +159,13 @@ export function InvoiceFromDeliveryNotesForm() {
   const businessToday = businessTodayString(clientProfile);
   const { hasFeature } = useWorkspaceFeatures(userId);
   const dnAppendixEnabled = hasFeature("dn_appendix");
-  const todayString = () => businessToday;
   const { customers, loading: customersLoading, addCustomer } = useCustomers(userId);
   const toast = useToast();
 
   const [selectedCustomerId, setSelectedCustomerId] = useState("");
+  // Mirrors the selected customer id synchronously so async lookups and the
+  // picker can detect a no-op re-select and never leave a loading flag stuck.
+  const selectedCustomerIdRef = useRef("");
   const [customerPickerOpen, setCustomerPickerOpen] = useState(false);
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
@@ -268,7 +259,8 @@ export function InvoiceFromDeliveryNotesForm() {
           .eq("status", "sent");
 
         const customerId = dns?.[0]?.customer_id;
-        if (!cancelled && customerId) {
+        if (!cancelled && customerId && customerId !== selectedCustomerIdRef.current) {
+          selectedCustomerIdRef.current = customerId;
           setLoadingDns(true);
           setSelectedCustomerId(customerId);
         }
@@ -501,6 +493,18 @@ export function InvoiceFromDeliveryNotesForm() {
     () => deliveryNotes.filter((doc) => selectedIds.has(doc.id)),
     [deliveryNotes, selectedIds],
   );
+
+  // A completed delivery-note load clears the transient "no sources" error
+  // that a quick future-step click may have produced while the list was loading.
+  useEffect(() => {
+    if (loadingDns) return;
+    setStepError((current) =>
+      current === INVOICE_FROM_DELIVERY_NOTES_WIZARD_ERRORS.noSources &&
+      selectedDeliveryNotes.length > 0
+        ? null
+        : current,
+    );
+  }, [loadingDns, selectedDeliveryNotes.length]);
 
   // Flow-down derivation: first non-empty value among the selected DNs wins
   // (a scratch DN left blank no longer blanks the whole invoice); DNs that
@@ -1273,6 +1277,8 @@ export function InvoiceFromDeliveryNotesForm() {
                       onClose={() => setCustomerPickerOpen(false)}
                       onSelect={(customer) => {
                         clearStepMessages();
+                        if (customer.id === selectedCustomerIdRef.current) return;
+                        selectedCustomerIdRef.current = customer.id;
                         setLoadingDns(true);
                         setSelectedCustomerId(customer.id);
                       }}

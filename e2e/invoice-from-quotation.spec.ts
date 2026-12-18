@@ -73,7 +73,7 @@ test.describe.serial("invoice from quotation journey", () => {
       "ลูกค้าและรอบเอกสาร",
       "เลือกใบเสนอราคา",
       "รายการที่จะออกบิล",
-      "ตัวเลือก",
+      "ตัวเลือกเอกสาร",
       "สรุปและบันทึก",
     ]) {
       await expect(page.getByText(step).first()).toBeVisible();

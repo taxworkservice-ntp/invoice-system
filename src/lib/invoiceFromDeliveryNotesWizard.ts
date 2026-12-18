@@ -24,7 +24,7 @@ export const INVOICE_FROM_DELIVERY_NOTES_WIZARD_STEPS: readonly FormWizardStepMe
     { step: 1, key: "customer", name: "ลูกค้าและรอบเอกสาร" },
     { step: 2, key: "sources", name: "เลือกใบส่งของ" },
     { step: 3, key: "lines", name: "รายการที่จะออกบิล" },
-    { step: 4, key: "options", name: "ตัวเลือก" },
+    { step: 4, key: "options", name: "ตัวเลือกเอกสาร" },
     { step: 5, key: "summary", name: "สรุปและบันทึก" },
   ] as const;
 

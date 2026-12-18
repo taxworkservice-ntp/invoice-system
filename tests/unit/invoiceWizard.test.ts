@@ -50,10 +50,11 @@ describe("invoice-from-quotation wizard helpers", () => {
       "ลูกค้าและรอบเอกสาร",
       "เลือกใบเสนอราคา",
       "รายการที่จะออกบิล",
-      "ตัวเลือก",
+      "ตัวเลือกเอกสาร",
       "สรุปและบันทึก",
     ]);
     expect(invoiceFromQuotationWizardStepLabel(1)).toBe("ขั้นที่ 1 จาก 5 · ลูกค้าและรอบเอกสาร");
+    expect(invoiceFromQuotationWizardStepLabel(4)).toBe("ขั้นที่ 4 จาก 5 · ตัวเลือกเอกสาร");
     expect(invoiceFromQuotationWizardStepLabel(5)).toBe("ขั้นที่ 5 จาก 5 · สรุปและบันทึก");
     expect(invoiceFromQuotationWizardStepMeta(2).key).toBe("sources");
     expect(invoiceFromQuotationWizardStepName(3)).toBe("รายการที่จะออกบิล");
@@ -178,10 +179,11 @@ describe("invoice-from-delivery-notes wizard helpers", () => {
       "ลูกค้าและรอบเอกสาร",
       "เลือกใบส่งของ",
       "รายการที่จะออกบิล",
-      "ตัวเลือก",
+      "ตัวเลือกเอกสาร",
       "สรุปและบันทึก",
     ]);
     expect(invoiceFromDeliveryNotesWizardStepLabel(2)).toBe("ขั้นที่ 2 จาก 5 · เลือกใบส่งของ");
+    expect(invoiceFromDeliveryNotesWizardStepLabel(4)).toBe("ขั้นที่ 4 จาก 5 · ตัวเลือกเอกสาร");
     expect(invoiceFromDeliveryNotesWizardStepLabel(5)).toBe("ขั้นที่ 5 จาก 5 · สรุปและบันทึก");
     expect(invoiceFromDeliveryNotesWizardStepMeta(4).key).toBe("options");
     expect(invoiceFromDeliveryNotesWizardStepName(3)).toBe("รายการที่จะออกบิล");
