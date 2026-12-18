@@ -238,3 +238,68 @@ Follow-up local checks (after review fixes; local network variability noted):
   `maxDuration: 300` takes effect for `api/index.js`.
 - Optional future: separate-download `useDownloadJob` hook test/hook coverage; WHT
   download path still uses its pre-existing raw fetch helper (outside document PDF scope).
+
+## 2026-12-18 — Production blank-page regression after merge (`0a6ede2`) and chunking fix
+
+### Evidence / root cause
+After merging the PDF pipeline into production/main, every route rendered a blank page with
+`TypeError: Cannot set properties of undefined (setting 'unstable_now')` in
+`assets/vendor-*.js` (scheduler IIFE), called from `assets/react-vendor-*.js`.
+Reproduced locally by serving the production `dist/` build and opening any route.
+
+`vite.config.ts` `manualChunks` matched packages by substring
+(`id.includes("react")` / `id.includes("react-dom")`). This split React's ecosystem:
+- `react` / `react-dom` / `react-router` / `lucide-react` -> `react-vendor`
+- `scheduler` (path does not contain `react`) -> `vendor`
+- `@remix-run/router` (dependency of `react-router`) -> `vendor`
+
+Rollup's CommonJS helpers (`globalThis`, `getDefaultExportFromCjs`) were emitted into
+`react-vendor`; the scheduler wrapper in `vendor` imported them and `react-vendor`
+imported scheduler from `vendor`, creating a static `react-vendor <-> vendor` cycle.
+The old `main.tsx` static imports initialized chunks in an order that masked it; the new
+dynamic-import boot initialized `react-vendor` before `vendor` defined the scheduler
+binding, so `react-dom`'s scheduler call crashed on every route.
+
+### Fix
+- `vite.config.ts`: `manualChunks` now resolves the exact npm package root
+  (`packageName(id)`, handles scoped packages and platform separators) instead of substring
+  matching:
+  - `react`, `react-dom`, `scheduler`, `lucide-react` -> `react-vendor` (one acyclic
+    React ecosystem chunk; `scheduler` can no longer fall into `vendor`)
+  - `react-router-dom`, `react-router`, `@remix-run/router` -> `router`
+  - existing feature chunks (`pdf`, `pdf-merge`, `html-render`, `zip`, `supabase`,
+    `excel-export`) unchanged; everything else -> `vendor`
+- `main.tsx` dynamic boot (lean export root vs normal app providers/App) unchanged; lean
+  export path still mounts without AuthProvider/shell and sets readiness marker.
+
+### Production-build verification (local, real `.env.local` values)
+Built `dist/` (`npm run build`) and served it over a static server with an `/api` proxy to
+the local dev API; Playwright (system Chrome, signed-in test workspace) opened each route:
+- `/home`: body 2371 chars, root children 1, **0 pageerrors**, no boot error.
+- `/documents`: body 703 chars, root children 1, **0 pageerrors**.
+- `/deals/new?type=quotation`: body 524 chars, root children 1, **0 pageerrors**.
+- `/documents/<id>/print` (preview): `.print-sheet` count **2**, body 1670 chars,
+  **0 pageerrors**.
+- `/documents/<id>/print?export=pdf&copyTypes=original&interleave=1` (lean export):
+  `.print-sheet` count **1**, `html[data-print-ready="true"]`, `.print-export-stack`
+  `data-print-export="true"`, body 647 chars, **0 pageerrors**.
+- Built chunk import check over `dist/assets/*.js`: **0 static import cycles** across all
+  153 chunks; `react-vendor` has **no static chunk imports** (previously imported
+  `vendor`); `vendor`, `router`, `pdf`, `supabase` only import downstream chunks
+  (`react-vendor`/`vendor`). The remaining `all-edge` cycles are only dynamic lazy-route
+  `import()` edges (e.g. App -> route chunk -> shared App chunk), which existed for the
+  route-splitting design and are not module-initialization cycles.
+- Real local PDF API render against the production build (`DEV_APP_ORIGIN` pointing at
+  the static `dist/` server): cold render 200 `X-PDF-Cache: miss`, valid `%PDF-`
+  23063 bytes, 3910ms (handler render stage 1922ms: extract 1, launch 168, goto 165,
+  selector 1388, assets 10, pdf 30); repeat 200 `X-PDF-Cache: hit`, 784ms, same bytes.
+- Cleaned up: test cache rows deleted, `.local-storage`/`dist` removed, temp verify/static
+  server scripts and dev API/static server processes stopped, no headless Chrome remains.
+
+### Final checks after chunking fix
+- `npx tsc --noEmit -p tsconfig.app.json` / `-p tsconfig.node.json` — clean.
+- `npm run lint` — 0 errors (54 pre-existing warnings); design-system, form-routing,
+  year-era checks pass.
+- `npm run build` — passed (0 static chunk cycles, `react-vendor` imports no other chunk).
+- `npx vitest run tests/unit` — 55 files / 604 tests passed.
+- Commit locally only; no push/merge/deploy/SQL.
