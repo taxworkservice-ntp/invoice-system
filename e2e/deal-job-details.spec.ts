@@ -50,6 +50,12 @@ test.describe("deal form — job details on a line", () => {
 
     try {
       await page.goto(`/deals/new?type=quotation&customer_id=${customerId}`);
+      await expect(page.getByText(`E2E Job Detail Cust ${suffix}`).first()).toBeVisible();
+
+      // Accordion wizard: customer (pre-picked) → date → lines.
+      await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
+      await page.getByRole("button", { name: "วันนี้", exact: true }).click();
+      await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
 
       await page.getByRole("button", { name: "เพิ่มสินค้าหรือบริการ" }).click();
       const editor = page.locator("div.fixed.inset-0");

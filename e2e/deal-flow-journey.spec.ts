@@ -535,8 +535,13 @@ test.describe.serial("deal flow journey · quotation → invoice → paid", () =
 
     await page.goto("/deals/new?type=quotation");
     await pickCustomer(page, customerName);
-    await addLineItem(page, `Journey Item ${stamp}`, "150");
+    // Accordion wizard: customer → date → lines → additional → review.
+    await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
     await pickIssueDate(page);
+    await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
+    await addLineItem(page, `Journey Item ${stamp}`, "150");
+    await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
+    await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
 
     await page
       .locator(".sticky-action")

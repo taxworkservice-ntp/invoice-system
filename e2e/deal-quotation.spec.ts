@@ -17,6 +17,11 @@ test.describe.serial("deal + quotation journey", () => {
     await page.getByPlaceholder("ค้นหาชื่อ รหัส หรือเลขผู้เสียภาษี").fill(name);
     await page.getByText(name).first().click();
 
+    // Accordion wizard: customer → date → lines.
+    await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
+    await page.getByRole("button", { name: "วันนี้", exact: true }).click();
+    await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
+
     // Add a line item: the name and the price live in the shared line
     // editor (components/documents/LineItemEditorModal.tsx).
     await page.getByRole("button", { name: "เพิ่มสินค้าหรือบริการ" }).click();
@@ -29,8 +34,12 @@ test.describe.serial("deal + quotation journey", () => {
     await editor.getByRole("button", { name: "บันทึก", exact: true }).click();
     await expect(editor).toBeHidden();
 
+    // Lines → additional → review, then save from the sticky footer.
+    await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
+    await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
+
     // Confirm modal "ยืนยันการบันทึก" appears first; save inside it.
-    // Scope to the sticky action bar so the rail step button never matches.
+    // Scope to the sticky action bar so the step header button never matches.
     await page
       .locator(".sticky-action")
       .getByRole("button", { name: "ตรวจสอบและบันทึก", exact: true })
@@ -94,12 +103,11 @@ test.describe.serial("deal + quotation journey", () => {
     await page.getByRole("button", { name: "แก้ไขฉบับร่าง" }).click();
 
     // Edit form opens prefilled (title + item name present).
-    await expect(page.getByText("แก้ไขร่างใบเสนอราคา")).toBeVisible();
-    await page.waitForFunction(() =>
-      Array.from(document.querySelectorAll<HTMLInputElement>("input")).some(
-        (el) => el.value === "E2E Edit Item",
-      ),
-    );
+    await expect(page.getByText("แก้ไขร่างใบเสนอราคา").first()).toBeVisible();
+    // Accordion wizard: customer → date (both valid from the draft) → lines.
+    await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
+    await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
+    await expect(page.getByText("E2E Edit Item").first()).toBeVisible();
     // The price is edited in the shared line editor.
     await page.getByRole("button", { name: "แก้ไขรายการนี้" }).click();
     const editor = page.locator("div.fixed.inset-0").filter({
@@ -111,6 +119,9 @@ test.describe.serial("deal + quotation journey", () => {
     await editor.getByRole("button", { name: "บันทึก", exact: true }).click();
     await expect(editor).toBeHidden();
 
+    // Lines → additional → review, then save the draft.
+    await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
+    await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
     await page.getByRole("button", { name: "บันทึกร่าง", exact: true }).click();
     const confirmModal = page.locator("div.fixed.inset-0").filter({
       has: page.getByRole("heading", { name: "ยืนยันการบันทึก" }),

@@ -136,6 +136,11 @@ test.describe.serial("field locators · the fields the journeys type into", () =
     await page.getByPlaceholder("ค้นหาชื่อ รหัส หรือเลขผู้เสียภาษี").fill(customerName);
     await page.getByText(customerName).first().click();
 
+    // Accordion wizard: customer → date → lines.
+    await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
+    await page.getByRole("button", { name: "วันนี้", exact: true }).click();
+    await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
+
     await page.getByRole("button", { name: "เพิ่มสินค้าหรือบริการ" }).click();
     const editor = modal(page, "เพิ่มรายการ");
     await expect(editor).toBeVisible();

@@ -40,7 +40,11 @@ test.describe("numeric inputs — comma grouping", () => {
 
     try {
       await page.goto(`/deals/new?type=quotation&customer_id=${customerId}`);
-      await page.getByRole("button", { name: "วันนี้" }).click();
+      await expect(page.getByText(`E2E Comma Cust ${suffix}`).first()).toBeVisible();
+      // Accordion wizard: customer (pre-picked) → date → lines.
+      await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
+      await page.getByRole("button", { name: "วันนี้", exact: true }).click();
+      await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
 
       await page.getByRole("button", { name: "เพิ่มสินค้าหรือบริการ" }).click();
       const editor = page.locator("div.fixed.inset-0");
@@ -86,6 +90,9 @@ test.describe("numeric inputs — comma grouping", () => {
       await editor.getByRole("button", { name: "บันทึก", exact: true }).click();
       await expect(editor).toHaveCount(0);
 
+      // Lines → additional → review, then save from the sticky footer.
+      await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
+      await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
       await page
         .locator(".sticky-action")
         .getByRole("button", { name: "ตรวจสอบและบันทึก", exact: true })
