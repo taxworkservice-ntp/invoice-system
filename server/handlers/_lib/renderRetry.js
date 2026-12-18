@@ -11,11 +11,17 @@ const TRANSIENT_RENDER_PATTERNS = [
   /Session closed/i,
   /net::ERR_CONNECTION_RESET/i,
   /socket hang up/i,
+  // Instance-level launch failures: retry once with a fresh browser while
+  // budget remains. Launch options/extraction stay memoized across the reset.
+  /Chromium launch timed out/i,
+  /Chromium browser is not connected/i,
 ];
 
 const NON_RETRYABLE_CODES = new Set([
   "RENDER_QUEUE_SATURATED",
+  "RENDER_QUEUE_SKIPPED",
   "RENDER_DEADLINE_EXCEEDED",
+  "RENDER_HARD_DEADLINE",
 ]);
 
 export function isTransientRenderError(error) {
@@ -29,8 +35,9 @@ export function isTransientRenderError(error) {
 
 /**
  * Decide whether a failed render attempt should be retried once.
- * Only the first attempt is retried, only for transient browser/page failures,
- * and only when enough budget remains for a fresh attempt to be worthwhile.
+ * Only the first attempt is retried, only for transient browser/page/launch
+ * failures, and only when enough budget remains for a fresh attempt to be
+ * worthwhile.
  */
 export function shouldRetryRender({
   error,
@@ -47,6 +54,34 @@ export function shouldRetryRender({
 
 export function remainingMs(deadline, now = Date.now()) {
   return Math.max(0, deadline - now);
+}
+
+export class RenderHardDeadlineError extends Error {
+  constructor() {
+    super("PDF render exceeded the hard render deadline.");
+    this.name = "RenderDeadlineError";
+    this.code = "RENDER_HARD_DEADLINE";
+  }
+}
+
+/**
+ * Hard wall around a whole render attempt/retry loop: no unbounded Playwright
+ * await inside it can keep the serial queue slot occupied past the deadline.
+ * Attaches a catch to the raced promise so a late rejection after the timeout
+ * wins can never surface as an unhandled rejection.
+ */
+export function raceHardDeadline(promise, deadline, now = Date.now()) {
+  const remaining = deadline - now;
+  if (remaining <= 0) {
+    Promise.resolve(promise).catch(() => undefined);
+    return Promise.reject(new RenderHardDeadlineError());
+  }
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new RenderHardDeadlineError()), remaining);
+  });
+  Promise.resolve(promise).catch(() => undefined);
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
 /**

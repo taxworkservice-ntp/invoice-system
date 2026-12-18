@@ -8,6 +8,15 @@ import { getPrintBatches } from "../../lib/printBatches";
 
 const READY_ASSET_CAP_MS = 5000;
 
+function waitForFonts(capMs: number): Promise<void> {
+  const ready = document.fonts?.ready;
+  if (!ready) return Promise.resolve();
+  return Promise.race([
+    ready.then(() => undefined),
+    new Promise<void>((resolve) => setTimeout(resolve, capMs)),
+  ]);
+}
+
 function waitForPendingImages(capMs: number): Promise<void> {
   const pending = Array.from(document.images).filter((img) => !img.complete);
   if (pending.length === 0) return Promise.resolve();
@@ -69,8 +78,12 @@ export function PrintExportDocument({
 
     const markReady = async () => {
       try {
-        if (document.fonts?.ready) await document.fonts.ready;
-        await waitForPendingImages(READY_ASSET_CAP_MS);
+        // Bound both assets so a never-settling font/image can still mark
+        // readiness (the handler also has its own deadline guard).
+        await Promise.all([
+          waitForFonts(READY_ASSET_CAP_MS),
+          waitForPendingImages(READY_ASSET_CAP_MS),
+        ]);
         await new Promise<void>((resolve) =>
           requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
         );
@@ -90,7 +103,7 @@ export function PrintExportDocument({
   }, [data]);
 
   return (
-    <div className="print-export-stack">
+    <div className="print-export-stack" data-print-export="true">
       <PrintErrorBoundary
         onError={(err) => {
           // The PDF renderer collects console errors into its render log, so

@@ -10,7 +10,9 @@
  * message (timeout) or stay quiet (user canceled).
  */
 
-export const PDF_REQUEST_TIMEOUT_MS = 140_000;
+// Above worst-case server response (120s render budget from request start +
+// 10s bounded backfill = ~130s) and below the 300s platform maxDuration.
+export const PDF_REQUEST_TIMEOUT_MS = 160_000;
 
 export class PdfRequestTimeoutError extends Error {
   timeoutMs: number;

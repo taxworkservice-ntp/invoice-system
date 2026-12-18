@@ -146,14 +146,16 @@ export function warmPdfCache(
 }
 
 /**
- * Warm every variant a newly finalized document is likely to be downloaded as:
- * original, copy, and the default combined file (original-first, interleaved).
- * The server serializes the renders per instance.
+ * Warm the two single-copy variants a newly finalized document is most likely
+ * to be downloaded as. The combined two-copy variant is warm-on-preview (the
+ * print preview selects its exact copy order + interleave) rather than eager
+ * here: keeping finalize to two low-priority jobs avoids filling the render
+ * queue with warm work ahead of real downloads. Server-side warm renders are
+ * low priority and skipped when a real download is active/waiting.
  */
 export function warmPdfAfterFinalize(documentId: string | null | undefined): void {
   warmPdfVariants(documentId, [
     { copyTypes: ["original"], interleave: 1 },
     { copyTypes: ["copy"], interleave: 1 },
-    { copyTypes: ["original", "copy"], interleave: 1 },
   ]);
 }

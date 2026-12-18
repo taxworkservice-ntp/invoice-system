@@ -3,12 +3,15 @@ import {
   createSerialQueue,
   RenderDeadlineError,
   RenderQueueSaturatedError,
+  RenderQueueSkippedError,
 } from "../../server/handlers/_lib/renderQueue.js";
-import { createSingleFlight } from "../../server/handlers/_lib/singleFlight.js";
+import { createSingleFlight, renderFlightKey } from "../../server/handlers/_lib/singleFlight.js";
 import {
   boundedTimeout,
   isTransientRenderError,
+  raceHardDeadline,
   remainingMs,
+  RenderHardDeadlineError,
   shouldRetryRender,
 } from "../../server/handlers/_lib/renderRetry.js";
 import { mergeChromiumArgs } from "../../server/handlers/_lib/chromium.js";
@@ -46,7 +49,13 @@ describe("render queue", () => {
     const first = queue.run(runTask("a", gate1.promise));
     const second = queue.run(runTask("b"));
     const third = queue.run(runTask("c"));
-    expect(queue.stats()).toEqual({ active: true, pending: 2, maxPending: 2 });
+    expect(queue.stats()).toEqual({
+      active: true,
+      activePriority: "normal",
+      pending: 2,
+      pendingLow: 0,
+      maxPending: 2,
+    });
     await Promise.resolve();
     expect(order).toEqual(["start:a"]);
 
@@ -88,6 +97,61 @@ describe("render queue", () => {
     await expect(first).rejects.toThrow("boom");
     await expect(second).resolves.toBe("ok");
   });
+
+  it("skips low-priority warm work when real work is active or waiting", async () => {
+    const queue = createSerialQueue({ maxPending: 1, maxPendingLow: 1 });
+    const gate = deferred<void>();
+    const normal = queue.run(async () => {
+      await gate.promise;
+      return "download";
+    });
+    await expect(queue.run(async () => "warm", { priority: "low" })).rejects.toBeInstanceOf(
+      RenderQueueSkippedError,
+    );
+    gate.resolve();
+    await expect(normal).resolves.toBe("download");
+  });
+
+  it("runs real work before queued warm work and never counts warm waiters against normal capacity", async () => {
+    const queue = createSerialQueue({ maxPending: 1, maxPendingLow: 1 });
+    const gate = deferred<void>();
+    const order: string[] = [];
+
+    // One active warm job, one queued warm job.
+    const warmActive = queue.run(async () => {
+      order.push("warm-active");
+      await gate.promise;
+      return "warm-active";
+    }, { priority: "low" });
+    const warmQueued = queue.run(async () => {
+      order.push("warm-queued");
+      return "warm-queued";
+    }, { priority: "low" });
+    // A second low job while active low + one pending low is skipped.
+    await expect(
+      queue.run(async () => "warm-skip", { priority: "low" }),
+    ).rejects.toBeInstanceOf(RenderQueueSkippedError);
+
+    // A real download arrives while warm is active; it queues in normal slots
+    // (not blocked by the low waiter) and runs before the queued warm job.
+    const normal = queue.run(async () => {
+      order.push("download");
+      return "download";
+    });
+    // Normal capacity is independent of pendingLow: one normal pending is full,
+    // a second normal would get saturated, but the first was not rejected.
+    await expect(queue.run(async () => "download2")).rejects.toBeInstanceOf(
+      RenderQueueSaturatedError,
+    );
+
+    gate.resolve();
+    await expect(Promise.all([warmActive, warmQueued, normal])).resolves.toEqual([
+      "warm-active",
+      "warm-queued",
+      "download",
+    ]);
+    expect(order).toEqual(["warm-active", "download", "warm-queued"]);
+  });
 });
 
 describe("single flight", () => {
@@ -124,6 +188,31 @@ describe("single flight", () => {
     expect(flights.has("key")).toBe(false);
     await expect(flights.run("key", async () => "ok")).resolves.toBe("ok");
   });
+
+  it("keys render flights by cache key + document render version (B1)", async () => {
+    const cacheKey = "pdfs/u/doc/original-v5-abc.pdf";
+    const v1 = renderFlightKey(cacheKey, "2026-12-18T10:00:00.000000+00:00");
+    const v1Again = renderFlightKey(cacheKey, "2026-12-18T10:00:00.000000+00:00");
+    const v2 = renderFlightKey(cacheKey, "2026-12-18T10:00:05.123456+00:00");
+
+    expect(v1).toBe(v1Again);
+    expect(v1).not.toBe(v2);
+
+    const flights = createSingleFlight();
+    const gate1 = deferred<string>();
+    const gate2 = deferred<string>();
+    const a = flights.run(v1, () => gate1.promise);
+    const b = flights.run(v1Again, () => gate2.promise);
+    expect(a).toBe(b);
+
+    const postEdit = flights.run(v2, () => gate2.promise);
+    expect(postEdit).not.toBe(a);
+
+    gate1.resolve("pre-edit");
+    gate2.resolve("post-edit");
+    expect(await a).toBe("pre-edit");
+    expect(await postEdit).toBe("post-edit");
+  });
 });
 
 describe("render retry + deadlines", () => {
@@ -134,6 +223,9 @@ describe("render retry + deadlines", () => {
     expect(isTransientRenderError(new Error("Target closed"))).toBe(true);
     expect(isTransientRenderError(new Error("browser has disconnected"))).toBe(true);
     expect(isTransientRenderError(new Error("Page crashed!"))).toBe(true);
+    expect(isTransientRenderError(new Error("Chromium launch timed out"))).toBe(true);
+    expect(isTransientRenderError(new Error("Chromium browser is not connected"))).toBe(true);
+    expect(isTransientRenderError({ code: "RENDER_QUEUE_SKIPPED", message: "busy" })).toBe(false);
     expect(isTransientRenderError(new Error("PDF render failed (stage=selector)"))).toBe(false);
     expect(isTransientRenderError({ code: "RENDER_QUEUE_SATURATED", message: "Target closed" })).toBe(
       false,
@@ -184,6 +276,17 @@ describe("render retry + deadlines", () => {
     expect(boundedTimeout(30_000, 60_000, 50_000)).toBe(10_000);
     expect(boundedTimeout(30_000, 40_000, 50_000)).toBe(0);
     expect(remainingMs(40_000, 50_000)).toBe(0);
+  });
+
+  it("races a wedged render against the hard deadline", async () => {
+    const hung = new Promise(() => undefined);
+    await expect(raceHardDeadline(hung, Date.now() + 20)).rejects.toBeInstanceOf(
+      RenderHardDeadlineError,
+    );
+    await expect(raceHardDeadline(hung, Date.now() - 1)).rejects.toMatchObject({
+      code: "RENDER_HARD_DEADLINE",
+    });
+    await expect(raceHardDeadline(Promise.resolve("ok"), Date.now() + 5000)).resolves.toBe("ok");
   });
 
   it("merges serverless flags into chromium args without duplicates", () => {

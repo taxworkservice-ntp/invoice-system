@@ -521,10 +521,20 @@ export default function DocumentPrintPreviewPage() {
       let originalBlob: Blob;
       let copyBlob: Blob;
       try {
-        [originalBlob, copyBlob] = await Promise.all([
+        const settled = await Promise.allSettled([
           fetchCopy("original"),
           fetchCopy("copy"),
         ]);
+        const errors = settled
+          .filter((r): r is PromiseRejectedResult => r.status === "rejected")
+          .map((r) => r.reason);
+        if (errors.length > 0) {
+          // Prefer the specific failure (timeout/HTTP error) over the sibling's
+          // AbortError caused by pair.abort().
+          throw errors.find((error) => !isAbortError(error)) ?? errors[0];
+        }
+        originalBlob = (settled[0] as PromiseFulfilledResult<Blob>).value;
+        copyBlob = (settled[1] as PromiseFulfilledResult<Blob>).value;
       } finally {
         signal.removeEventListener("abort", onAbort);
       }

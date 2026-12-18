@@ -114,20 +114,14 @@ describe("warmPdfCache", () => {
     expect(mockApiFetch).toHaveBeenCalledTimes(3);
   });
 
-  it("warms original + copy + default combined variant after finalize", async () => {
+  it("warms original + copy after finalize (combined is warm-on-preview)", async () => {
     warmPdfAfterFinalize("doc-7");
     await flush();
-    expect(mockApiFetch).toHaveBeenCalledTimes(3);
-    const bodies = [0, 1, 2].map(warmBody);
+    expect(mockApiFetch).toHaveBeenCalledTimes(2);
+    const bodies = [0, 1].map(warmBody);
     expect(bodies).toEqual([
       { copyTypes: ["original"], interleave: 1, layoutVersion: PRINT_LAYOUT_VERSION, warm: true },
       { copyTypes: ["copy"], interleave: 1, layoutVersion: PRINT_LAYOUT_VERSION, warm: true },
-      {
-        copyTypes: ["original", "copy"],
-        interleave: 1,
-        layoutVersion: PRINT_LAYOUT_VERSION,
-        warm: true,
-      },
     ]);
   });
 

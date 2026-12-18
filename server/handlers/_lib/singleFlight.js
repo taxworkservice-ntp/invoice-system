@@ -30,3 +30,16 @@ export function createSingleFlight() {
 
   return { run, has, size };
 }
+
+/**
+ * Flight key for a PDF render: the cache path (document + variant + signature)
+ * PLUS the document's render version. Two requests for the same cache key but
+ * different `render_updated_at` content versions must never share an in-flight
+ * render (a post-edit request would otherwise receive pre-edit bytes). The R2 /
+ * `files` cache key itself stays versionless and is still guarded by the
+ * freshness check + backfill race guard.
+ */
+export function renderFlightKey(cacheKey, renderUpdatedAt) {
+  const version = renderUpdatedAt == null ? "unknown" : String(renderUpdatedAt);
+  return `${cacheKey}@${version}`;
+}
