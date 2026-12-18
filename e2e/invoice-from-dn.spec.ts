@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { api } from "./helpers/env";
 import {
   createCustomer,
@@ -10,6 +10,13 @@ import {
   today,
   uid,
 } from "./helpers/data";
+
+/** Accordion wizard: click ถัดไป through the steps until the final step. */
+async function advanceWizard(page: Page, clicks: number) {
+  for (let index = 0; index < clicks; index += 1) {
+    await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
+  }
+}
 
 test.describe.serial("invoice from delivery notes — both modes + guard", () => {
   let dealId: string;
@@ -86,8 +93,11 @@ test.describe.serial("invoice from delivery notes — both modes + guard", () =>
       .eq("doc_number", dnNumber)
       .single();
     await page.goto(`/documents/new?type=invoice_from_delivery_notes&dnId=${dn!.id}`);
+    // Accordion wizard: step 1 (customer) → step 2 (delivery note) → step 3 (lines).
+    await advanceWizard(page, 2);
     await expect(page.getByText(`ใบส่งของ ${dnNumber}`)).toBeVisible();
 
+    await advanceWizard(page, 2);
     await page.getByRole("button", { name: "ตรวจสอบและสร้างใบแจ้งหนี้" }).click();
     const dialog = page.getByRole("dialog", { name: "ยืนยันสร้างใบแจ้งหนี้" });
     await expect(dialog).toBeVisible();
@@ -133,6 +143,7 @@ test.describe.serial("invoice from delivery notes — both modes + guard", () =>
     ]);
 
     await page.goto(`/documents/new?type=invoice_from_delivery_notes&dnId=${refDn.id}`);
+    await advanceWizard(page, 4);
     await page.getByRole("button", { name: "ตรวจสอบและสร้างใบแจ้งหนี้" }).click();
     const dialog = page.getByRole("dialog", { name: "ยืนยันสร้างใบแจ้งหนี้" });
     await dialog.getByText("อ้างอิงใบส่งของ", { exact: true }).click();
@@ -169,8 +180,11 @@ test.describe.serial("invoice from delivery notes — both modes + guard", () =>
       .eq("doc_number", dnNumber)
       .single();
     await page.goto(`/documents/new?type=invoice_from_delivery_notes&dnId=${dn!.id}`);
+    // Accordion wizard: step 1 (customer) → step 2 (delivery note) → step 3 (lines).
+    await advanceWizard(page, 2);
     await expect(page.getByPlaceholder("+ รายละเอียด / สเปค").first()).toBeVisible();
 
+    await advanceWizard(page, 2);
     await page.getByRole("button", { name: "ตรวจสอบและสร้างใบแจ้งหนี้" }).click();
     const dialog = page.getByRole("dialog", { name: "ยืนยันสร้างใบแจ้งหนี้" });
     await expect(dialog.getByRole("radio", { name: /รายละเอียดสินค้า/ })).toBeChecked();
@@ -205,9 +219,12 @@ test.describe.serial("invoice from delivery notes — both modes + guard", () =>
     ]);
 
     await page.goto(`/documents/new?type=invoice_from_delivery_notes&dnId=${partialDn.id}`);
+    // Accordion wizard: step 1 (customer) → step 2 (delivery note) → step 3 (lines).
+    await advanceWizard(page, 2);
     const qty = page.locator('input[inputmode="decimal"]').first();
     await qty.fill("3");
     await qty.blur();
+    await advanceWizard(page, 2);
     await page.getByRole("button", { name: "ตรวจสอบและสร้างใบแจ้งหนี้" }).click();
 
     const dialog = page.getByRole("dialog", { name: "ยืนยันสร้างใบแจ้งหนี้" });
@@ -230,6 +247,8 @@ test.describe.serial("invoice from delivery notes — both modes + guard", () =>
       .eq("doc_number", dnNumber)
       .single();
     await page.goto(`/documents/new?type=invoice_from_delivery_notes&dnId=${dn!.id}`);
+    // Accordion wizard: step 1 (customer) → step 2 (delivery note) → step 3 (lines).
+    await advanceWizard(page, 2);
     // The grid quantity is a numeric text field (inputMode="decimal"),
     // and it clamps to the remaining delivered quantity (5) —
     // over-billing cannot be submitted from the UI.
@@ -238,6 +257,7 @@ test.describe.serial("invoice from delivery notes — both modes + guard", () =>
     await qty.blur();
     await expect(qty).toHaveValue("5");
 
+    await advanceWizard(page, 2);
     await page.getByRole("button", { name: "ตรวจสอบและสร้างใบแจ้งหนี้" }).click();
     const dialog = page.getByRole("dialog", { name: "ยืนยันสร้างใบแจ้งหนี้" });
     await expect(dialog).toBeVisible();

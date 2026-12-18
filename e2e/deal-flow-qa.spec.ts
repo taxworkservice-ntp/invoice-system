@@ -160,6 +160,10 @@ test.describe.serial("deal QA · create → send → convert", () => {
     await page.getByRole("button", { name: "ออกใบแจ้งหนี้ต่อ" }).click();
     await page.waitForURL(/\/documents\/new\?type=invoice_from_quotation/);
     await expect(page.getByText("ลูกค้าและรอบเอกสาร").first()).toBeVisible();
+    // Accordion wizard: step 1 → step 2 (quotation) → step 3 (lines) → step 4 → step 5.
+    for (let index = 0; index < 4; index += 1) {
+      await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
+    }
 
     await page.getByRole("button", { name: "ตรวจสอบและสร้างใบแจ้งหนี้" }).click();
     await page
