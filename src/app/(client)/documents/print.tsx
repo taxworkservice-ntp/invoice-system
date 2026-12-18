@@ -10,42 +10,26 @@ import { PrintDocument } from "../../../components/print/PrintDocument";
 import type { CopyType } from "../../../components/print/PrintDocument";
 import { PrintDocumentClassicV2 } from "../../../components/print/PrintDocumentClassicV2";
 import { PrintErrorBoundary } from "../../../components/print/PrintErrorBoundary";
-import { PrintAppendix } from "../../../components/print/PrintAppendix";
+import { PrintExportDocument } from "../../../components/print/PrintExportDocument";
 import { getPrintDocumentData, type PrintDocumentData } from "../../../lib/print";
-import {
-  applyAppendixToData,
-  isDnHeaderRow,
-  type PrintAppendixData,
-} from "../../../lib/print";
-import { getDnVarianceParts } from "../../../lib/dnVariance";
-import { isDnMarkerLine } from "../../../lib/print";
-import { buildDnBlocks, buildDnSectionPlan, buildDnSoHeaderPlan, dnHeaderLabel, getDnSoHeaderText, planDnRows } from "../../../lib/dnGroups";
+import { getPrintBatches } from "../../../lib/printBatches";
 import { apiFetchBlob } from "../../../lib/api";
 import { buildZipBlob, safeZipSegment } from "../../../lib/download/zip";
+import { saveBlobToDevice } from "../../../lib/download/browserDownload";
 import {
   documentPdfFilename,
   documentZipFilename,
   type DocumentCopyVariant,
 } from "../../../lib/download/filename";
-import { warmPdfCache } from "../../../lib/pdfWarm";
-import { useToast } from "../../../hooks/useToast";
-import { CLASSIC_V2_TYPE_GLOBAL_KEY, DOCUMENT_FONT_SCALE_DEFAULT, CLASSIC_V2_CHEQUE_STRIP_RESERVE_MM, CLASSIC_V2_META_ROW_RESERVE_MM, CLASSIC_V2_HIDE_EN_META_ROW_MM, CLASSIC_V2_HIDE_EN_THEAD_MM, CLASSIC_V2_HIDE_EN_SIG_MM, CLASSIC_V2_COMPACT_SIG_MM, CLASSIC_V2_COMPACT_DN_BONUS_MM, CLASSIC_V2_SIG_STRIP_MM, PRINT_LAYOUT_VERSION, PRINT_SHEET_HEIGHT_PX, getClassicV2FontScaleMult, getClassicV2EffectiveFontScaleMult, getClassicV2EffectiveSectionScaleMult } from "../../../constants";
-import { useWorkspaceFeatures } from "../../../hooks/useAuth";
-import { paginateRows, type GenericPageBatch } from "../../../lib/pagination";
-import { resolveYearEra } from "../../../lib/yearEra";
-import type { ClassicV2FontScales } from "../../../lib/pagination";
+import { warmPdfCache, warmPdfVariant } from "../../../lib/pdfWarm";
 import {
-  estimateClassicV2FullRowHeight,
-  estimateLineItemHeight,
-  estimateSummaryRowHeight,
-} from "../../../lib/printRowHeight";
-import type {
-  BillingNoteInvoice,
-  DocumentLineItem,
-  ReceiptInvoice,
-} from "../../../types";
-
-import { supabase } from "../../../lib/supabase";
+  isAbortError,
+  pdfRequestErrorMessage,
+  withPdfRequestSignal,
+} from "../../../lib/pdfRequest";
+import { useToast } from "../../../hooks/useToast";
+import { PRINT_LAYOUT_VERSION, PRINT_SHEET_HEIGHT_PX } from "../../../constants";
+import { useWorkspaceFeatures } from "../../../hooks/useAuth";
 
 type CopyOrder = "original-first" | "copy-first";
 
@@ -102,269 +86,6 @@ function InlineControl({
       {children}
     </div>
   );
-}
-
-type PrintBatch =
-  | { kind: "line_items"; batch: GenericPageBatch<DocumentLineItem> }
-  | { kind: "billing_invoices"; batch: GenericPageBatch<BillingNoteInvoice> }
-  | { kind: "receipt_invoices"; batch: GenericPageBatch<ReceiptInvoice> };
-
-function getPrintBatches(data: PrintDocumentData, blankForm = false, dnAppendix = data.document.dn_appendix): PrintBatch[] {
-  const { filteredLineItems } = applyAppendixToData({ ...data, document: { ...data.document, dn_appendix: dnAppendix } });
-  const isClassicV2 = data.template === "classic_v2";
-  const sectionScales = data.clientProfile.pdf_section_font_scales ?? data.clientProfile.classic_v2_section_font_scales;
-  const typeFontScales = (data.clientProfile.pdf_type_font_scales ?? data.clientProfile.classic_v2_type_font_scales)?.[data.document.doc_type];
-  // An explicit per-document override applies to the whole document (all
-  // sections) — it beats type and workspace scales.
-  const docOverrideMult =
-    data.document.print_font_scale && data.document.print_font_scale !== DOCUMENT_FONT_SCALE_DEFAULT
-      ? getClassicV2FontScaleMult(data.document.print_font_scale)
-      : null;
-  // Shared font scales apply to both HTML templates (Modern + Classic V2); the
-  // Modern-only extras below (space bonus, cheque strip, per-page strip,
-  // continuation-full-header) stay gated on isClassicV2.
-  const globalScale = docOverrideMult ?? getClassicV2EffectiveFontScaleMult(
-    data.document.print_font_scale,
-    typeFontScales?.[CLASSIC_V2_TYPE_GLOBAL_KEY],
-    data.clientProfile.pdf_font_scale ?? data.clientProfile.classic_v2_font_scale,
-  );
-  const itemsScale = docOverrideMult ?? getClassicV2EffectiveSectionScaleMult("items", typeFontScales, sectionScales, globalScale);
-  const numScale = docOverrideMult ?? getClassicV2EffectiveSectionScaleMult("num", typeFontScales, sectionScales, globalScale);
-  const headerScale = docOverrideMult ?? getClassicV2EffectiveSectionScaleMult("header", typeFontScales, sectionScales, globalScale);
-  const termsScale = docOverrideMult ?? getClassicV2EffectiveSectionScaleMult("terms", typeFontScales, sectionScales, globalScale);
-  // Budgets account for every fixed page block; row-text estimates use the
-  // description (items) + numeric column scales. Sub-slots (company/title/
-  // info/net/payment) ride along so the paginator can reserve using the
-  // tallest sub-scale of each fixed block.
-  const budgetScales: number | ClassicV2FontScales = docOverrideMult ?? {
-    header: headerScale,
-    header_company: getClassicV2EffectiveSectionScaleMult("header_company", typeFontScales, sectionScales, globalScale),
-    header_title: getClassicV2EffectiveSectionScaleMult("header_title", typeFontScales, sectionScales, globalScale),
-    header_info: getClassicV2EffectiveSectionScaleMult("header_info", typeFontScales, sectionScales, globalScale),
-    items: itemsScale,
-    num: numScale,
-    thead: getClassicV2EffectiveSectionScaleMult("thead", typeFontScales, sectionScales, globalScale),
-    totals: getClassicV2EffectiveSectionScaleMult("totals", typeFontScales, sectionScales, globalScale),
-    totals_net: getClassicV2EffectiveSectionScaleMult("totals_net", typeFontScales, sectionScales, globalScale),
-    payment: getClassicV2EffectiveSectionScaleMult("payment", typeFontScales, sectionScales, globalScale),
-    terms: termsScale,
-    footer: getClassicV2EffectiveSectionScaleMult("footer", typeFontScales, sectionScales, globalScale),
-  };
-  // Billing notes carry the slim cheque-date row (CLASSIC_V2_CHEQUE_STRIP_RESERVE_MM) — reserved
-  // from every page budget so rows never clip under it. Optional meta rows
-  // (ชื่อโครงการ / PO NO.) grow the info band the same way — reserve their
-  // measured height so dense pages never overflow A4. With ซ่อนป้ายภาษาอังกฤษ
-  // the meta rows render shorter, so their reserve shrinks accordingly.
-  const hideEn = isClassicV2 && data.clientProfile.classic_v2_hide_english_labels === true;
-  const compactSig = isClassicV2 && data.clientProfile.classic_v2_compact_signature === true;
-  // Opt-in compact delivery-note spacing (no font change) — mirrors the CSS
-  // class and the compactDn row metrics; DN-only.
-  const compactDn =
-    isClassicV2 &&
-    data.clientProfile.classic_v2_compact_dn === true;
-  // The column rules run through the merged band rows: the band text and the
-  // project heading sit in the description column (and wrap there).
-  const columnRulesContinuous =
-    isClassicV2 && data.clientProfile.classic_v2_column_rules_continuous === true;
-  // The band label carries the DN ref with the workspace's year era — the
-  // same text the renderer prints, so the model charges the same lines.
-  const printEra = resolveYearEra(data.clientProfile);
-  const metaRowReserveMm = hideEn
-    ? CLASSIC_V2_META_ROW_RESERVE_MM - CLASSIC_V2_HIDE_EN_META_ROW_MM
-    : CLASSIC_V2_META_ROW_RESERVE_MM;
-  // The strip only prints while the billing note is unpaid — paid notes get
-  // the space back (matches PrintDocumentClassicV2's render condition).
-  const extraReserveMm = (isClassicV2 && data.document.doc_type === "billing_note" && data.document.status !== "paid"
-    ? CLASSIC_V2_CHEQUE_STRIP_RESERVE_MM
-    : 0) + (isClassicV2
-    ? (data.document.customer_po_number ? metaRowReserveMm : 0) * headerScale
-    : 0);
-  // Classic V2 draws two full-width rows inside the items table: the project
-  // heading as its first row (first page only) and the document note as its
-  // last (a footer-page row, like the totals block). Both occupy real height,
-  // so both are reserved — the note through extraReserveMm (first + last
-  // pages), the heading through firstPageReserveMm (single + multi-page first).
-  const totalsScale = docOverrideMult ?? getClassicV2EffectiveSectionScaleMult("totals", typeFontScales, sectionScales, globalScale);
-  const noteRowMm = isClassicV2
-    ? estimateClassicV2FullRowHeight(data.document.note, {
-        // "บันทึก (NOTE): " shares the note's first line.
-        labelChars: 15,
-        fontScale: totalsScale,
-      })
-    : 0;
-  const projectRowMm = isClassicV2
-    ? estimateClassicV2FullRowHeight(data.document.task_name, {
-        fontScale: itemsScale,
-        narrowColumn: columnRulesContinuous,
-      })
-    : 0;
-  // Space savings returned to the budgets (fixed blocks render smaller):
-  // hide-EN shrinks each visible meta row + thead + signature titles; the
-  // compact signature band shrinks the whole band. DATE/NO always print;
-  // DUE DATE / PO / PROJECT are conditional. The multi-page first page has
-  // no totals/signature band, so its bonus covers the band + thead only.
-  const metaRowCount =
-    2 +
-    (data.document.due_date ? 1 : 0) +
-    (data.document.customer_po_number ? 1 : 0);
-  const hideEnBandMm = hideEn ? metaRowCount * CLASSIC_V2_HIDE_EN_META_ROW_MM : 0;
-  const hideEnTheadMm = hideEn ? CLASSIC_V2_HIDE_EN_THEAD_MM : 0;
-  const hideEnSigBonus = hideEn ? CLASSIC_V2_HIDE_EN_SIG_MM : 0;
-  const compactSigBonus = compactSig ? CLASSIC_V2_COMPACT_SIG_MM : 0;
-  const spaceBonusMm = isClassicV2 && (hideEn || compactSig || compactDn)
-    ? {
-        first: hideEnBandMm + hideEnTheadMm + hideEnSigBonus + compactSigBonus + (compactDn ? CLASSIC_V2_COMPACT_DN_BONUS_MM.first : 0),
-        firstMulti: hideEnBandMm + hideEnTheadMm + (compactDn ? CLASSIC_V2_COMPACT_DN_BONUS_MM.firstMulti : 0),
-        continuation: hideEnTheadMm + (compactDn ? CLASSIC_V2_COMPACT_DN_BONUS_MM.continuation : 0),
-        last: hideEnBandMm + hideEnTheadMm + hideEnSigBonus + compactSigBonus + (compactDn ? CLASSIC_V2_COMPACT_DN_BONUS_MM.last : 0),
-      }
-    : undefined;
-  const continuationFullHeader = isClassicV2 && data.clientProfile.classic_v2_full_page_header === true;
-  // Per-page signature-initials strip (เซ็นกำกับทุกหน้า): pinned to the
-  // bottom of multi-page first + continuation pages. Reserve its height in
-  // those pages' row budgets (mirrors the render condition in
-  // PrintDocumentClassicV2); single/last pages show the full band instead.
-  const stripReserveMm = isClassicV2 && data.clientProfile.classic_v2_sign_every_page === true
-    ? CLASSIC_V2_SIG_STRIP_MM
-    : 0;
-  if (data.document.doc_type === "billing_note" && data.document.vat_registered) {
-    return paginateRows(
-      data.billingNoteInvoices,
-      data.template,
-      "summary_rows",
-      { estimateHeight: () => estimateSummaryRowHeight(data.template, itemsScale, numScale), fontScale: budgetScales, extraReserveMm, spaceBonusMm, stripReserveMm },
-    ).map((batch) => ({ kind: "billing_invoices", batch }));
-  }
-
-  if (
-    data.document.doc_type === "receipt" &&
-    data.document.vat_registered &&
-    data.receiptInvoices.length > 0
-  ) {
-    return paginateRows(
-      data.receiptInvoices,
-      data.template,
-      "summary_rows",
-      { estimateHeight: () => estimateSummaryRowHeight(data.template, itemsScale, numScale), fontScale: budgetScales, stripReserveMm },
-    ).map((batch) => ({ kind: "receipt_invoices", batch }));
-  }
-
-  const hideDeliveryAmounts =
-    data.document.doc_type === "delivery_note" &&
-    data.document.hide_amounts_on_print !== false;
-  const effectiveHideAmounts = blankForm ? false : hideDeliveryAmounts;
-  // Classic V2 delivery notes draw their totals column only when amounts are
-  // shown and the form isn't blank (see PrintDocumentClassicV2). Mirror that
-  // gate here so the paginator does not reserve the scaled totals block for a
-  // block the sheet never renders — that phantom reserve was splitting small
-  // DNs into an extra page at large font scales.
-  const reserveDnTotalsBlock =
-    data.document.doc_type !== "delivery_note" ||
-    (data.document.hide_amounts_on_print === false && !blankForm);
-
-  const hasMultiInvoiceRefs =
-    !data.document.vat_registered &&
-    (data.receiptInvoices.length > 1 || data.billingNoteInvoices.length > 1);
-
-  // Classic V2 detail mode renders hierarchical DN group headers derived at
-  // print time — the qty-0 marker rows and DN section-header lines never
-  // render, so pagination must exclude them. Each group header paginates as one atomic unit with its
-  // first child (strict keep-with-next: a header can never strand at a page
-  // bottom), so pagination runs on { item, hasHeader } units and unwraps back
-  // to plain line batches. Classic V1 still renders marker rows; modern
-  // renders plain lines.
-  const itemsForPagination = isClassicV2
-    ? filteredLineItems.filter((item) => !isDnMarkerLine(item))
-    : filteredLineItems;
-
-  if (isClassicV2) {
-    // Same SO-group precedence as the renderer: an explicitly typed header
-    // on a delivery note wraps every line in one group, otherwise DN
-    // section markers split it into named groups. The plan input keeps
-    // section markers (they become headers); batches unwrap back to real
-    // lines only, so markers never paginate as rows. Pagination and
-    // render share the predicates, so they can never disagree.
-    const soGroupHeader = getDnSoHeaderText(data.document.doc_type, data.document.dn_so_header);
-    const rowPlan = soGroupHeader
-      ? buildDnSoHeaderPlan(itemsForPagination, soGroupHeader)
-      : data.document.doc_type === "delivery_note"
-        ? buildDnSectionPlan(itemsForPagination, data.lineDeliveryNoteMap)
-        : planDnRows(buildDnBlocks(itemsForPagination, data.lineDeliveryNoteMap));
-    const units = rowPlan.map((p) => ({
-      item: p.item,
-      hasHeader: p.header !== null,
-      soHeader: p.header?.soHeader ?? null,
-      // Empty number = SO-only band (DN section/legacy header): its first SO
-      // line is already part of the band charge.
-      headerHasRefLine: !!p.header?.number,
-      // With the column rules running through the band, the band's text sits
-      // in the description column — the ref line can wrap there, so it is
-      // charged at that width.
-      headerRefText:
-        columnRulesContinuous && p.header ? dnHeaderLabel(p.header, printEra) : null,
-    }));
-    return paginateRows(units, data.template, "line_items", {
-      estimateHeight: (unit) =>
-        estimateLineItemHeight(unit.item, data.template, {
-          fontScale: itemsScale,
-          numScale,
-          // Classic V2 always renders the amount-column grid (values hide,
-          // geometry doesn't), so the description column is always the
-          // narrow variant — estimate wrapping against it unconditionally.
-          hideDeliveryAmounts: false,
-          hasLineDiscount:
-            (unit.item.discount_amount ?? 0) > 0 || (unit.item.discount_percent ?? 0) > 0,
-          hasInlineDnRef: false,
-          // A section band shares the row geometry (single line, same padding),
-          // so it charges the same reserve as a normal row.
-          hasDnGroupBand: unit.hasHeader,
-          dnGroupSoHeader: unit.soHeader,
-          dnGroupHasRefLine: unit.headerHasRefLine,
-          dnGroupNarrow: columnRulesContinuous,
-          dnGroupRefText: unit.headerRefText,
-          // DN line notes are shorter than the item-name metric; scope the
-          // calibrated metric to delivery notes.
-          dnNotes: data.document.doc_type === "delivery_note",
-          compactDn,
-          hasLineImage:
-            data.document.doc_type === "quotation" && !!unit.item.image_url,
-          hasInvoiceRef: hasMultiInvoiceRefs && !!data.invoiceNumberMap[unit.item.document_id],
-        }),
-      fontScale: budgetScales,
-      extraReserveMm: extraReserveMm + noteRowMm,
-      firstPageReserveMm: projectRowMm,
-      continuationFullHeader,
-      spaceBonusMm,
-      stripReserveMm,
-      reserveTotalsBlock: reserveDnTotalsBlock,
-    }).map((batch) => ({
-      kind: "line_items" as const,
-      batch: { ...batch, items: batch.items.map((u) => u.item) },
-    }));
-  }
-
-  return paginateRows(itemsForPagination, data.template, "line_items", {
-    estimateHeight: (item) =>
-      estimateLineItemHeight(item, data.template, {
-        fontScale: itemsScale,
-        numScale,
-        hideDeliveryAmounts: effectiveHideAmounts,
-        hasLineDiscount:
-          (item.discount_amount ?? 0) > 0 || (item.discount_percent ?? 0) > 0,
-        hasInlineDnRef:
-          data.template !== "classic_v2" &&
-          !!data.showInlineDeliveryNotes &&
-          !!data.lineDeliveryNoteMap[item.id],
-        hasDnGroupBand: false,
-        hasLineImage:
-          isClassicV2 && data.document.doc_type === "quotation" && !!item.image_url,
-        hasInvoiceRef: hasMultiInvoiceRefs && !!data.invoiceNumberMap[item.document_id],
-      }),
-    fontScale: budgetScales,
-    extraReserveMm,
-    continuationFullHeader,
-    spaceBonusMm,
-  }).map((batch) => ({ kind: "line_items", batch }));
 }
 
 export default function DocumentPrintPreviewPage() {
@@ -428,14 +149,6 @@ export default function DocumentPrintPreviewPage() {
     return () => window.clearTimeout(timer);
   }, [savingPdf]);
 
-  // Pre-warm the PDFs of both copies so the download buttons are usually a
-  // cache hit. Fire-and-forget. The two copies are separate cached renders,
-  // so warming only one would leave the other cold.
-  useEffect(() => {
-    if (!id || exportMode) return;
-    warmPdfCache(id, "original");
-    warmPdfCache(id, "copy");
-  }, [id, exportMode]);
   const [copyOrder, setCopyOrder] = useState<CopyOrder>(() => {
     if (typeof window === "undefined") return "original-first";
     return window.localStorage.getItem("invoice-system.copy-order") === "copy-first"
@@ -459,6 +172,18 @@ export default function DocumentPrintPreviewPage() {
     setCopyOrder(value);
     window.localStorage.setItem("invoice-system.copy-order", value);
   };
+
+  // Pre-warm the PDFs the preview offers: the two single copies and the
+  // currently selected combined variant (matching copyOrder + interleave).
+  // Fire-and-forget; deduped per variant inside pdfWarm.
+  useEffect(() => {
+    if (!id || exportMode) return;
+    const copyTypes: CopyType[] =
+      copyOrder === "copy-first" ? ["copy", "original"] : ["original", "copy"];
+    warmPdfCache(id, "original");
+    warmPdfCache(id, "copy");
+    warmPdfVariant(id, { copyTypes, interleave: interleaveCopies ? 1 : 0 });
+  }, [id, exportMode, copyOrder, interleaveCopies]);
 
   useEffect(() => {
     if (!exportMode) return;
@@ -587,45 +312,8 @@ export default function DocumentPrintPreviewPage() {
     return () => observer.disconnect();
   }, [data]);
 
-  async function triggerDownload(blob: Blob, filename: string) {
-    const url = URL.createObjectURL(blob);
-    const isMobile = window.innerWidth < 768 || /Mobi|Android/i.test(navigator.userAgent);
-
-    try {
-      const file = new File([blob], filename, { type: "application/pdf" });
-      if (isMobile && typeof navigator.share === "function") {
-        const shareData = { files: [file], title: filename };
-        if (typeof navigator.canShare !== "function" || navigator.canShare(shareData)) {
-          try {
-            await navigator.share(shareData);
-            return;
-          } catch (err) {
-            if (err instanceof DOMException && err.name === "AbortError") {
-              return;
-            }
-            console.warn("Native PDF share failed; falling back to browser download:", err);
-          }
-        }
-      }
-
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = filename;
-      a.rel = "noopener";
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-
-      if (isMobile) {
-        window.setTimeout(() => {
-          if (!document.hidden) {
-            window.open(url, "_blank", "noopener,noreferrer");
-          }
-        }, 400);
-      }
-    } finally {
-      setTimeout(() => URL.revokeObjectURL(url), 5000);
-    }
+  async function triggerDownload(blob: Blob, filename: string, signal?: AbortSignal) {
+    await saveBlobToDevice(blob, filename, { mimeType: "application/pdf", signal });
   }
 
   // One naming contract for every output: <doc>_<customer>_<date>[_variant].
@@ -645,15 +333,19 @@ export default function DocumentPrintPreviewPage() {
     if (!id) throw new Error("Missing document id");
     // apiFetchBlob refreshes near-expiry sessions and retries 401s — a raw
     // getSession() fetch sends stale tokens after an idle tab and fails.
-    return apiFetchBlob(`/api/documents/${encodeURIComponent(id)}/pdf`, {
-      method: "POST",
-      signal,
-      body: JSON.stringify({
-        copyTypes,
-        interleave: interleaveCopies ? 1 : 0,
-        layoutVersion: PRINT_LAYOUT_VERSION,
+    // withPdfRequestSignal adds the shared timeout and combines it with the
+    // user's cancel signal; it throws PdfRequestTimeoutError on timeout.
+    return withPdfRequestSignal(signal, (requestSignal) =>
+      apiFetchBlob(`/api/documents/${encodeURIComponent(id)}/pdf`, {
+        method: "POST",
+        signal: requestSignal,
+        body: JSON.stringify({
+          copyTypes,
+          interleave: interleaveCopies ? 1 : 0,
+          layoutVersion: PRINT_LAYOUT_VERSION,
+        }),
       }),
-    });
+    );
   }
 
   /**
@@ -715,12 +407,12 @@ export default function DocumentPrintPreviewPage() {
       window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
       toast.success("เปิดหน้าต่างพิมพ์แล้ว");
     } catch (err) {
-      if (err instanceof DOMException && err.name === "AbortError") {
+      if (isAbortError(err) && controller.signal.aborted) {
         printWindow.close();
       } else {
         console.error("Failed to open the print window:", err);
         printWindow.close();
-        setPdfError("พิมพ์ไม่สำเร็จ กรุณาลองใหม่อีกครั้ง");
+        setPdfError(pdfRequestErrorMessage(err));
         setLastFailedMode("print");
         toast.error("พิมพ์ไม่สำเร็จ");
       }
@@ -739,6 +431,7 @@ export default function DocumentPrintPreviewPage() {
     if (lastFailedMode === "single") void handleSavePdf(lastFailedCopyType);
     else if (lastFailedMode === "combined") void handleSaveBothPdf();
     else if (lastFailedMode === "separate") void handleSaveBothSeparatePdf();
+    else if (lastFailedMode === "print") void handlePrint();
   }
 
   // Shared download runner: visible status, cancel, and honest success/error.
@@ -763,11 +456,11 @@ export default function DocumentPrintPreviewPage() {
       await task({ signal: controller.signal, bump });
       toast.success("ดาวน์โหลดแล้ว");
     } catch (err) {
-      if (err instanceof DOMException && err.name === "AbortError") {
+      if (isAbortError(err) && controller.signal.aborted) {
         // User canceled — not an error.
       } else {
         console.error("Failed to save PDF:", err);
-        setPdfError("บันทึก PDF ไม่สำเร็จ กรุณาลองใหม่อีกครั้ง");
+        setPdfError(pdfRequestErrorMessage(err));
         setLastFailedMode(mode);
         toast.error("บันทึก PDF ไม่สำเร็จ");
       }
@@ -787,7 +480,7 @@ export default function DocumentPrintPreviewPage() {
     const variant: DocumentCopyVariant = copyType === "copy" ? "copy" : "original";
     await runDownload("single", 1, async ({ signal }) => {
       const blob = await getServerPdfBlob([copyType], signal);
-      await triggerDownload(blob, documentPdfFilename(pdfNameInput(doc, variant)));
+      await triggerDownload(blob, documentPdfFilename(pdfNameInput(doc, variant)), signal);
     });
   }
 
@@ -799,7 +492,7 @@ export default function DocumentPrintPreviewPage() {
       : ["original", "copy"];
     await runDownload("combined", 1, async ({ signal }) => {
       const blob = await getServerPdfBlob(copyTypes, signal);
-      await triggerDownload(blob, documentPdfFilename(pdfNameInput(doc, "both")));
+      await triggerDownload(blob, documentPdfFilename(pdfNameInput(doc, "both")), signal);
     });
   }
 
@@ -809,16 +502,42 @@ export default function DocumentPrintPreviewPage() {
     const doc = data;
     if (!doc || savingPdf) return;
     await runDownload("separate", 2, async ({ signal, bump }) => {
-      const [originalBlob, copyBlob] = await Promise.all([
-        getServerPdfBlob(["original"], signal).then((blob) => {
-          bump();
-          return blob;
-        }),
-        getServerPdfBlob(["copy"], signal).then((blob) => {
-          bump();
-          return blob;
-        }),
-      ]);
+      const pair = new AbortController();
+      const onAbort = () => pair.abort();
+      if (signal.aborted) pair.abort();
+      else signal.addEventListener("abort", onAbort, { once: true });
+      const fetchCopy = (copyType: CopyType) =>
+        getServerPdfBlob([copyType], pair.signal).then(
+          (blob) => {
+            bump();
+            return blob;
+          },
+          (error) => {
+            // Abort the sibling request so a failure doesn't leave it running.
+            pair.abort();
+            throw error;
+          },
+        );
+      let originalBlob: Blob;
+      let copyBlob: Blob;
+      try {
+        const settled = await Promise.allSettled([
+          fetchCopy("original"),
+          fetchCopy("copy"),
+        ]);
+        const errors = settled
+          .filter((r): r is PromiseRejectedResult => r.status === "rejected")
+          .map((r) => r.reason);
+        if (errors.length > 0) {
+          // Prefer the specific failure (timeout/HTTP error) over the sibling's
+          // AbortError caused by pair.abort().
+          throw errors.find((error) => !isAbortError(error)) ?? errors[0];
+        }
+        originalBlob = (settled[0] as PromiseFulfilledResult<Blob>).value;
+        copyBlob = (settled[1] as PromiseFulfilledResult<Blob>).value;
+      } finally {
+        signal.removeEventListener("abort", onAbort);
+      }
       const entries = copyOrder === "copy-first"
         ? [
             { path: documentPdfFilename(pdfNameInput(doc, "copy")), blob: copyBlob },
@@ -831,7 +550,7 @@ export default function DocumentPrintPreviewPage() {
       const zip = await buildZipBlob(
         entries.map((entry) => ({ path: safeZipSegment(entry.path), blob: entry.blob })),
       );
-      await triggerDownload(zip, documentZipFilename(pdfNameInput(doc, "both")));
+      await triggerDownload(zip, documentZipFilename(pdfNameInput(doc, "both")), signal);
     });
   }
 
@@ -861,69 +580,14 @@ export default function DocumentPrintPreviewPage() {
   }
 
   if (exportMode) {
-    const batches = getPrintBatches(data, blankForm);
-    const { appendix } = applyAppendixToData({ ...data, document: { ...data.document, dn_appendix: dnAppendix } });
-    // Two-copy page order (?interleave=0 restores the legacy layout where
-    // each copy prints complete first). Default interleaves page-by-page
-    // (original p1, copy p1, …) so page pairs stay together;
-    // exportCopyTypes order still decides which copy leads each pair, and
-    // page numbers stay per-copy (หน้า i/N of that copy), not per-PDF.
-    const exportInterleave = searchParams.get("interleave") !== "0";
-    const pagePlan = exportInterleave
-      ? batches.flatMap((_, i) => exportCopyTypes.map((type) => ({ type, index: i })))
-      : exportCopyTypes.flatMap((type) => batches.map((_, i) => ({ type, index: i })));
     return (
-      <div className="print-export-stack">
-        <PrintErrorBoundary
-          onError={(err) => {
-            // The PDF renderer collects console errors into its render log, so
-            // a crashed sheet shows up there instead of as a mystery blank
-            // page in the downloaded file.
-            console.error("[print] export render failed", err);
-          }}
-        >
-          {pagePlan.map(({ type, index: i }) => {
-            const { kind, batch } = batches[i];
-            return (
-              <div className="print-export-page" key={`${type}-p${i}`}>
-                {data.template === "classic_v2" ? (
-                  <PrintDocumentClassicV2
-                    data={data}
-                    copyType={type}
-                    pageMode={batch.mode}
-                    pageIndex={i + 1}
-                    totalPages={batches.length}
-                    batchLineItems={kind === "line_items" ? batch.items : undefined}
-                    batchBillingNoteInvoices={kind === "billing_invoices" ? batch.items : undefined}
-                    batchReceiptInvoices={kind === "receipt_invoices" ? batch.items : undefined}
-                    batchStartIndex={kind === "line_items" ? batch.startIndex : undefined}
-                    summaryStartIndex={batch.startIndex}
-                    blankForm={blankForm}
-                  />
-                ) : (
-                  <PrintDocument
-                    data={data}
-                    copyType={type}
-                    pageMode={batch.mode}
-                    pageIndex={i + 1}
-                    totalPages={batches.length}
-                    batchLineItems={kind === "line_items" ? batch.items : undefined}
-                    batchBillingNoteInvoices={kind === "billing_invoices" ? batch.items : undefined}
-                    batchReceiptInvoices={kind === "receipt_invoices" ? batch.items : undefined}
-                    summaryStartIndex={batch.startIndex}
-                    blankForm={blankForm}
-                  />
-                )}
-              </div>
-            );
-          })}
-          {appendix.enabled && (
-            <div className="print-export-page">
-              <PrintAppendix data={appendix} template={data.template} />
-            </div>
-          )}
-        </PrintErrorBoundary>
-      </div>
+      <PrintExportDocument
+        data={data}
+        copyTypes={exportCopyTypes}
+        interleave={searchParams.get("interleave") !== "0"}
+        blankForm={blankForm}
+        dnAppendix={dnAppendix}
+      />
     );
   }
 

@@ -1,4 +1,5 @@
 {
+  "fluid": true,
   "headers": [
     {
       "source": "/assets/(.*).js",
@@ -13,7 +14,7 @@
   ],
   "functions": {
     "api/index.js": {
-      "maxDuration": 60,
+      "maxDuration": 300,
       "regions": ["bom1"]
     }
   },
