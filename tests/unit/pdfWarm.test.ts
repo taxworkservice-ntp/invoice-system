@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { apiFetch } from "../../src/lib/api";
-import { warmPdfCache } from "../../src/lib/pdfWarm";
+import {
+  warmPdfAfterFinalize,
+  warmPdfCache,
+  warmPdfVariant,
+  warmVariantKey,
+} from "../../src/lib/pdfWarm";
 import { PRINT_LAYOUT_VERSION } from "../../src/constants";
 
 vi.mock("../../src/lib/api", () => ({ apiFetch: vi.fn() }));
@@ -9,6 +14,14 @@ const mockApiFetch = vi.mocked(apiFetch);
 
 function flush() {
   return vi.advanceTimersByTimeAsync(10);
+}
+
+function flushRetry() {
+  return vi.advanceTimersByTimeAsync(2100);
+}
+
+function warmBody(callIndex: number) {
+  return JSON.parse((mockApiFetch.mock.calls[callIndex][1] as RequestInit).body as string);
 }
 
 describe("warmPdfCache", () => {
@@ -35,9 +48,9 @@ describe("warmPdfCache", () => {
       "/api/documents/doc-1/pdf",
       expect.objectContaining({ method: "POST" }),
     );
-    const body = JSON.parse((mockApiFetch.mock.calls[0][1] as RequestInit).body as string);
-    expect(body).toEqual({
+    expect(warmBody(0)).toEqual({
       copyTypes: ["original"],
+      interleave: 1,
       layoutVersion: PRINT_LAYOUT_VERSION,
       warm: true,
     });
@@ -69,14 +82,83 @@ describe("warmPdfCache", () => {
     expect(mockApiFetch).toHaveBeenCalledTimes(2);
   });
 
-  it("swallows API failures silently", async () => {
-    mockApiFetch.mockRejectedValueOnce(new Error("network down"));
+  it("retries once in the background when a warm fails, silently", async () => {
+    mockApiFetch
+      .mockRejectedValueOnce(new Error("network down"))
+      .mockResolvedValueOnce({ success: true, cached: false });
     warmPdfCache("doc-5");
     await flush();
     expect(mockApiFetch).toHaveBeenCalledTimes(1);
-    // A failed warm must not poison later attempts.
+    await flushRetry();
+    expect(mockApiFetch).toHaveBeenCalledTimes(2);
+
+    // Retry succeeded — the variant is now within the TTL and not re-warmed.
     warmPdfCache("doc-5");
     await flush();
     expect(mockApiFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("gives up after one retry and does not poison later attempts", async () => {
+    mockApiFetch
+      .mockRejectedValueOnce(new Error("boom"))
+      .mockRejectedValueOnce(new Error("boom again"))
+      .mockResolvedValue({ success: true, cached: false });
+    warmPdfCache("doc-6");
+    await flush();
+    await flushRetry();
+    expect(mockApiFetch).toHaveBeenCalledTimes(2);
+
+    // A later explicit warm call still works after the failed background warm.
+    warmPdfCache("doc-6");
+    await flush();
+    expect(mockApiFetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("warms original + copy + default combined variant after finalize", async () => {
+    warmPdfAfterFinalize("doc-7");
+    await flush();
+    expect(mockApiFetch).toHaveBeenCalledTimes(3);
+    const bodies = [0, 1, 2].map(warmBody);
+    expect(bodies).toEqual([
+      { copyTypes: ["original"], interleave: 1, layoutVersion: PRINT_LAYOUT_VERSION, warm: true },
+      { copyTypes: ["copy"], interleave: 1, layoutVersion: PRINT_LAYOUT_VERSION, warm: true },
+      {
+        copyTypes: ["original", "copy"],
+        interleave: 1,
+        layoutVersion: PRINT_LAYOUT_VERSION,
+        warm: true,
+      },
+    ]);
+  });
+
+  it("warms combined variants with copy order + interleave matching the handler key", async () => {
+    warmPdfVariant("doc-8", { copyTypes: ["copy", "original"], interleave: 0 });
+    await flush();
+    expect(mockApiFetch).toHaveBeenCalledTimes(1);
+    expect(warmBody(0)).toEqual({
+      copyTypes: ["copy", "original"],
+      interleave: 0,
+      layoutVersion: PRINT_LAYOUT_VERSION,
+      warm: true,
+    });
+  });
+
+  it("dedupes different variants independently", async () => {
+    warmPdfVariant("doc-9", { copyTypes: ["original", "copy"], interleave: 1 });
+    warmPdfVariant("doc-9", { copyTypes: ["original", "copy"], interleave: 0 });
+    warmPdfVariant("doc-9", { copyTypes: ["original", "copy"], interleave: 1 });
+    await flush();
+    expect(mockApiFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("builds variant keys matching the server pdfVariant()", () => {
+    expect(warmVariantKey({ copyTypes: ["original"] })).toBe("original");
+    expect(warmVariantKey({ copyTypes: ["copy"], interleave: 0 })).toBe("copy");
+    expect(warmVariantKey({ copyTypes: ["original", "copy"], interleave: 1 })).toBe(
+      "both-original-copy-il1",
+    );
+    expect(warmVariantKey({ copyTypes: ["copy", "original"], interleave: 0 })).toBe(
+      "both-copy-original-il0",
+    );
   });
 });

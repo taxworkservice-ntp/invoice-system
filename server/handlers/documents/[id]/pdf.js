@@ -1,11 +1,21 @@
 import { requireUser } from "../../_lib/auth.js";
-import { launchChromium } from "../../_lib/chromium.js";
+import {
+  getSharedChromiumBrowser,
+  resetSharedChromiumBrowser,
+} from "../../_lib/chromium.js";
 import { ApiError, readJsonBody, sendError, sendJson } from "../../_lib/http.js";
 import { getR2ObjectBytes, putR2Object } from "../../_lib/r2.js";
 import { supabaseAdmin } from "../../_lib/supabase.js";
 import { printSignature } from "../../_lib/printSignature.js";
 import { getEnv } from "../../_lib/env.js";
 import { documentPdfFilename } from "../../_lib/filename.js";
+import { createSerialQueue, RenderDeadlineError, RenderQueueSaturatedError } from "../../_lib/renderQueue.js";
+import { createSingleFlight } from "../../_lib/singleFlight.js";
+import {
+  boundedTimeout,
+  isTransientRenderError,
+  shouldRetryRender,
+} from "../../_lib/renderRetry.js";
 
 function documentId(req) {
   const id = req.query.id;
@@ -133,21 +143,61 @@ async function backfillPdfCache({ key, documentId, userId, filename, buffer, exp
 }
 
 // Stage budgets for the headless render. Kept here (not inline) so the timing
-// log and the actual waits can never drift apart. RENDER_BUDGET_MS keeps the
-// whole render under the 60s serverless cap, so a slow document fails fast
-// with a clear message instead of an opaque platform 504.
-const RENDER_BUDGET_MS = 55000;
-const RENDER_TIMEOUTS = { gotoMs: 25000, selectorMs: 30000, assetsMs: 5000 };
+// log and the actual waits can never drift apart.
+//
+// vercel.json: maxDuration 300 (Hobby max) + fluid compute. The render budget
+// stays well below it so a slow/failed render returns a clear JSON error
+// instead of an opaque platform 504/function kill.
+const RENDER_BUDGET_MS = 120_000;
+const QUEUE_MAX_PENDING = 4;
+const MIN_RETRY_REMAINING_MS = 15_000;
+const RENDER_TIMEOUTS = {
+  launchMs: 20_000,
+  gotoMs: 30_000,
+  selectorMs: 60_000,
+  assetsMs: 10_000,
+  pdfMs: 30_000,
+};
 
-// A stage never waits past the render deadline: min(stage budget, time left).
-function boundedTimeout(stageMs, deadline) {
-  return Math.max(1000, Math.min(stageMs, deadline - Date.now()));
-}
+// One serial queue per function instance: the single-process Chromium binary
+// must not run parallel pages. Bounded pending queue + deadline-aware waits.
+const renderQueue = createSerialQueue({ maxPending: QUEUE_MAX_PENDING });
+// Single-flight per cache key (document + variant + signature): concurrent
+// downloads/warms for the same PDF await one render instead of duplicating it.
+const renderFlights = createSingleFlight();
 
 function truncateText(value, max = 240) {
   if (typeof value !== "string") return "";
   const normalized = value.replace(/\s+/g, " ").trim();
   return normalized.length > max ? `${normalized.slice(0, max)}…` : normalized;
+}
+
+function withTimeout(promise, ms, message) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), Math.max(1, ms));
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+class StageDeadlineError extends Error {
+  constructor(stage) {
+    super(`Render deadline exceeded at stage=${stage}`);
+    this.name = "RenderDeadlineError";
+    this.code = "RENDER_DEADLINE_EXCEEDED";
+    this.stage = stage;
+  }
+}
+
+function assertStageTime(stage, deadline) {
+  if (Date.now() >= deadline) throw new StageDeadlineError(stage);
+}
+
+function stageTimeout(stage, budgetMs, deadline) {
+  assertStageTime(stage, deadline);
+  const timeout = boundedTimeout(budgetMs, deadline);
+  if (timeout <= 0) throw new StageDeadlineError(stage);
+  return timeout;
 }
 
 // Snapshot of what the headless page actually showed when a stage failed. The
@@ -167,21 +217,30 @@ async function describeRenderPage(page) {
   }
 }
 
-async function renderPdfBuffer({
+function makeRenderError(error, info) {
+  const original = error instanceof Error ? error : new Error(String(error));
+  const wrapped = new Error(original.message);
+  wrapped.name = original.name || "Error";
+  if (original.code !== undefined) wrapped.code = original.code;
+  wrapped.cause = original;
+  wrapped.renderInfo = info;
+  return wrapped;
+}
+
+async function renderPdfAttempt({
   origin,
   storageKey,
   session,
   id,
   normalizedCopyTypes,
   interleave,
+  attempt,
+  deadline,
 }) {
-  let browser;
   let page;
-  let succeeded = false;
   let stage = "launch";
   const startedAt = Date.now();
-  const deadline = startedAt + RENDER_BUDGET_MS;
-  const timings = { launch: 0, goto: 0, selector: 0, assets: 0, pdf: 0, total: 0 };
+  const timings = { launch: 0, goto: 0, selector: 0, assets: 0, pdf: 0 };
   const pageErrors = [];
   const consoleErrors = [];
 
@@ -191,9 +250,20 @@ async function renderPdfBuffer({
     exportUrl.searchParams.set("copyTypes", normalizedCopyTypes.join(","));
     exportUrl.searchParams.set("interleave", interleave);
 
-    browser = await launchChromium();
-    timings.launch = Date.now() - startedAt;
+    const launchStart = Date.now();
+    const launchTimeout = stageTimeout("launch", RENDER_TIMEOUTS.launchMs, deadline);
+    const browser = await withTimeout(
+      getSharedChromiumBrowser(),
+      launchTimeout,
+      "Chromium launch timed out",
+    );
+    timings.launch = Date.now() - launchStart;
+    if (!browser?.isConnected?.()) {
+      throw new Error("Chromium browser is not connected");
+    }
 
+    stage = "page";
+    assertStageTime(stage, deadline);
     page = await browser.newPage({
       viewport: { width: 794, height: 1123 },
       deviceScaleFactor: 1,
@@ -224,22 +294,51 @@ async function renderPdfBuffer({
     // fires while any connection lingers and always costs the full tail.
     stage = "goto";
     const gotoStart = Date.now();
+    const gotoTimeout = stageTimeout(stage, RENDER_TIMEOUTS.gotoMs, deadline);
     await page.goto(exportUrl.toString(), {
       waitUntil: "domcontentloaded",
-      timeout: boundedTimeout(RENDER_TIMEOUTS.gotoMs, deadline),
+      timeout: gotoTimeout,
     });
     timings.goto = Date.now() - gotoStart;
 
     stage = "selector";
     const selectorStart = Date.now();
+    const selectorTimeout = stageTimeout(stage, RENDER_TIMEOUTS.selectorMs, deadline);
     await page.waitForSelector(".print-sheet", {
-      timeout: boundedTimeout(RENDER_TIMEOUTS.selectorMs, deadline),
+      timeout: selectorTimeout,
     });
     timings.selector = Date.now() - selectorStart;
 
     stage = "assets";
     const assetsStart = Date.now();
+    const assetsTimeout = stageTimeout(stage, RENDER_TIMEOUTS.assetsMs, deadline);
     await page.evaluate(async (capMs) => {
+      // The export root sets data-print-ready once fonts + images have
+      // settled; wait for that signal when present, else fall back to the
+      // legacy direct wait (unchanged behaviour for any page without it).
+      const hasReadySignal = () =>
+        document.documentElement.dataset.printReady === "true";
+      let gotSignal = hasReadySignal();
+      if (!gotSignal && document.querySelector(".print-export-stack")) {
+        gotSignal = await new Promise((resolve) => {
+          let done = false;
+          const root = document.documentElement;
+          const finish = (value) => {
+            if (done) return;
+            done = true;
+            observer.disconnect();
+            clearTimeout(timer);
+            resolve(value);
+          };
+          const observer = new MutationObserver(() => {
+            if (hasReadySignal()) finish(true);
+          });
+          observer.observe(root, { attributes: true, attributeFilter: ["data-print-ready"] });
+          const timer = setTimeout(() => finish(hasReadySignal()), capMs);
+        });
+      }
+      if (gotSignal) return;
+
       if (document.fonts?.ready) await document.fonts.ready;
       // Logos load via the image proxy — never freeze them out of a cached
       // PDF, but cap the wait so one slow asset can't stall the render.
@@ -259,9 +358,10 @@ async function renderPdfBuffer({
         ]);
       }
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    }, boundedTimeout(RENDER_TIMEOUTS.assetsMs, deadline));
+    }, assetsTimeout);
     timings.assets = Date.now() - assetsStart;
 
+    assertStageTime("pdf", deadline);
     await page.addStyleTag({ content: "@page { margin: 0 !important; }" });
 
     const useExplicitPageSize = process.env.PDF_USE_EXPLICIT_PAGE_SIZE !== "false";
@@ -279,58 +379,161 @@ async function renderPdfBuffer({
 
     stage = "pdf";
     const pdfStart = Date.now();
-    const buffer = await page.pdf(pdfOptions);
+    const pdfTimeout = stageTimeout(stage, RENDER_TIMEOUTS.pdfMs, deadline);
+    const pdfPromise = page.pdf(pdfOptions);
+    // If the deadline wins the race the page is closed in finally below;
+    // swallow the late rejection so it never surfaces as unhandled.
+    pdfPromise.catch(() => undefined);
+    const buffer = await withTimeout(
+      pdfPromise,
+      pdfTimeout,
+      `PDF generation exceeded ${pdfTimeout}ms`,
+    );
     timings.pdf = Date.now() - pdfStart;
-    succeeded = true;
-    return buffer;
+    return { buffer, timings, pageErrors, consoleErrors, stage, attempt };
   } catch (error) {
-    if (error instanceof ApiError) throw error;
-
     const pageState = page ? await describeRenderPage(page) : null;
-    const parts = [
-      `stage=${stage}`,
-      `elapsed=${Date.now() - startedAt}ms`,
-      `reason=${truncateText(error?.message || String(error), 200)}`,
-    ];
-    if (pageState) {
-      parts.push(`url=${pageState.path}`, `sheets=${pageState.sheets}`);
-      if (pageState.text) parts.push(`text="${truncateText(pageState.text, 160)}"`);
-    }
-    if (pageErrors.length > 0) parts.push(`pageerror="${pageErrors[0]}"`);
-    if (consoleErrors.length > 0) parts.push(`console="${consoleErrors[0]}"`);
-
-    console.error("[pdf-render] failed", {
-      id,
+    const info = {
       stage,
       timings,
       pageState,
       pageErrors,
       consoleErrors,
-      error: error?.stack || String(error),
-    });
-    // 502 (not 500): the render is an upstream/render failure and the message
-    // is safe to surface — it is the only way to see why a document fails.
-    throw new ApiError(502, `PDF render failed (${parts.join(" ")})`);
+      elapsed: Date.now() - startedAt,
+      attempt,
+    };
+    throw makeRenderError(error, info);
   } finally {
-    timings.total = Date.now() - startedAt;
-    console.log(
-      "[pdf-render]",
-      JSON.stringify({
-        id,
-        ok: succeeded,
-        stage,
-        timings,
-        pageErrors: pageErrors.length,
-        consoleErrors: consoleErrors.length,
-      }),
-    );
-    if (browser) {
-      await browser.close().catch(() => undefined);
+    if (page) {
+      await page.close().catch(() => undefined);
     }
   }
 }
 
+async function renderPdfWithRetry(params, { deadline }) {
+  let attempt = 0;
+  let lastError;
+  const totalStartedAt = Date.now();
+
+  while (attempt <= 1) {
+    if (Date.now() >= deadline) {
+      if (attempt === 0) throw new ApiError(504, "PDF render timed out before starting.");
+      break;
+    }
+    try {
+      const result = await renderPdfAttempt({ ...params, attempt, deadline });
+      console.log(
+        "[pdf-render]",
+        JSON.stringify({
+          id: params.id,
+          ok: true,
+          attempt,
+          stage: result.stage,
+          timings: { ...result.timings, total: Date.now() - totalStartedAt },
+          pageErrors: result.pageErrors.length,
+          consoleErrors: result.consoleErrors.length,
+        }),
+      );
+      return { buffer: result.buffer, attempt };
+    } catch (error) {
+      lastError = error;
+      const info = error?.renderInfo || {};
+      const now = Date.now();
+      const willRetry = shouldRetryRender({
+        error,
+        attempt,
+        deadline,
+        now,
+        minRemainingMs: MIN_RETRY_REMAINING_MS,
+      });
+      console.error(
+        "[pdf-render] attempt failed",
+        JSON.stringify({
+          id: params.id,
+          attempt,
+          stage: info.stage,
+          elapsed: info.elapsed,
+          timings: info.timings,
+          willRetry,
+          pageState: info.pageState,
+          pageErrors: info.pageErrors,
+          consoleErrors: info.consoleErrors,
+          reason: truncateText(error?.message || String(error), 200),
+        }),
+      );
+      if (!willRetry) break;
+      attempt += 1;
+      // A fresh browser/page for the retry: ERR_INSUFFICIENT_RESOURCES and
+      // disconnected/crashed browsers are instance-level failures.
+      await resetSharedChromiumBrowser();
+    }
+  }
+
+  // A transient failure (or a launch timeout) leaves the browser suspect:
+  // drop it so the next request starts from a clean instance.
+  const failedInfo = lastError?.renderInfo || {};
+  if (isTransientRenderError(lastError) || failedInfo.stage === "launch") {
+    await resetSharedChromiumBrowser().catch(() => undefined);
+  }
+
+  const info = lastError?.renderInfo || {};
+  const deadlineExceeded =
+    lastError?.code === "RENDER_DEADLINE_EXCEEDED" ||
+    Date.now() >= deadline - 5 ||
+    Boolean(info.stage && /deadline/i.test(String(lastError?.message || "")));
+  const startedAt = Date.now() - (info.elapsed || 0);
+  const parts = [
+    `stage=${info.stage || "unknown"}`,
+    `elapsed=${Date.now() - startedAt}ms`,
+    `reason=${truncateText(lastError?.message || String(lastError), 200)}`,
+  ];
+  if (info.pageState) {
+    parts.push(`url=${info.pageState.path}`, `sheets=${info.pageState.sheets}`);
+    if (info.pageState.text) parts.push(`text="${truncateText(info.pageState.text, 160)}"`);
+  }
+  if (info.pageErrors?.length > 0) parts.push(`pageerror="${info.pageErrors[0]}"`);
+  if (info.consoleErrors?.length > 0) parts.push(`console="${info.consoleErrors[0]}"`);
+
+  console.error(
+    "[pdf-render] failed",
+    JSON.stringify({
+      id: params.id,
+      attempt,
+      stage: info.stage,
+      timings: { ...(info.timings || {}), total: Date.now() - startedAt },
+      pageState: info.pageState,
+      pageErrors: info.pageErrors,
+      consoleErrors: info.consoleErrors,
+      deadlineExceeded,
+      reason: truncateText(lastError?.message || String(lastError), 200),
+    }),
+  );
+
+  // 504 for a deadline timeout, 502 for any other render failure. Both carry
+  // a clear message that is safe to surface to the client.
+  throw new ApiError(
+    deadlineExceeded ? 504 : 502,
+    `PDF render failed (${parts.join(" ")})`,
+  );
+}
+
+async function renderPdfQueued(params, deadline) {
+  try {
+    return await renderQueue.run(() => renderPdfWithRetry(params, { deadline }), { deadline });
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    if (error instanceof RenderQueueSaturatedError) {
+      throw new ApiError(503, "PDF renderer is busy, please try again in a moment.");
+    }
+    if (error instanceof RenderDeadlineError) {
+      throw new ApiError(504, "PDF render timed out while waiting in the render queue.");
+    }
+    throw error;
+  }
+}
+
 export default async function handler(req, res) {
+  const requestStartedAt = Date.now();
   try {
     if (req.method !== "POST") {
       res.setHeader("Allow", "POST");
@@ -406,6 +609,17 @@ export default async function handler(req, res) {
     if (cached) {
       try {
         const { bytes } = await getR2ObjectBytes(cached.r2_key);
+        res.setHeader("X-PDF-Cache", "hit");
+        console.log(
+          "[pdf-cache]",
+          JSON.stringify({
+            id,
+            variant,
+            cache: "hit",
+            warm,
+            ms: Date.now() - requestStartedAt,
+          }),
+        );
         if (warm) return sendJson(res, 200, { success: true, cached: true });
         return sendPdf(res, Buffer.from(bytes), filename);
       } catch (error) {
@@ -416,27 +630,63 @@ export default async function handler(req, res) {
     }
 
     // Slow path (first download, or content changed since last render).
-    const origin = originFromRequest(req);
-    const pdfBuffer = await renderPdfBuffer({
-      origin,
-      storageKey: supabaseStorageKey(),
-      session: renderSession(token, user),
-      id,
-      normalizedCopyTypes,
-      interleave,
+    // Single-flight per cache key: concurrent requests await one render.
+    const renderDeadline = Date.now() + RENDER_BUDGET_MS;
+    const result = await renderFlights.run(cacheKey, async () => {
+      // Re-check inside the flight: another render may have backfilled the
+      // cache between our initial lookup and entering the single-flight.
+      const fresh = await lookupFreshCache(document, variant, signature);
+      if (fresh) {
+        try {
+          const { bytes } = await getR2ObjectBytes(fresh.r2_key);
+          return { buffer: Buffer.from(bytes), cacheStatus: "hit", attempt: 0, backfill: "skipped" };
+        } catch (error) {
+          console.warn("[pdf-cache] serve failed, re-rendering", cacheKey, error?.message || error);
+        }
+      }
+
+      const rendered = await renderPdfQueued(
+        {
+          origin: originFromRequest(req),
+          storageKey: supabaseStorageKey(),
+          session: renderSession(token, user),
+          id,
+          normalizedCopyTypes,
+          interleave,
+        },
+        renderDeadline,
+      );
+      const backfill = await backfillPdfCache({
+        key: cacheKey,
+        documentId: document.id,
+        userId: document.user_id,
+        filename,
+        buffer: rendered.buffer,
+        expectedRenderUpdatedAt: document.render_updated_at,
+      });
+      return {
+        buffer: rendered.buffer,
+        cacheStatus: "miss",
+        attempt: rendered.attempt,
+        backfill,
+      };
     });
 
-    await backfillPdfCache({
-      key: cacheKey,
-      documentId: document.id,
-      userId: document.user_id,
-      filename,
-      buffer: pdfBuffer,
-      expectedRenderUpdatedAt: document.render_updated_at,
-    });
-
-    if (warm) return sendJson(res, 200, { success: true, cached: false });
-    return sendPdf(res, pdfBuffer, filename);
+    res.setHeader("X-PDF-Cache", result.cacheStatus);
+    console.log(
+      "[pdf-cache]",
+      JSON.stringify({
+        id,
+        variant,
+        cache: result.cacheStatus,
+        warm,
+        attempt: result.attempt,
+        backfill: result.backfill,
+        ms: Date.now() - requestStartedAt,
+      }),
+    );
+    if (warm) return sendJson(res, 200, { success: true, cached: result.cacheStatus === "hit" });
+    return sendPdf(res, result.buffer, filename);
   } catch (error) {
     return sendError(res, error);
   }

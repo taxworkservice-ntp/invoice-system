@@ -20,7 +20,7 @@ import { useCustomers } from "../../hooks/useCustomers";
 import { useToast } from "../../hooks/useToast";
 import { useCreateDocument } from "../../hooks/useCreateDocument";
 import { supabase } from "../../lib/supabase";
-import { warmPdfCache } from "../../lib/pdfWarm";
+import { warmPdfAfterFinalize } from "../../lib/pdfWarm";
 import { useDocDate } from "../YearEraProvider";
 import { assertDocNumberAvailable, resolveDocNumber } from "../../lib/docNumber";
 import {
@@ -839,7 +839,7 @@ export function BillingNoteForm({ dealId, documentId, initialCustomerId }: Billi
         setIsDirty(false);
         // Finalized billing notes are download-likely — pre-warm the cache.
         // Drafts stay lazy (they churn and are rarely downloaded).
-        if (savedDoc.status !== "draft") warmPdfCache(savedDoc.id);
+        if (savedDoc.status !== "draft") warmPdfAfterFinalize(savedDoc.id);
 
         if (options?.showToast) {
           toast.success(options.navigateToDetail ? "บันทึกใบวางบิลแล้ว" : "บันทึกร่างแล้ว");
