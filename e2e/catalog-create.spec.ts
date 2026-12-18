@@ -70,13 +70,25 @@ test.describe("catalog item create — type choice", () => {
   test("quick create from a document line asks the type too", async ({ page }) => {
     const session = await signInAndGetSession();
     const client = await api();
-    void session;
     const suffix = Date.now();
     const name = `E2E Quick ${suffix}`;
+    const customerId = uid();
+    const customerName = `E2E Quick Cust ${suffix}`;
+
+    await client.from("customers").insert({
+      id: customerId,
+      user_id: session.user.id,
+      name: customerName,
+      is_active: true,
+    });
 
     try {
-      await page.goto("/deals/new?type=quotation");
-      await page.getByRole("button", { name: "วันนี้" }).click().catch(() => {});
+      await page.goto(`/deals/new?type=quotation&customer_id=${customerId}`);
+      await expect(page.getByText(customerName).first()).toBeVisible();
+      // Accordion wizard: customer (pre-picked) → date → lines.
+      await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
+      await page.getByRole("button", { name: "วันนี้", exact: true }).click();
+      await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
       await page.getByRole("button", { name: "เพิ่มสินค้าหรือบริการ" }).click();
 
       const editor = page.locator("div.fixed.inset-0");
@@ -119,6 +131,7 @@ test.describe("catalog item create — type choice", () => {
       }
     } finally {
       await client.from("items").delete().eq("name", name);
+      await client.from("customers").delete().eq("id", customerId);
     }
   });
 });

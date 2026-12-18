@@ -46,8 +46,11 @@ test.describe("deal form — line editing", () => {
       // Customer arrives pre-picked from the URL.
       await expect(page.getByText(`E2E Deal Line Cust ${suffix}`).first()).toBeVisible();
 
-      // The form deliberately ships with no default issue date.
-      await page.getByRole("button", { name: "วันนี้" }).click();
+      // Accordion wizard: customer (pre-picked) → date → lines. The form
+      // deliberately ships with no default issue date.
+      await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
+      await page.getByRole("button", { name: "วันนี้", exact: true }).click();
+      await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
 
       await page.getByRole("button", { name: "เพิ่มสินค้าหรือบริการ" }).click();
 
@@ -68,6 +71,9 @@ test.describe("deal form — line editing", () => {
       await expect(page.getByText(itemName).first()).toBeVisible();
       await expect(page.getByText("฿200.00").first()).toBeVisible();
 
+      // Lines → additional → review, then save from the sticky footer.
+      await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
+      await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
       await page
         .locator(".sticky-action")
         .getByRole("button", { name: "ตรวจสอบและบันทึก", exact: true })

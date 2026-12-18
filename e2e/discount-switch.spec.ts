@@ -64,7 +64,11 @@ test.describe("discount switch", () => {
 
     try {
       await page.goto(`/deals/new?type=quotation&customer_id=${customerId}`);
-      await page.getByRole("button", { name: "วันนี้" }).click();
+      await expect(page.getByText(`E2E Discount Cust ${suffix}`).first()).toBeVisible();
+      // Accordion wizard: customer (pre-picked) → date → lines.
+      await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
+      await page.getByRole("button", { name: "วันนี้", exact: true }).click();
+      await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
       await page.getByRole("button", { name: "เพิ่มสินค้าหรือบริการ" }).click();
 
       const editor = page.locator("div.fixed.inset-0");
@@ -112,8 +116,24 @@ test.describe("discount switch", () => {
       .update({ discounts_enabled: true })
       .eq("user_id", userId);
 
+    const suffix = Date.now();
+    const customerId = uid();
+    const customerName = `E2E Discount On Cust ${suffix}`;
+
+    await client.from("customers").insert({
+      id: customerId,
+      user_id: userId,
+      name: customerName,
+      is_active: true,
+    });
+
     try {
-      await page.goto("/deals/new?type=quotation");
+      await page.goto(`/deals/new?type=quotation&customer_id=${customerId}`);
+      await expect(page.getByText(customerName).first()).toBeVisible();
+      // Accordion wizard: customer (pre-picked) → date → lines.
+      await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
+      await page.getByRole("button", { name: "วันนี้", exact: true }).click();
+      await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
       await page.getByRole("button", { name: "เพิ่มสินค้าหรือบริการ" }).click();
       await expect(page.locator("div.fixed.inset-0").getByLabel("ส่วนลด %")).toBeVisible();
     } finally {
@@ -121,6 +141,7 @@ test.describe("discount switch", () => {
         .from("client_profiles")
         .update({ discounts_enabled: before?.discounts_enabled ?? true })
         .eq("user_id", userId);
+      await client.from("customers").delete().eq("id", customerId);
     }
   });
 });

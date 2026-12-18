@@ -112,7 +112,13 @@ test.describe.serial("deal QA · create → send → convert", () => {
     await page.getByPlaceholder("ค้นหาชื่อ รหัส หรือเลขผู้เสียภาษี").fill(customerName);
     await page.getByText(customerName).first().click();
 
+    // Accordion wizard: customer → date → lines → additional → review.
+    await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
+    await page.getByRole("button", { name: "วันนี้", exact: true }).click();
+    await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
     await addLineItem(page, `QA Quote Item ${Date.now()}`, "150");
+    await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
+    await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
 
     await saveThroughConfirm(page, "ตรวจสอบและบันทึก");
 
@@ -283,12 +289,11 @@ test.describe.serial("deal QA · document management", () => {
     await page.goto(`/deals/${editDealId}`);
     await page.getByRole("button", { name: "แก้ไขฉบับร่าง" }).click();
 
-    await expect(page.getByText("แก้ไขร่างใบเสนอราคา")).toBeVisible();
-    await page.waitForFunction(() =>
-      Array.from(document.querySelectorAll<HTMLInputElement>("input")).some(
-        (el) => el.value === "QA Edit Item",
-      ),
-    );
+    await expect(page.getByText("แก้ไขร่างใบเสนอราคา").first()).toBeVisible();
+    // Accordion wizard: customer → date (both valid from the draft) → lines.
+    await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
+    await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
+    await expect(page.getByText("QA Edit Item").first()).toBeVisible();
 
     // The price is edited in the shared line editor.
     await page.getByRole("button", { name: "แก้ไขรายการนี้" }).click();
@@ -297,6 +302,9 @@ test.describe.serial("deal QA · document management", () => {
     await linePrice(page).fill("250");
     await editor.getByRole("button", { name: "บันทึก", exact: true }).click();
     await expect(editor).toBeHidden();
+    // Lines → additional → review, then save the draft.
+    await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
+    await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
     await saveThroughConfirm(page, "บันทึกร่าง");
 
     await page.waitForURL(new RegExp(`/deals/${editDealId}`));

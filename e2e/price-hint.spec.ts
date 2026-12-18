@@ -68,7 +68,11 @@ test.describe("line editor — last-price hint", () => {
 
     try {
       await page.goto(`/deals/new?type=quotation&customer_id=${customerId}`);
-      await page.getByRole("button", { name: "วันนี้" }).click().catch(() => {});
+      await expect(page.getByText(`E2E Hint Cust ${suffix}`).first()).toBeVisible();
+      // Accordion wizard: customer (pre-picked) → date → lines.
+      await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
+      await page.getByRole("button", { name: "วันนี้", exact: true }).click();
+      await page.getByRole("button", { name: "ถัดไป", exact: true }).click();
 
       await page.getByRole("button", { name: "เพิ่มสินค้าหรือบริการ" }).click();
       const editor = page.locator("div.fixed.inset-0");
