@@ -394,7 +394,7 @@ export default function DownloadCenterPage() {
         signal,
         onProgress,
       });
-      if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+      if (signal.aborted) throw new Error("ยกเลิกการดาวน์โหลดแล้ว");
       const ok = results.filter((r) => r.ok && r.blob);
       const failed = results.filter((r) => !r.ok);
       const canMerge = mergePdf && copyTypes.length === 1;

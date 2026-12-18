@@ -315,11 +315,9 @@ export async function getPrintableDocumentDataBase(
         .single()
     : null;
 
-  // getDocumentDetail already fetched invoice_delivery_notes for invoices
-  // (even when empty), so only query here if that field is genuinely absent.
-  // This removes the duplicate query that ran for invoices with no linked DNs.
   const invoiceDeliveryNotesPromise =
-    document.doc_type === "invoice" && document.invoice_delivery_notes == null
+    document.doc_type === "invoice" &&
+    (document.invoice_delivery_notes || []).length === 0
       ? supabase
           .from("invoice_delivery_notes")
           .select("*")
@@ -336,23 +334,12 @@ export async function getPrintableDocumentDataBase(
       ? undefined
       : document.converted_from_id || document.copied_from_id || undefined;
 
-  // Independent reads start together: reference document + deal documents
-  // (the receipt/billing-note path) only depend on fields on `document`.
-  const referenceDocPromise = referenceId
-    ? supabase.from("documents").select("*").eq("id", referenceId).single()
-    : null;
-  const dealDocsPromise =
-    (document.doc_type === "receipt" || document.doc_type === "billing_note") &&
-    document.deal_id
-      ? supabase
-          .from("documents")
-          .select("*")
-          .eq("deal_id", document.deal_id)
-          .order("created_at", { ascending: true })
-      : null;
-
-  if (referenceDocPromise) {
-    const { data: referenceData } = await referenceDocPromise;
+  if (referenceId) {
+    const { data: referenceData } = await supabase
+      .from("documents")
+      .select("*")
+      .eq("id", referenceId)
+      .single();
 
     if (referenceData) {
       const refDeal = (referenceData as Document).deal_id;
@@ -369,8 +356,15 @@ export async function getPrintableDocumentDataBase(
   // Receipts settled via a billing note reference the ใบวางบิล itself.
   let parentBillingNote: Document | undefined;
 
-  if (dealDocsPromise) {
-    const { data: dealDocs } = await dealDocsPromise;
+  if (
+    (document.doc_type === "receipt" || document.doc_type === "billing_note") &&
+    document.deal_id
+  ) {
+    const { data: dealDocs } = await supabase
+      .from("documents")
+      .select("*")
+      .eq("deal_id", document.deal_id)
+      .order("created_at", { ascending: true });
 
     const docList = (dealDocs || []) as Document[];
 
@@ -407,6 +401,12 @@ export async function getPrintableDocumentDataBase(
       );
 
       if (linkedIds.length > 0) {
+        const { data: invDocs } = await supabase
+          .from("documents")
+          .select("*")
+          .in("id", linkedIds);
+
+        const invoices = (invDocs || []) as Document[];
         // Only receipts reference the billing note — a billing note must not
         // reference itself (it would print its own number as REF. NO.).
         if (document.doc_type === "receipt") referenceDoc = billingNote;
@@ -466,29 +466,6 @@ export async function getPrintableDocumentDataBase(
     invoiceDeliveryNotes = (deliveryNotes || []) as InvoiceDeliveryNote[];
   }
 
-  const dnBySourceId = new Map<string, InvoiceDeliveryNote>();
-  for (const dn of invoiceDeliveryNotes) {
-    dnBySourceId.set(dn.delivery_note_id, dn);
-  }
-
-  const linkedSourceIds = new Set(dnBySourceId.keys());
-  const otherSourceIds = [
-    ...new Set(
-      lineItems
-        .map((item) => item.source_document_id)
-        .filter((id): id is string => !!id && !linkedSourceIds.has(id)),
-    ),
-  ];
-  // Source-document metadata is independent of the profile/logo styling —
-  // start it before awaiting the already-in-flight profile/bank promises.
-  const sourceDocsPromise =
-    otherSourceIds.length > 0
-      ? supabase
-          .from("documents")
-          .select("id, doc_number, issue_date, doc_type, dn_so_header")
-          .in("id", otherSourceIds)
-      : null;
-
   const { data: clientProfileData, error: clientProfileError } =
     await clientProfilePromise;
   if (clientProfileError || !clientProfileData) {
@@ -529,12 +506,28 @@ export async function getPrintableDocumentDataBase(
     clientProfile.logo_url = null;
   }
 
+  const dnBySourceId = new Map<string, InvoiceDeliveryNote>();
+  for (const dn of invoiceDeliveryNotes) {
+    dnBySourceId.set(dn.delivery_note_id, dn);
+  }
+
+  const linkedSourceIds = new Set(dnBySourceId.keys());
+  const otherSourceIds = [
+    ...new Set(
+      lineItems
+        .map((item) => item.source_document_id)
+        .filter((id): id is string => !!id && !linkedSourceIds.has(id)),
+    ),
+  ];
   const sourceDocInfo = new Map<
     string,
     { number: string; issue_date: string | null; kind: "delivery_note" | "quotation"; soHeader?: string | null }
   >();
-  if (sourceDocsPromise) {
-    const { data: sourceDocs } = await sourceDocsPromise;
+  if (otherSourceIds.length > 0) {
+    const { data: sourceDocs } = await supabase
+      .from("documents")
+      .select("id, doc_number, issue_date, doc_type, dn_so_header")
+      .in("id", otherSourceIds);
     for (const sd of sourceDocs || []) {
       sourceDocInfo.set(sd.id, {
         number: sd.doc_number || sd.id.slice(0, 8),

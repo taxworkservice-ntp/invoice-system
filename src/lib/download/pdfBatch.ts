@@ -1,11 +1,5 @@
 import { PRINT_LAYOUT_VERSION } from "../../constants";
 import { ApiRequestError, apiFetchBlob } from "../api";
-import {
-  PDF_REQUEST_TIMEOUT_MS,
-  isAbortError,
-  isTimeoutError,
-  withPdfRequestSignal,
-} from "../pdfRequest";
 import { documentPdfFilename, type DocumentCopyVariant } from "./filename";
 
 export type PdfCopyType = "original" | "copy";
@@ -34,33 +28,17 @@ export interface PdfBatchOptions {
 }
 
 // Server-side PDF renders are cold-start heavy; a transient 5xx (or a network
-// blip / request timeout) is worth one retry before reporting the file as
-// failed.
+// blip) is worth one retry before reporting the file as failed.
 const PDF_RETRY_ATTEMPTS = 2;
 const PDF_RETRY_DELAY_MS = 1500;
 
 function isRetryablePdfError(error: unknown): boolean {
-  if (isTimeoutError(error)) return true;
   if (!(error instanceof ApiRequestError)) return false;
   return error.status === 408 || error.status === 429 || error.status >= 500;
 }
 
-function delay(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(new DOMException("Aborted", "AbortError"));
-      return;
-    }
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(new DOMException("Aborted", "AbortError"));
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    signal?.addEventListener("abort", onAbort, { once: true });
-  });
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 async function fetchPdfWithRetry(
@@ -70,32 +48,16 @@ async function fetchPdfWithRetry(
 ): Promise<Blob> {
   let lastError: unknown;
   for (let attempt = 0; attempt < PDF_RETRY_ATTEMPTS; attempt++) {
-    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    if (signal?.aborted) throw new Error("ยกเลิกการดาวน์โหลดแล้ว");
     try {
-      // apiFetchBlob refreshes near-expiry sessions and retries 401s;
-      // withPdfRequestSignal adds the shared request timeout and combines it
-      // with the batch's cancel signal.
-      return await withPdfRequestSignal(
-        signal,
-        (requestSignal) =>
-          apiFetchBlob(`/api/documents/${encodeURIComponent(source.id)}/pdf`, {
-            method: "POST",
-            signal: requestSignal,
-            body: JSON.stringify({
-              copyTypes,
-              interleave: 1,
-              layoutVersion: PRINT_LAYOUT_VERSION,
-            }),
-          }),
-        PDF_REQUEST_TIMEOUT_MS,
-      );
+      return await apiFetchBlob(`/api/documents/${encodeURIComponent(source.id)}/pdf`, {
+        method: "POST",
+        body: JSON.stringify({ copyTypes, layoutVersion: PRINT_LAYOUT_VERSION }),
+      });
     } catch (error) {
       lastError = error;
-      if (signal?.aborted || isAbortError(error)) {
-        throw new DOMException("Aborted", "AbortError");
-      }
       if (attempt === PDF_RETRY_ATTEMPTS - 1 || !isRetryablePdfError(error)) throw error;
-      await delay(PDF_RETRY_DELAY_MS * (attempt + 1), signal);
+      await delay(PDF_RETRY_DELAY_MS * (attempt + 1));
     }
   }
   throw lastError;
@@ -138,17 +100,9 @@ export async function fetchDocumentPdfs(
         const blob = await fetchPdfWithRetry(source, copyTypes, signal);
         results[index] = { id: source.id, filename, ok: true, blob };
       } catch (error) {
-        if (signal?.aborted || isAbortError(error)) {
-          // Cancellation: leave this file out and stop the worker.
-          return;
-        }
         // Keep the HTTP status on the label so the failure list distinguishes a
         // render error (502) from a platform timeout (504) at a glance.
-        const message = isTimeoutError(error)
-          ? "สร้าง PDF ใช้เวลานานเกินไป"
-          : error instanceof Error
-            ? error.message
-            : "ไม่สามารถสร้าง PDF ได้";
+        const message = error instanceof Error ? error.message : "ไม่สามารถสร้าง PDF ได้";
         const status = error instanceof ApiRequestError ? error.status : undefined;
         results[index] = {
           id: source.id,

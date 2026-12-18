@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { TriangleAlert } from "lucide-react";
 import { supabase } from "../../lib/supabase";
-import { warmPdfAfterFinalize } from "../../lib/pdfWarm";
+import { warmPdfCache } from "../../lib/pdfWarm";
 import { useAuth, useClientProfile } from "../../hooks/useAuth";
 import { useItems } from "../../hooks/useItems";
 import { useToast } from "../../hooks/useToast";
@@ -581,7 +581,7 @@ export function CreditNoteForm({
       if (!targetDocId) throw new Error("เกิดข้อผิดพลาดในการบันทึก");
 
       toast.success(status === "issued" ? `${issueVerbTh}แล้ว` : "บันทึกฉบับร่างแล้ว");
-      if (status === "issued") warmPdfAfterFinalize(targetDocId);
+      if (status === "issued") warmPdfCache(targetDocId);
       navigate(`/documents/${targetDocId}`, { replace: true });
     } catch (err: any) {
       setError(err.message || "เกิดข้อผิดพลาด");

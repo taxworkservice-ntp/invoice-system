@@ -20,7 +20,7 @@ import { useCustomers } from "../../hooks/useCustomers";
 import { useCustomerReferenceHistory } from "../../hooks/useCustomerReferenceHistory";
 import { useToast } from "../../hooks/useToast";
 import { supabase } from "../../lib/supabase";
-import { warmPdfAfterFinalize } from "../../lib/pdfWarm";
+import { warmPdfCache } from "../../lib/pdfWarm";
 import { resolveDocNumber } from "../../lib/docNumber";
 import {
   PRINT_TITLE_PRESETS,
@@ -842,7 +842,7 @@ export function InvoiceFromQuotationForm() {
       );
 
       toast.success("สร้างใบแจ้งหนี้จากใบเสนอราคาแล้ว");
-      warmPdfAfterFinalize(record.document_id);
+      warmPdfCache(record.document_id);
       navigate(`/deals/${record.deal_id}`);
     } catch (err: any) {
       setError(err.message || "เกิดข้อผิดพลาดในการสร้างใบแจ้งหนี้");

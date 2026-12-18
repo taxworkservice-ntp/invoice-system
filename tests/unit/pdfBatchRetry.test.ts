@@ -41,28 +41,6 @@ describe("fetchDocumentPdfs retry", () => {
     const results = await fetchDocumentPdfs([SOURCE], { concurrency: 1 });
     expect(mockApiFetchBlob).toHaveBeenCalledTimes(1);
     expect(results[0].ok).toBe(true);
-    const options = mockApiFetchBlob.mock.calls[0][1] as RequestInit;
-    expect(options.signal).toBeInstanceOf(AbortSignal);
-    const body = JSON.parse(String(options.body));
-    expect(body).toMatchObject({ copyTypes: ["original"], interleave: 1 });
-  });
-
-  it("forwards cancellation to the in-flight request and stops the batch", async () => {
-    const controller = new AbortController();
-    mockApiFetchBlob.mockImplementation(
-      (_url, init) =>
-        new Promise((_resolve, reject) => {
-          const signal = init?.signal as AbortSignal | undefined;
-          signal?.addEventListener("abort", () =>
-            reject(new DOMException("Aborted", "AbortError")),
-          );
-        }),
-    );
-    const pending = fetchDocumentPdfs([SOURCE], { concurrency: 1, signal: controller.signal });
-    controller.abort();
-    const results = await pending;
-    expect(results).toEqual([]);
-    expect((mockApiFetchBlob.mock.calls[0][1] as RequestInit).signal?.aborted).toBe(true);
   });
 
   it("retries once after a transient 502 and then succeeds", async () => {

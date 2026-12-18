@@ -13,11 +13,6 @@ const LOCAL_CHROME_CANDIDATES = [
   "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
 ];
 
-// Serverless/Linux-only flags: avoid /dev/shm (small in Lambda) and disable
-// GPU work (Chromium's bundled headless shell has no GPU; SwiftShader is not
-// needed for DOM/PDF rendering and burns memory).
-const SERVERLESS_EXTRA_ARGS = ["--disable-dev-shm-usage", "--disable-gpu"];
-
 // Chromium launches can fail transiently under concurrency: @sparticuz/chromium
 // writes /tmp/chromium, and a second launch on the same instance can exec it
 // mid-write (ETXTBSY) or while it is briefly locked (EBUSY/EAGAIN). These are
@@ -25,9 +20,6 @@ const SERVERLESS_EXTRA_ARGS = ["--disable-dev-shm-usage", "--disable-gpu"];
 const RETRYABLE_LAUNCH_CODES = ["ETXTBSY", "EBUSY", "EAGAIN"];
 const LAUNCH_RETRY_ATTEMPTS = 4;
 const LAUNCH_RETRY_BASE_DELAY_MS = 250;
-
-const RESET_PENDING_MS = 1500;
-const RESET_CLOSE_MS = 2000;
 
 function isRetryableLaunchError(error) {
   const code = error?.code || error?.errno;
@@ -38,46 +30,6 @@ function isRetryableLaunchError(error) {
 
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-/** Race a promise against a timeout, always clearing the timer on settle. */
-function raceTimeout(promise, ms) {
-  return new Promise((resolve) => {
-    let done = false;
-    const timer = setTimeout(() => {
-      if (done) return;
-      done = true;
-      resolve({ timedOut: true, value: undefined, error: undefined });
-    }, Math.max(1, ms));
-    if (typeof timer?.unref === "function") timer.unref();
-
-    Promise.resolve(promise).then(
-      (value) => {
-        if (done) return;
-        done = true;
-        clearTimeout(timer);
-        resolve({ timedOut: false, value, error: undefined });
-      },
-      (error) => {
-        if (done) return;
-        done = true;
-        clearTimeout(timer);
-        resolve({ timedOut: false, value: undefined, error });
-      },
-    );
-  });
-}
-
-export function mergeChromiumArgs(baseArgs = [], extraArgs = []) {
-  const merged = [];
-  const seen = new Set();
-  for (const arg of [...baseArgs, ...extraArgs]) {
-    if (typeof arg !== "string" || !arg) continue;
-    if (seen.has(arg)) continue;
-    seen.add(arg);
-    merged.push(arg);
-  }
-  return merged;
 }
 
 async function findLocalChromium() {
@@ -93,13 +45,6 @@ async function findLocalChromium() {
 }
 
 export async function getChromiumExecutablePath() {
-  if (process.platform === "linux") {
-    // Disable the graphics stack before launch: this removes the WebGL/ANGLE/
-    // SwiftShader flags from chromium.args and avoids GPU memory overhead.
-    // (Note: @sparticuz/chromium v149's executablePath() still extracts the
-    // swiftshader archive, but it is never used when graphics are disabled.)
-    chromium.setGraphicsMode = false;
-  }
   if (process.env.CHROME_EXECUTABLE_PATH) return process.env.CHROME_EXECUTABLE_PATH;
   if (process.platform === "linux") return chromium.executablePath();
   const local = await findLocalChromium();
@@ -116,7 +61,7 @@ async function buildChromiumLaunchOptions() {
   if (process.platform === "linux") {
     return {
       executablePath,
-      args: mergeChromiumArgs(chromium.args, SERVERLESS_EXTRA_ARGS),
+      args: chromium.args,
       headless: chromium.headless,
     };
   }
@@ -129,7 +74,6 @@ async function buildChromiumLaunchOptions() {
 
 // Memoized so concurrent renders share a single executablePath() extraction
 // instead of racing to write /tmp/chromium — the root of the ETXTBSY failures.
-// Survives browser resets: retrying a launch never re-extracts the binary.
 // Reset on failure so a later request can retry the extraction.
 let launchOptionsPromise;
 
@@ -139,8 +83,7 @@ let launchOptionsPromise;
  * @sparticuz/chromium's args (--single-process, --no-zygote, headless shell)
  * are tuned for its bundled AWS Lambda binary — system Chrome on macOS hangs
  * in newPage() with them, so local/dev launches use plain headless Chrome.
- * Linux (production) keeps the bundled binary + its args unchanged, plus the
- * serverless-safe memory flags.
+ * Linux (production) keeps the bundled binary + its args unchanged.
  */
 export function getChromiumLaunchOptions() {
   if (!launchOptionsPromise) {
@@ -152,7 +95,13 @@ export function getChromiumLaunchOptions() {
   return launchOptionsPromise;
 }
 
-async function launchWithRetry(options) {
+/**
+ * Launch headless Chromium, retrying the transient spawn races that concurrent
+ * PDF renders hit on a shared serverless instance. Each attempt reuses the
+ * memoized executable path, so retries never re-extract the binary.
+ */
+export async function launchChromium() {
+  const options = await getChromiumLaunchOptions();
   let lastError;
   for (let attempt = 0; attempt < LAUNCH_RETRY_ATTEMPTS; attempt++) {
     try {
@@ -170,132 +119,4 @@ async function launchWithRetry(options) {
     }
   }
   throw lastError;
-}
-
-/**
- * Launch a fresh headless Chromium. Retries the transient spawn races that
- * concurrent PDF renders hit on a shared serverless instance. Each attempt
- * reuses the memoized executable path, so retries never re-extract the binary.
- *
- * Kept for callers that want an isolated browser (WHT certificate render).
- * PDF renders should use getSharedChromiumBrowser() below.
- */
-export async function launchChromium() {
-  const options = await getChromiumLaunchOptions();
-  return launchWithRetry(options);
-}
-
-// --- shared warm browser (PDF renders) -----------------------------------
-
-let sharedBrowserPromise = null;
-let sharedBrowser = null;
-let exitHookInstalled = false;
-
-function ensureExitHook() {
-  if (exitHookInstalled) return;
-  exitHookInstalled = true;
-  // Best-effort only: Playwright's Browser exposes no child-process handle,
-  // and the browser normally exits when its pipe closes with this process.
-  // Asking it to close on exit is harmless and helps when the event loop is
-  // still draining; it is not guaranteed to complete before process exit.
-  process.once("exit", () => {
-    const browser = sharedBrowser;
-    if (!browser) return;
-    try {
-      void browser.close().catch(() => undefined);
-    } catch {
-      // ignore
-    }
-  });
-}
-
-function startSharedBrowser() {
-  if (sharedBrowserPromise) return sharedBrowserPromise;
-
-  const promise = (async () => {
-    const options = await getChromiumLaunchOptions();
-    const browser = await launchWithRetry(options);
-    ensureExitHook();
-    browser.on("disconnected", () => {
-      if (sharedBrowserPromise === promise) sharedBrowserPromise = null;
-      if (sharedBrowser === browser) sharedBrowser = null;
-    });
-    return browser;
-  })();
-
-  sharedBrowserPromise = promise;
-  promise.then(
-    (browser) => {
-      // A reset/relaunch happened while this launch was in flight: close the
-      // orphan so no browser instance leaks.
-      if (sharedBrowserPromise === promise) {
-        sharedBrowser = browser;
-      } else {
-        browser.close().catch(() => undefined);
-      }
-    },
-    () => {
-      if (sharedBrowserPromise === promise) sharedBrowserPromise = null;
-    },
-  );
-  return promise;
-}
-
-/**
- * Return one warm, connected browser for this function instance. The browser
- * is launched once and reused across renders; a disconnected/crashed browser
- * is discarded and relaunched on the next call.
- */
-export async function getSharedChromiumBrowser() {
-  let browser = await startSharedBrowser();
-  if (browser?.isConnected?.()) {
-    if (sharedBrowser !== browser) sharedBrowser = browser;
-    ensureExitHook();
-    return browser;
-  }
-
-  if (sharedBrowserPromise) sharedBrowserPromise = null;
-  if (sharedBrowser === browser) sharedBrowser = null;
-  browser = await startSharedBrowser();
-  if (!browser?.isConnected?.()) {
-    throw new Error("Chromium browser is not connected");
-  }
-  sharedBrowser = browser;
-  return browser;
-}
-
-/**
- * Drop the shared browser (after a crash/disconnect, a hard render deadline,
- * or before retrying a transient render failure). The memo is cleared
- * synchronously so new callers launch fresh; the old browser is closed with a
- * bounded wait so a hung close cannot wedge the caller. Any launch that was
- * still in flight when reset ran closes itself when it eventually resolves.
- *
- * Launch options (`launchOptionsPromise`) deliberately survive: a reset must
- * not re-extract the Chromium binary.
- */
-export async function resetSharedChromiumBrowser() {
-  const pending = sharedBrowserPromise;
-  const known = sharedBrowser;
-  sharedBrowserPromise = null;
-  sharedBrowser = null;
-
-  let browser = known;
-  if (!browser && pending) {
-    const pendingResult = await raceTimeout(pending, RESET_PENDING_MS);
-    if (!pendingResult.timedOut && pendingResult.value) {
-      browser = pendingResult.value;
-    }
-  }
-  if (browser?.close) {
-    try {
-      await raceTimeout(browser.close(), RESET_CLOSE_MS);
-    } catch {
-      // ignore — best effort; a timed-out close cannot be awaited further
-    }
-  }
-}
-
-export async function closeSharedChromiumBrowser() {
-  await resetSharedChromiumBrowser();
 }

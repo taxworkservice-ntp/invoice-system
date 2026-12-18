@@ -18,7 +18,7 @@ import { priceHintKey, usePriceHints } from "../../hooks/usePriceHints";
 import { useToast } from "../../hooks/useToast";
 import { useItems } from "../../hooks/useItems";
 import { supabase } from "../../lib/supabase";
-import { warmPdfAfterFinalize } from "../../lib/pdfWarm";
+import { warmPdfCache } from "../../lib/pdfWarm";
 import { resolveDocNumber } from "../../lib/docNumber";
 import {
   DN_SECTION_TAG,
@@ -1386,7 +1386,7 @@ export function DeliveryNoteFromQuotationForm({
 
       toast.success(documentId ? "บันทึกร่างใบส่งของแล้ว" : "สร้างใบส่งของจากใบเสนอราคาแล้ว");
       // New delivery notes ship finalized — pre-warm. Draft edits stay lazy.
-      if (!documentId) warmPdfAfterFinalize(deliveryNoteId);
+      if (!documentId) warmPdfCache(deliveryNoteId);
       if (quotation.deal_id) navigate(`/deals/${quotation.deal_id}`);
       else navigate(`/documents/${deliveryNoteId}`);
     } catch (err: any) {

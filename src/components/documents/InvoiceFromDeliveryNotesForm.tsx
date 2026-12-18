@@ -21,7 +21,7 @@ import { useCustomers } from "../../hooks/useCustomers";
 import { useCustomerReferenceHistory } from "../../hooks/useCustomerReferenceHistory";
 import { useToast } from "../../hooks/useToast";
 import { supabase } from "../../lib/supabase";
-import { warmPdfAfterFinalize } from "../../lib/pdfWarm";
+import { warmPdfCache } from "../../lib/pdfWarm";
 import { resolveDocNumber } from "../../lib/docNumber";
 import { defaultInvoicePrintTitleVariant, readLastPrintTitleVariant } from "../../lib/docLabels";
 import { businessTodayString, localTodayString } from "../../lib/devDate";
@@ -1038,7 +1038,7 @@ export function InvoiceFromDeliveryNotesForm() {
       }
 
       toast.success("สร้างใบแจ้งหนี้จากใบส่งของแล้ว");
-      warmPdfAfterFinalize(record.document_id);
+      warmPdfCache(record.document_id);
       navigate(`/deals/${record.deal_id}`);
     } catch (err: any) {
       setError(err.message || "เกิดข้อผิดพลาดในการสร้างใบแจ้งหนี้");

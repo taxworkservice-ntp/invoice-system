@@ -32,7 +32,7 @@ import { useClientProfile, useWorkspaceRole } from "../../../hooks/useAuth";
 import { useToast } from "../../../hooks/useToast";
 import { useCreateDocument } from "../../../hooks/useCreateDocument";
 import { supabase } from "../../../lib/supabase";
-import { warmPdfAfterFinalize } from "../../../lib/pdfWarm";
+import { warmPdfCache } from "../../../lib/pdfWarm";
 import { voidDocumentWithSideEffects } from "../../../lib/documentVoid";
 import { copyDocumentAsDraft } from "../../../lib/documentCopy";
 import { deleteDraftDocument } from "../../../lib/documentDelete";
@@ -625,7 +625,7 @@ export default function DocumentDetailPage() {
         .eq("id", doc.id);
       await fetchDoc();
       toast.success(doc.doc_type === "debit_note" ? "ออกใบเพิ่มหนี้แล้ว" : "ออกใบลดหนี้แล้ว");
-      warmPdfAfterFinalize(doc.id);
+      warmPdfCache(doc.id);
     } catch (err: any) {
       setError(err.message);
     } finally {
@@ -642,7 +642,7 @@ export default function DocumentDetailPage() {
       }
       await confirmDraftReceipt(doc.id, userId);
       toast.success("ยืนยันการรับเงินสำเร็จ — บันทึกยอดและออกใบเสร็จแล้ว");
-      warmPdfAfterFinalize(doc.id);
+      warmPdfCache(doc.id);
       await fetchDoc();
     } catch (err: any) {
       setError(err.message || "เกิดข้อผิดพลาด");
