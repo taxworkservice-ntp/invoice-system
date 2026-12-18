@@ -2,6 +2,11 @@ import { createContext, createElement, useContext, useEffect, useRef, useState }
 import type { Dispatch, ReactNode, SetStateAction } from "react";
 import { supabase } from "../lib/supabase";
 import { clearViewAsWorkspaceId, getViewAsWorkspaceId, setViewAsWorkspaceId } from "../lib/viewAs";
+import {
+  decideAuthBootstrap,
+  type AuthBootstrapDecision,
+  type AuthBootstrapState,
+} from "../lib/authBootstrap";
 import type {
   ClientFeature,
   ClientFeatureKey,
@@ -151,6 +156,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const authUserIdRef = useRef<string | null>(null);
   const profileRef = useRef<Profile | null>(null);
   const reloadProfileRef = useRef<() => void>(() => {});
+  // Monotonic tokens make an older profile/workspace response unable to
+  // overwrite a newer user or a newer forced reload's state.
+  const loadSeqRef = useRef(0);
+  const workspaceSeqRef = useRef(0);
+  const inFlightUserIdRef = useRef<string | null>(null);
 
   function updateProfile(nextProfile: Profile | null) {
     profileRef.current = nextProfile;
@@ -164,6 +174,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   function clearAuthState() {
+    loadSeqRef.current += 1;
+    workspaceSeqRef.current += 1;
+    inFlightUserIdRef.current = null;
     authUserIdRef.current = null;
     clearViewAsWorkspaceId();
     updateProfile(null);
@@ -183,30 +196,50 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let active = true;
 
+    function isCurrent(token: number, userId: string) {
+      return active && loadSeqRef.current === token && authUserIdRef.current === userId;
+    }
+
+    function bootstrapState(): AuthBootstrapState {
+      return {
+        activeUserId: authUserIdRef.current,
+        loadedUserId: profileRef.current?.auth_user_id ?? null,
+        inFlightUserId: inFlightUserIdRef.current,
+      };
+    }
+
     async function signOutAndClear() {
+      const tokenAtStart = loadSeqRef.current;
       try {
         await supabase.auth.signOut();
       } catch {
         // ignore — session is already invalid
       }
+      // A SIGNED_OUT event or a newer sign-in may have moved state on while
+      // signOut() was pending; never let this stale cleanup wipe it.
+      if (loadSeqRef.current !== tokenAtStart) return;
       clearAuthState();
+      if (active) setLoading(false);
     }
 
-    async function fetchWorkspace(resolvedProfile: Profile | null) {
+    async function fetchWorkspace(resolvedProfile: Profile | null, token: number, userId: string) {
+      if (!isCurrent(token, userId)) return;
       if (!resolvedProfile || resolvedProfile.role !== "client") {
+        workspaceSeqRef.current += 1;
         clearWorkspace();
         return;
       }
 
+      const wsToken = ++workspaceSeqRef.current;
       setWorkspaceLoading(true);
       try {
         const workspaceData = await resolveWorkspaceData(resolvedProfile);
-        if (active) {
+        if (isCurrent(token, userId) && workspaceSeqRef.current === wsToken) {
           setClientProfile(workspaceData.clientProfile);
           setClientFeatures(workspaceData.clientFeatures);
         }
       } catch (err: any) {
-        if (active) {
+        if (isCurrent(token, userId) && workspaceSeqRef.current === wsToken) {
           if (err?.status === 400 || err?.status === 401 || err?.code === "PGRST301") {
             void signOutAndClear();
           } else {
@@ -215,38 +248,57 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           }
         }
       } finally {
-        if (active) setWorkspaceLoading(false);
+        if (isCurrent(token, userId) && workspaceSeqRef.current === wsToken) {
+          setWorkspaceLoading(false);
+        }
       }
     }
 
-    async function fetchProfile(userId: string) {
+    async function fetchProfile(userId: string, token: number) {
       try {
         setError(null);
         const resolvedProfile = await resolveProfile(userId);
-        if (active) {
-          updateProfile(resolvedProfile);
-          await fetchWorkspace(resolvedProfile);
-        }
+        if (!isCurrent(token, userId)) return;
+        updateProfile(resolvedProfile);
+        await fetchWorkspace(resolvedProfile, token, userId);
       } catch (err: any) {
-        if (active) {
-          if (err?.status === 400 || err?.status === 401 || err?.code === "PGRST301") {
-            void signOutAndClear();
-          } else {
-            setError(err.message || "Unable to load profile");
-            clearAuthState();
-          }
+        if (!isCurrent(token, userId)) return;
+        if (err?.status === 400 || err?.status === 401 || err?.code === "PGRST301") {
+          void signOutAndClear();
+        } else {
+          setError(err.message || "Unable to load profile");
+          clearAuthState();
+          setLoading(false);
         }
       } finally {
-        if (active) setLoading(false);
+        if (isCurrent(token, userId)) {
+          inFlightUserIdRef.current = null;
+          setLoading(false);
+        }
       }
+    }
+
+    // Applies the dedupe decision from lib/authBootstrap: a load starts with a
+    // fresh token, so any earlier profile/workspace response is ignored.
+    function applyDecision(decision: AuthBootstrapDecision) {
+      if (decision.action === "skip") return;
+      if (decision.action === "clear") {
+        clearAuthState();
+        setLoading(false);
+        return;
+      }
+      const token = ++loadSeqRef.current;
+      authUserIdRef.current = decision.userId;
+      inFlightUserIdRef.current = decision.userId;
+      if (decision.showLoading) setLoading(true);
+      void fetchProfile(decision.userId, token);
     }
 
     // Re-resolution entry point for enter/exitViewAs (effect runs once).
     reloadProfileRef.current = () => {
       const uid = authUserIdRef.current;
       if (uid) {
-        setLoading(true);
-        void fetchProfile(uid);
+        applyDecision(decideAuthBootstrap(bootstrapState(), "force-reload", uid));
       }
     };
 
@@ -254,29 +306,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (!active) return;
       if (sessionError) {
         await supabase.auth.signOut();
+        if (!active) return;
         clearAuthState();
         setLoading(false);
         return;
       }
       if (session?.expires_at && session.expires_at * 1000 <= Date.now()) {
         const { error: refreshError } = await supabase.auth.refreshSession();
+        if (!active) return;
         if (refreshError) {
           await supabase.auth.signOut();
+          if (!active) return;
           clearAuthState();
           setLoading(false);
           return;
         }
       }
+      if (!active) return;
       if (session && window.location.hash.includes("type=recovery")) {
         setRecovery(true);
       }
-      if (session?.user) {
-        authUserIdRef.current = session.user.id;
-        void fetchProfile(session.user.id);
-      } else {
-        clearAuthState();
-        setLoading(false);
-      }
+      const userId = session?.user?.id ?? null;
+      applyDecision(decideAuthBootstrap(bootstrapState(), "get-session", userId));
     });
 
     const {
@@ -288,41 +339,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setLoading(false);
         return;
       }
+      const userId = session?.user?.id ?? null;
       if (event === "SIGNED_IN" || event === "USER_UPDATED") {
-        if (session?.user) {
-          const isSameLoadedUser =
-            authUserIdRef.current === session.user.id &&
-            profileRef.current?.auth_user_id === session.user.id;
-          if (event === "SIGNED_IN" && isSameLoadedUser) {
-            return;
-          }
-          authUserIdRef.current = session.user.id;
-          setLoading(true);
-          void fetchProfile(session.user.id);
-        }
+        applyDecision(
+          decideAuthBootstrap(
+            bootstrapState(),
+            event === "SIGNED_IN" ? "signed-in" : "user-updated",
+            userId,
+          ),
+        );
         return;
       }
       if (event === "SIGNED_OUT") {
-        clearAuthState();
-        setLoading(false);
+        applyDecision(decideAuthBootstrap(bootstrapState(), "signed-out", null));
         return;
       }
       if (event === "INITIAL_SESSION") {
-        if (session?.user) {
-          authUserIdRef.current = session.user.id;
-          setLoading(true);
-          void fetchProfile(session.user.id);
-        } else {
-          clearAuthState();
-          setLoading(false);
-          setWorkspaceLoading(false);
-        }
+        applyDecision(decideAuthBootstrap(bootstrapState(), "initial-session", userId));
       }
     });
 
     return () => {
       active = false;
       subscription.unsubscribe();
+      loadSeqRef.current += 1;
+      workspaceSeqRef.current += 1;
+      inFlightUserIdRef.current = null;
     };
   }, []);
 
@@ -369,16 +411,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [profile]);
 
   async function refetchWorkspace() {
+    const currentProfile = profileRef.current;
+    const requestAuthId = currentProfile?.auth_user_id ?? authUserIdRef.current;
+    const wsToken = ++workspaceSeqRef.current;
     setWorkspaceLoading(true);
     try {
-      const workspaceData = await resolveWorkspaceData(profile);
+      const workspaceData = await resolveWorkspaceData(currentProfile);
+      if (workspaceSeqRef.current !== wsToken || authUserIdRef.current !== requestAuthId) return;
       setClientProfile(workspaceData.clientProfile);
       setClientFeatures(workspaceData.clientFeatures);
       setError(null);
     } catch (err: any) {
+      if (workspaceSeqRef.current !== wsToken || authUserIdRef.current !== requestAuthId) return;
       setError(err.message || "Unable to load workspace");
     } finally {
-      setWorkspaceLoading(false);
+      if (workspaceSeqRef.current === wsToken) setWorkspaceLoading(false);
     }
   }
 
