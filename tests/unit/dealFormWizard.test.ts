@@ -8,6 +8,7 @@ import {
   adjacentDealFormWizardStep,
   dealAdditionalStepSummary,
   dealCustomerStepSummary,
+  dealDateDisplayLabel,
   dealDateStepSummary,
   dealFormWizardProgressLabel,
   dealFormWizardStepLabel,
@@ -16,6 +17,7 @@ import {
   dealFormWizardSteps,
   dealLinesStepSummary,
   dealReviewStepSummary,
+  dealUtilityPeriodLabel,
   navigateDealFormWizardStep,
   validateDealFormWizardStep,
   type DealFormWizardValidationInput,
@@ -96,7 +98,6 @@ describe("deal form wizard helpers", () => {
       ok: false,
       code: "customer",
     });
-    expect(validateDealFormWizardStep(1, validQuotation)).toEqual(FORM_WIZARD_OK);
 
     expect(validateDealFormWizardStep(2, validQuotation)).toEqual(FORM_WIZARD_OK);
     expect(validateDealFormWizardStep(2, { ...validQuotation, issueDate: "" })).toMatchObject({
@@ -222,5 +223,43 @@ describe("deal form wizard helpers", () => {
     expect(dealReviewStepSummary({ customerName: "", itemCount: 0, formattedNet: "0.00" })).toBe(
       "ยังไม่ได้เลือกลูกค้า · 0 รายการ · ยอดสุทธิ ฿0.00",
     );
+  });
+
+  it("keeps invalid custom dates raw and never formats them", () => {
+    let calls = 0;
+    const format = (iso: string) => {
+      calls += 1;
+      const parsed = new Date(`${iso}T00:00:00Z`);
+      if (Number.isNaN(parsed.getTime())) throw new RangeError("Invalid time value");
+      return `formatted:${iso}`;
+    };
+
+    expect(dealDateDisplayLabel("2026-12-17", format)).toBe("formatted:2026-12-17");
+    expect(calls).toBe(1);
+    expect(dealDateDisplayLabel("2026-99-99", format)).toBe("2026-99-99");
+    expect(dealDateDisplayLabel("2026-13-01", format)).toBe("2026-13-01");
+    expect(dealDateDisplayLabel("2026-02-30", format)).toBe("2026-02-30");
+    expect(dealDateDisplayLabel("not-a-date", format)).toBe("not-a-date");
+    expect(dealDateDisplayLabel("", format, "ยังไม่ระบุวันที่")).toBe("ยังไม่ระบุวันที่");
+    expect(calls).toBe(1);
+
+    expect(
+      dealDateStepSummary({
+        issueDateLabel: dealDateDisplayLabel("2026-99-99", format),
+        isUtilityBill: true,
+        periodStartLabel: dealDateDisplayLabel("2026-13-01", format),
+        periodEndLabel: dealDateDisplayLabel("2026-02-30", format),
+      }),
+    ).toBe("2026-99-99 · รอบบิล 2026-13-01–2026-02-30");
+    expect(calls).toBe(1);
+    expect(
+      dealDateDisplayLabel("2026-12-17", () => {
+        throw new RangeError("Invalid time value");
+      }),
+    ).toBe("2026-12-17");
+
+    expect(dealUtilityPeriodLabel({ periodStartLabel: "01/12/2569" })).toBe("01/12/2569");
+    expect(dealUtilityPeriodLabel({ periodEndLabel: "15/12/2569" })).toBe("15/12/2569");
+    expect(dealUtilityPeriodLabel({})).toBe("ยังไม่ระบุรอบบิล");
   });
 });

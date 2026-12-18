@@ -42,12 +42,14 @@ import {
   adjacentDealFormWizardStep,
   dealAdditionalStepSummary,
   dealCustomerStepSummary,
+  dealDateDisplayLabel,
   dealDateStepSummary,
   dealFormWizardProgressLabel,
   dealFormWizardStepName,
   dealFormWizardSteps,
   dealLinesStepSummary,
   dealReviewStepSummary,
+  dealUtilityPeriodLabel,
   navigateDealFormWizardStep,
   validateDealFormWizardStep,
   type DealFormWizardKind,
@@ -2535,41 +2537,6 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   const showDnGrouping = hasDnItemLines || groupingEnabled;
   const showDnEmptyState = !hasDnItemLines;
 
-  // ---- Non-delivery-note accordion wizard (quotation / invoice / utility bill) ----
-  const dealStep1Done = validateDealFormWizardStep(1, dealWizardValidation).ok;
-  const dealStep2Done = validateDealFormWizardStep(2, dealWizardValidation).ok;
-  const dealStep3Done = validateDealFormWizardStep(3, dealWizardValidation).ok;
-  const dealStep4Done = validateDealFormWizardStep(4, dealWizardValidation).ok;
-  const formatDealMoney = (value: number) =>
-    value.toLocaleString("th-TH", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  const whtOptionLabel =
-    WHT_RATE_OPTIONS.find((option) => option.value === whtRate)?.label ?? String(whtRate);
-  const dealStep1Summary = dealCustomerStepSummary({ customerName: selectedCustomer?.name });
-  const dealStep2Summary = dealDateStepSummary({
-    issueDateLabel: issueDate ? docDate.date(issueDate) : "",
-    isUtilityBill,
-    periodStartLabel: utilityPeriodStart ? docDate.date(utilityPeriodStart) : "",
-    periodEndLabel: utilityPeriodEnd ? docDate.date(utilityPeriodEnd) : "",
-  });
-  const dealStep3Summary = dealLinesStepSummary(namedLineCount, formatDealMoney(tax.total));
-  const dealStep4Summary = dealAdditionalStepSummary({
-    vatRate,
-    whtLabel: whtOptionLabel,
-    note,
-  });
-  const dealStep5Summary = dealReviewStepSummary({
-    customerName: selectedCustomer?.name,
-    itemCount: namedLineCount,
-    formattedNet: formatDealMoney(tax.netPayable),
-  });
-  const dealSaveLabel = isEditingDraft
-    ? "บันทึกร่าง"
-    : experience.isSimpleMode
-      ? "บันทึกร่าง"
-      : "ตรวจสอบและบันทึก";
-  const dealProgressLabel = dealFormWizardProgressLabel(dealWizardKind);
-  const dealBannerMessage = dealStepError || error;
-
   // ---- Delivery-note wizard (standalone form B) ----
   const dnWizardValidation = {
     requireCustomer: true,
@@ -3712,8 +3679,8 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
               <div className="mt-1.5 flex justify-between">
                 <span className="text-ink-500">วันที่ส่งของ</span>
                 <span className="font-medium text-ink-900">
-                  {issueDate ? docDate.date(issueDate) : "-"}
-                  {issueDate && !isIssueDateToday && (
+                  {issueDate ? dealDateDisplayLabel(issueDate, docDate.date, "-") : "-"}
+                  {issueDate && isValidIsoDate(issueDate) && !isIssueDateToday && (
                     <span className="ml-2 rounded-full bg-warning-soft px-2 py-0.5 text-label font-medium text-warning-text">
                       {issueDate > todayString() ? "ล่วงหน้า" : "ย้อนหลัง"}
                     </span>
@@ -3862,6 +3829,51 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   }
 
 
+  // ---- Non-delivery-note accordion wizard (quotation / invoice / utility bill) ----
+  // Computed only on the non-DN path, below the delivery-note early return, so
+  // raw editable dates never reach the formatter while rendering a DN.
+  const formatDealDateLabel = (value: string) => dealDateDisplayLabel(value, docDate.date);
+  const dealDateLabel = formatDealDateLabel(issueDate);
+  const utilityPeriodStartLabel = formatDealDateLabel(utilityPeriodStart);
+  const utilityPeriodEndLabel = formatDealDateLabel(utilityPeriodEnd);
+  const dealUtilityPeriod = dealUtilityPeriodLabel({
+    periodStartLabel: utilityPeriodStartLabel,
+    periodEndLabel: utilityPeriodEndLabel,
+  });
+  const dealStep1Done = validateDealFormWizardStep(1, dealWizardValidation).ok;
+  const dealStep2Done = validateDealFormWizardStep(2, dealWizardValidation).ok;
+  const dealStep3Done = validateDealFormWizardStep(3, dealWizardValidation).ok;
+  const dealStep4Done = validateDealFormWizardStep(4, dealWizardValidation).ok;
+  const formatDealMoney = (value: number) =>
+    value.toLocaleString("th-TH", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const whtOptionLabel =
+    WHT_RATE_OPTIONS.find((option) => option.value === whtRate)?.label ?? String(whtRate);
+  const dealStep1Summary = dealCustomerStepSummary({ customerName: selectedCustomer?.name });
+  const dealStep2Summary = dealDateStepSummary({
+    issueDateLabel: dealDateLabel,
+    isUtilityBill,
+    periodStartLabel: utilityPeriodStartLabel,
+    periodEndLabel: utilityPeriodEndLabel,
+  });
+  const dealStep3Summary = dealLinesStepSummary(namedLineCount, formatDealMoney(tax.total));
+  const dealStep4Summary = dealAdditionalStepSummary({
+    vatRate,
+    whtLabel: whtOptionLabel,
+    note,
+  });
+  const dealStep5Summary = dealReviewStepSummary({
+    customerName: selectedCustomer?.name,
+    itemCount: namedLineCount,
+    formattedNet: formatDealMoney(tax.netPayable),
+  });
+  const dealSaveLabel = isEditingDraft
+    ? "บันทึกร่าง"
+    : experience.isSimpleMode
+      ? "บันทึกร่าง"
+      : "ตรวจสอบและบันทึก";
+  const dealProgressLabel = dealFormWizardProgressLabel(dealWizardKind);
+  const dealBannerMessage = dealStepError || error;
+
   return (
     <AppShell title={label} showBack>
       <div className="pb-4">
@@ -3999,7 +4011,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                 <p className="text-label text-ink-500">
                   ต้องเลือกทุกครั้ง — ไม่มีค่าเริ่มต้น เพื่อป้องกันวันที่ผิด
                 </p>
-                {!isIssueDateToday && issueDate !== "" && (
+                {!isIssueDateToday && issueDate !== "" && isValidIsoDate(issueDate) && (
                   <span className="shrink-0 rounded-full bg-warning-soft px-2.5 py-1 text-label font-medium text-warning-text">
                     {issueDate > todayString() ? "ล่วงหน้า" : "ย้อนหลัง"}
                   </span>
@@ -4011,14 +4023,16 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                   <div>
                     <div className="text-label text-ink-500">วันที่ที่ใช้บนเอกสาร</div>
                     <div className="mt-1 text-body font-semibold text-ink-900">
-                      {issueDate ? (
+                      {issueDate.trim() ? (
                         <>
-                          {docDate.date(issueDate)}
-                          <span className="ml-2 font-normal text-ink-500">
-                            {new Date(`${issueDate}T00:00:00`).toLocaleDateString("th-TH", {
-                              weekday: "long",
-                            })}
-                          </span>
+                          {dealDateLabel}
+                          {isValidIsoDate(issueDate) && (
+                            <span className="ml-2 font-normal text-ink-500">
+                              {new Date(`${issueDate}T00:00:00`).toLocaleDateString("th-TH", {
+                                weekday: "long",
+                              })}
+                            </span>
+                          )}
                         </>
                       ) : (
                         <span className="font-normal text-ink-400">ยังไม่เลือกวันที่</span>
@@ -4851,12 +4865,10 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                 </div>
                 <div className="flex items-start justify-between gap-3 px-3 py-2.5">
                   <div className="min-w-0">
-                    <div className="text-label text-ink-500">
-                      {dealFormWizardStepName(2, dealWizardKind)}
-                    </div>
+                    <div className="text-label text-ink-500">วันที่ออกเอกสาร</div>
                     <div className="mt-0.5 text-body font-medium text-ink-900">
-                      {issueDate ? (
-                        docDate.date(issueDate)
+                      {dealDateLabel ? (
+                        dealDateLabel
                       ) : (
                         <span className="font-normal text-danger-text">ยังไม่ได้เลือก</span>
                       )}
@@ -4865,12 +4877,36 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                   <button
                     type="button"
                     onClick={() => handleDealStepOpen(2)}
-                    aria-label={`แก้ไข${dealFormWizardStepName(2, dealWizardKind)}`}
+                    aria-label="แก้ไขวันที่ออกเอกสาร"
                     className="min-h-11 shrink-0 rounded-control px-2 py-1 text-label font-medium text-primary-deep hover:bg-primary-soft md:min-h-0"
                   >
                     แก้ไข
                   </button>
                 </div>
+                {isUtilityBill && (
+                  <div className="flex items-start justify-between gap-3 px-3 py-2.5">
+                    <div className="min-w-0">
+                      <div className="text-label text-ink-500">รอบบิล</div>
+                      <div className="mt-0.5 text-body font-medium text-ink-900">
+                        {utilityPeriodStart.trim() || utilityPeriodEnd.trim() ? (
+                          dealUtilityPeriod
+                        ) : (
+                          <span className="font-normal text-danger-text">
+                            ยังไม่ได้ระบุรอบบิล
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleDealStepOpen(2)}
+                      aria-label="แก้ไขรอบบิล"
+                      className="min-h-11 shrink-0 rounded-control px-2 py-1 text-label font-medium text-primary-deep hover:bg-primary-soft md:min-h-0"
+                    >
+                      แก้ไข
+                    </button>
+                  </div>
+                )}
                 <div className="flex items-start justify-between gap-3 px-3 py-2.5">
                   <div className="min-w-0">
                     <div className="text-label text-ink-500">รายการ</div>
@@ -4972,8 +5008,8 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                   <div className="flex justify-between mt-1.5">
                     <span className="text-ink-500">วันที่ออกเอกสาร</span>
                     <span className="font-medium text-ink-900">
-                      {issueDate ? docDate.date(issueDate) : "-"}
-                      {issueDate && !isIssueDateToday && (
+                      {dealDateLabel || "-"}
+                      {issueDate && isValidIsoDate(issueDate) && !isIssueDateToday && (
                         <span className="ml-2 rounded-full bg-warning-soft px-2 py-0.5 text-label font-medium text-warning-text">
                           {issueDate > todayString() ? "ล่วงหน้า" : "ย้อนหลัง"}
                         </span>

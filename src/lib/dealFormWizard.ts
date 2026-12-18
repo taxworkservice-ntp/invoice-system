@@ -185,6 +185,36 @@ export function dealCustomerStepSummary(input: { customerName?: string | null })
   return input.customerName?.trim() || "ยังไม่ได้เลือกลูกค้า";
 }
 
+/**
+ * Formats a raw editable ISO date for display only when it is a real calendar
+ * date. Invalid custom typing (e.g. `2026-99-99`) stays as the raw string so
+ * rendering never calls the date formatter on an Invalid Date.
+ */
+export function dealDateDisplayLabel(
+  value: string,
+  formatValid: (isoDate: string) => string,
+  fallback = "",
+): string {
+  const trimmed = value.trim();
+  if (!trimmed) return fallback;
+  if (!isValidIsoDate(trimmed)) return trimmed;
+  try {
+    return formatValid(trimmed);
+  } catch {
+    return trimmed;
+  }
+}
+
+export function dealUtilityPeriodLabel(input: {
+  periodStartLabel?: string;
+  periodEndLabel?: string;
+}): string {
+  const start = input.periodStartLabel?.trim() || "";
+  const end = input.periodEndLabel?.trim() || "";
+  if (start && end) return `${start}–${end}`;
+  return start || end || "ยังไม่ระบุรอบบิล";
+}
+
 export function dealDateStepSummary(input: {
   issueDateLabel: string;
   isUtilityBill?: boolean;
@@ -193,10 +223,7 @@ export function dealDateStepSummary(input: {
 }): string {
   const date = input.issueDateLabel.trim() || "ยังไม่ระบุวันที่";
   if (!input.isUtilityBill) return date;
-  const start = input.periodStartLabel?.trim() || "";
-  const end = input.periodEndLabel?.trim() || "";
-  const period = start && end ? `${start}–${end}` : start || end || "ยังไม่ระบุรอบบิล";
-  return `${date} · รอบบิล ${period}`;
+  return `${date} · รอบบิล ${dealUtilityPeriodLabel(input)}`;
 }
 
 export function dealLinesStepSummary(itemCount: number, formattedTotal: string): string {
