@@ -149,11 +149,8 @@ export function LineItemEditorModal({
   dnMode = false,
   onSave,
 }: LineItemEditorModalProps) {
-  const [dnPriceOpen, setDnPriceOpen] = useState(false);
   const [dnDetailsOpen, setDnDetailsOpen] = useState(false);
-  const pricePanelId = useId();
   const detailsPanelId = useId();
-  const openLineId = line?.id ?? null;
   const dnCatalogItem =
     line?.item_id ? (items.find((item) => item.id === line.item_id) ?? null) : null;
   const lineHasExtraDetails = line
@@ -171,10 +168,8 @@ export function LineItemEditorModal({
   const dnDetailsSelectionKey =
     open && line ? `${line.id}:${line.item_id ?? ""}` : null;
 
-  // Each editing session starts with the price section collapsed, except while
-  // confirmation is required (and it stays open after confirming, so the
-  // officer can collapse it deliberately). The details section starts expanded
-  // only when the line actually has details to show.
+  // Each editing session starts collapsed unless the line actually has
+  // details to show (the officer can collapse it again manually).
   useEffect(() => {
     if (!dnMode || !open) {
       dnDetailsSelectionRef.current = null;
@@ -184,16 +179,6 @@ export function LineItemEditorModal({
     dnDetailsSelectionRef.current = dnDetailsSelectionKey;
     setDnDetailsOpen(lineHasExtraDetailsRef.current);
   }, [dnMode, open, dnDetailsSelectionKey]);
-  useEffect(() => {
-    if (!dnMode || !open) return;
-    setDnPriceOpen(false);
-  }, [dnMode, open, openLineId]);
-  useEffect(() => {
-    if (!dnMode) return;
-    if (open && requirePriceReview && line && !line.price_confirmed) {
-      setDnPriceOpen(true);
-    }
-  }, [dnMode, open, openLineId, requirePriceReview, line]);
 
   if (!open || !line) return null;
 
@@ -232,10 +217,9 @@ export function LineItemEditorModal({
         )
       : 0;
 
-  // Delivery-note variant: compact primary fields with two collapsible
-  // advanced sections; all existing fields/callbacks remain reachable.
+  // Delivery-note variant: compact primary fields with a single collapsible
+  // details section; all existing fields/callbacks remain reachable.
   if (dnMode) {
-    const pricePanelOpen = dnPriceOpen || needsPriceConfirm;
     const saveAction = onSave ?? onClose;
     const remainingQty =
       remaining ??
@@ -255,16 +239,14 @@ export function LineItemEditorModal({
       >
         <div className="space-y-4">
           <div>
-            <span className="mb-1 block text-label font-medium text-ink-600">
-              ชื่อสินค้า / รายละเอียด
-            </span>
+            <span className="mb-1 block text-label font-medium text-ink-600">สินค้า / บริการ</span>
             <CatalogAutocomplete
               items={items}
               value={line.item_name}
               onChange={onNameChange}
               onSelect={onPickCatalogItem}
               matched={line.item_id != null}
-              placeholder="พิมพ์ชื่อสินค้าหรือบริการ — เลือกจากแค็ตตาล็อกหรือพิมพ์ใหม่"
+              placeholder="ค้นหาจากแค็ตตาล็อก หรือพิมพ์ชื่อใหม่"
               createDefaultUnit={line.unit || "ชิ้น"}
               onCreate={canCreateCatalogItem ? onCreateCatalogItem : undefined}
               onFullCreate={canCreateCatalogItem ? onFullCreateCatalogItem : undefined}
@@ -289,154 +271,128 @@ export function LineItemEditorModal({
             </p>
           )}
 
-          <div className="flex flex-wrap items-end gap-2">
-            <div className="w-28">
-              <NumericInput
-                label="จำนวนส่ง"
-                value={line.quantity}
-                onValueChange={(next) => onQuantity(String(next))}
-                maxFractionDigits={3}
-              />
-            </div>
-            <div className="w-24">
-              <Input
-                label="หน่วย"
-                value={line.unit}
-                onChange={(event) => onPatch({ unit: event.target.value })}
-                placeholder="ชิ้น"
-              />
-            </div>
-            {onSetRemaining && remaining != null && remaining > 0 && line.quantity !== remaining && (
-              <button
-                type="button"
-                onClick={onSetRemaining}
-                title={`ใส่คงเหลือทั้งหมด ${formatQty(remaining)} ${unitLabel}`.trim()}
-                className="mb-0.5 min-h-11 rounded-full border border-primary-border bg-primary-soft px-3 py-1 text-label font-medium text-primary-deep transition-colors hover:bg-primary-soft/70 md:min-h-0"
-              >
-                เต็ม
-              </button>
-            )}
-            <div className="mb-1 ml-auto text-right">
-              <div className="text-label font-medium tabular-nums text-ink-700">
-                ฿{formatCurrency(lineCalc.lineTotal)}
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-end gap-2">
+              <div className="w-28">
+                <NumericInput
+                  label="จำนวนส่ง"
+                  value={line.quantity}
+                  onValueChange={(next) => onQuantity(String(next))}
+                  maxFractionDigits={3}
+                />
               </div>
-              <div className="text-label tabular-nums text-ink-400">
+              <div className="w-24">
+                <Input
+                  label="หน่วย"
+                  value={line.unit}
+                  onChange={(event) => onPatch({ unit: event.target.value })}
+                  placeholder="ชิ้น"
+                />
+              </div>
+              {onSetRemaining &&
+                remaining != null &&
+                remaining > 0 &&
+                line.quantity !== remaining && (
+                  <button
+                    type="button"
+                    onClick={onSetRemaining}
+                    title={`ใส่คงเหลือทั้งหมด ${formatQty(remaining)} ${unitLabel}`.trim()}
+                    className="mb-0.5 min-h-11 rounded-full border border-primary-border bg-primary-soft px-3 py-1 text-label font-medium text-primary-deep transition-colors hover:bg-primary-soft/70 md:min-h-0"
+                  >
+                    เต็ม
+                  </button>
+                )}
+            </div>
+
+            {over && (
+              <div className="flex items-start gap-1.5 rounded-control border border-warning-border bg-warning-soft px-3 py-2 text-label leading-4 font-medium text-warning-text">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>
+                  เกินคงเหลือ {formatQty(round3(line.quantity - Math.max(0, remaining ?? 0)))}{" "}
+                  {unitLabel} — ตรวจสอบกับลูกค้าก่อนส่ง
+                </span>
+              </div>
+            )}
+
+            <div className={`grid gap-2 ${allowDiscount ? "grid-cols-2" : "grid-cols-1"}`}>
+              <NumericInput
+                label={`ราคา/หน่วย${requirePriceReview && !line.price_confirmed ? " • ต้องยืนยัน" : ""}`}
+                value={line.unit_price}
+                onValueChange={(next) =>
+                  onPatch({ unit_price: Math.max(0, next), price_confirmed: true })
+                }
+                maxFractionDigits={2}
+                minFractionDigits={2}
+              />
+              {allowDiscount && (
+                <NumericInput
+                  label="ส่วนลด %"
+                  value={line.discount_percent ?? 0}
+                  onValueChange={(next) => onPatch({ discount_percent: Math.max(0, next) })}
+                  maxFractionDigits={2}
+                  maxValue={100}
+                />
+              )}
+            </div>
+
+            {pricesInternalOnly && (
+              <p className="text-label leading-5 text-ink-500">
+                ราคานี้ใช้คิดยอดในระบบ ไม่แสดงในใบส่งของ
+              </p>
+            )}
+
+            {(priceHint || onOpenPriceHistory) && (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                {priceHint}
+                {onOpenPriceHistory ? (
+                  <button
+                    type="button"
+                    onClick={onOpenPriceHistory}
+                    className="ml-auto inline-flex items-center gap-1 text-label font-medium text-primary transition-colors hover:underline"
+                  >
+                    <History className="h-3.5 w-3.5" />
+                    ประวัติราคาขาย
+                  </button>
+                ) : null}
+              </div>
+            )}
+
+            {catalogExpectedPrice != null && (
+              <div className="flex items-start gap-1.5 rounded-control border border-warning-border bg-warning-soft px-3 py-2 text-label leading-4 text-warning-text">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>
+                  ต่างจากราคาแค็ตตาล็อก ฿{formatCurrency(catalogExpectedPrice)}/{line.unit} —
+                  ตรวจสอบก่อนยืนยัน
+                </span>
+              </div>
+            )}
+
+            {requirePriceReview && (
+              <PriceReviewControl
+                className={
+                  line.price_confirmed
+                    ? "rounded-control border border-line bg-paper-field px-3 py-2"
+                    : "rounded-control border border-warning-border bg-warning-soft/60 px-3 py-2"
+                }
+                confirmed={line.price_confirmed}
+                onConfirm={() => onPatch({ price_confirmed: true })}
+                onUnconfirm={() => onPatch({ price_confirmed: false })}
+                confirmLabel={`ยืนยันราคา ฿${formatCurrency(line.unit_price)}`}
+                hint="แก้ตัวเลขราคา = ยืนยันอัตโนมัติ"
+              />
+            )}
+
+            <div className="rounded-control border border-line-faint bg-paper-field px-3 py-2">
+              <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                <span className="text-label font-medium text-ink-600">ยอดรายการ</span>
+                <span className="text-body font-semibold tabular-nums text-ink-900">
+                  ฿{formatCurrency(lineCalc.lineTotal)}
+                </span>
+              </div>
+              <div className="mt-0.5 text-right text-label tabular-nums text-ink-500">
                 {formatQty(line.quantity)} × ฿{formatCurrency(line.unit_price)}
               </div>
             </div>
-          </div>
-
-          {over && (
-            <div className="flex items-start gap-1.5 rounded-control border border-warning-border bg-warning-soft px-3 py-2 text-label leading-4 font-medium text-warning-text">
-              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span>
-                เกินคงเหลือ {formatQty(round3(line.quantity - Math.max(0, remaining ?? 0)))}{" "}
-                {unitLabel} — ตรวจสอบกับลูกค้าก่อนส่ง
-              </span>
-            </div>
-          )}
-
-          <div className="rounded-control border border-card-border bg-white">
-            <button
-              type="button"
-              onClick={() => setDnPriceOpen((current) => !current)}
-              aria-expanded={pricePanelOpen}
-              aria-controls={pricePanelOpen ? pricePanelId : undefined}
-              disabled={needsPriceConfirm}
-              title={
-                needsPriceConfirm
-                  ? "ต้องยืนยันราคาก่อนจึงจะย่อหัวข้อนี้ได้"
-                  : undefined
-              }
-              className="flex min-h-11 w-full items-center gap-2 rounded-control px-3 py-2.5 text-left text-body font-medium text-ink-700 transition-colors hover:bg-paper-soft focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 disabled:cursor-default disabled:hover:bg-white md:min-h-0"
-            >
-              <ChevronRight
-                className={`h-4 w-4 shrink-0 text-ink-400 transition-transform ${
-                  pricePanelOpen ? "rotate-90" : ""
-                }`}
-              />
-              <span className="min-w-0 flex-1">ราคาและส่วนลด (ใช้คิดเงินต่อ)</span>
-              {needsPriceConfirm ? (
-                <span className="shrink-0 text-label font-medium text-warning-text">
-                  รอยืนยันราคา
-                </span>
-              ) : (
-                <span className="shrink-0 text-label tabular-nums text-ink-500">
-                  ฿{formatCurrency(line.unit_price)}
-                </span>
-              )}
-            </button>
-            {pricePanelOpen ? (
-              <div id={pricePanelId} className="space-y-3 border-t border-line-faint px-3 py-3">
-                <div className="grid grid-cols-2 gap-2">
-                  <NumericInput
-                    label={`ราคา/หน่วย${requirePriceReview && !line.price_confirmed ? " • ต้องยืนยัน" : ""}${pricesInternalOnly ? " (เก็บไว้คิดบิลต่อ)" : ""}`}
-                    value={line.unit_price}
-                    onValueChange={(next) =>
-                      onPatch({ unit_price: Math.max(0, next), price_confirmed: true })
-                    }
-                    maxFractionDigits={2}
-                    minFractionDigits={2}
-                  />
-                  {allowDiscount && (
-                    <NumericInput
-                      label="ส่วนลด %"
-                      value={line.discount_percent ?? 0}
-                      onValueChange={(next) => onPatch({ discount_percent: Math.max(0, next) })}
-                      maxFractionDigits={2}
-                      maxValue={100}
-                    />
-                  )}
-                </div>
-
-                {(priceHint || onOpenPriceHistory) && (
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                    {priceHint}
-                    {onOpenPriceHistory ? (
-                      <button
-                        type="button"
-                        onClick={onOpenPriceHistory}
-                        className="ml-auto inline-flex items-center gap-1 text-label font-medium text-primary transition-colors hover:underline"
-                      >
-                        <History className="h-3.5 w-3.5" />
-                        ประวัติราคาขาย
-                      </button>
-                    ) : null}
-                  </div>
-                )}
-
-                {catalogExpectedPrice != null && (
-                  <div className="flex items-start gap-1.5 rounded-control border border-warning-border bg-warning-soft px-3 py-2 text-label leading-4 text-warning-text">
-                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                    <span>
-                      ต่างจากราคาแค็ตตาล็อก ฿{formatCurrency(catalogExpectedPrice)}/{line.unit}{" "}
-                      — ตรวจสอบก่อนยืนยัน
-                    </span>
-                  </div>
-                )}
-
-                {requirePriceReview && (
-                  <PriceReviewControl
-                    className={
-                      line.price_confirmed
-                        ? "rounded-control border border-line bg-paper-field px-3 py-2"
-                        : "rounded-control border border-warning-border bg-warning-soft/60 px-3 py-2"
-                    }
-                    confirmed={line.price_confirmed}
-                    onConfirm={() => onPatch({ price_confirmed: true })}
-                    onUnconfirm={() => onPatch({ price_confirmed: false })}
-                    confirmLabel={`ยืนยันราคา ฿${formatCurrency(line.unit_price)}`}
-                    hint="แก้ตัวเลขราคา = ยืนยันอัตโนมัติ"
-                  />
-                )}
-
-                {pricesInternalOnly && (
-                  <p className="text-label leading-5 text-ink-400">
-                    โหมดนี้ซ่อนราคาใน PDF — ราคาในหัวข้อนี้มีไว้คิดยอดออกบิลต่อเท่านั้น
-                  </p>
-                )}
-              </div>
-            ) : null}
           </div>
 
           <div className="rounded-control border border-card-border bg-white">
@@ -528,34 +484,42 @@ export function LineItemEditorModal({
         <div className="sticky bottom-0 z-10 -mx-5 -mb-5 mt-4 border-t border-line-faint bg-white px-5 py-3">
           {needsPriceConfirm && (
             <p className="mb-2 text-label font-medium text-warning-text">
-              กรุณายืนยันราคาในหัวข้อ "ราคาและส่วนลด" ก่อนบันทึก
+              กรุณายืนยันราคาด้านบนก่อนบันทึก
             </p>
           )}
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            {!isNew && (
+          <div className="flex flex-wrap items-center gap-2">
+            {isNew ? (
+              <Button variant="secondary" onClick={onClose}>
+                ยกเลิก
+              </Button>
+            ) : (
               <button
                 type="button"
                 onClick={onDelete}
-                className="mr-auto inline-flex min-h-11 items-center text-label font-medium text-danger-text hover:text-danger-text md:min-h-0"
+                className="inline-flex min-h-11 items-center text-label font-medium text-danger-text hover:text-danger-text md:min-h-0"
               >
                 ลบรายการ
               </button>
             )}
-            <Button variant="secondary" onClick={onClose}>
-              ยกเลิก
-            </Button>
-            {isNew && onSaveAndAddAnother ? (
-              <Button
-                variant="secondary"
-                onClick={onSaveAndAddAnother}
-                disabled={needsPriceConfirm}
-              >
-                บันทึกและเพิ่มต่อ
+            <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+              {!isNew && (
+                <Button variant="secondary" onClick={onClose}>
+                  ยกเลิก
+                </Button>
+              )}
+              {isNew && onSaveAndAddAnother ? (
+                <Button
+                  variant="secondary"
+                  onClick={onSaveAndAddAnother}
+                  disabled={needsPriceConfirm}
+                >
+                  บันทึกและเพิ่มใหม่
+                </Button>
+              ) : null}
+              <Button onClick={saveAction} disabled={needsPriceConfirm}>
+                {isNew ? "เพิ่มรายการ" : "บันทึก"}
               </Button>
-            ) : null}
-            <Button onClick={saveAction} disabled={needsPriceConfirm}>
-              {isNew ? "เพิ่มรายการ" : "บันทึก"}
-            </Button>
+            </div>
           </div>
         </div>
       </Modal>

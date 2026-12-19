@@ -52,7 +52,7 @@ test.describe("deal form — carton line", () => {
 
       await page.getByRole("button", { name: "เพิ่มสินค้าหรือบริการ" }).click();
       const editor = page.locator("div.fixed.inset-0");
-      const itemInput = editor.getByPlaceholder(/พิมพ์ชื่อสินค้าหรือบริการ/);
+      const itemInput = editor.getByPlaceholder("ค้นหาจากแค็ตตาล็อก หรือพิมพ์ชื่อใหม่");
       await itemInput.fill(itemName);
       // Pick the catalog item (not a free-text line) — that is what carries
       // the carton option.
