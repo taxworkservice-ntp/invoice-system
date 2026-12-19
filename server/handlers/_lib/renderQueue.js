@@ -11,7 +11,8 @@
 // Priority/backpressure: background warm renders use priority "low".
 // - Low-priority work is skipped immediately when real (normal) work is active
 //   or waiting, and at most `maxPendingLow` low jobs may wait behind an active
-//   low-priority job.
+//   low-priority job (default 3, so a 4-variant finalize burst fits: one
+//   active + three waiting).
 // - Low-priority waiters never count toward the normal `maxPending` capacity,
 //   and normal work always drains before low-priority waiters — so real
 //   downloads can never receive 503 because of a warm backlog.
@@ -41,7 +42,7 @@ export class RenderDeadlineError extends Error {
   }
 }
 
-export function createSerialQueue({ maxPending = 4, maxPendingLow = 2 } = {}) {
+export function createSerialQueue({ maxPending = 4, maxPendingLow = 3 } = {}) {
   let active = false;
   let activeEntry = null;
   const pending = [];
@@ -133,7 +134,7 @@ export function createSerialQueue({ maxPending = 4, maxPendingLow = 2 } = {}) {
 
       if (isLow) {
         // Skip background warm work when real requests are active/waiting;
-        // allow at most one low job to wait behind an active low render.
+        // allow up to maxPendingLow low jobs to wait behind an active low render.
         if (
           (active && activeEntry?.priority === "normal") ||
           pending.length > 0 ||
