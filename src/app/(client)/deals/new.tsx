@@ -68,8 +68,6 @@ import {
   countDnSectionRows,
   countSectionItems,
   deriveDnDisplayBlocks,
-  findAddSectionMarkerIndex,
-  findInsertIndexAboveLine,
   getDnDuplicateSectionMarkers,
   getDnLineSectionMarkerIds,
   getDnSectionDisplayNumbers,
@@ -77,6 +75,7 @@ import {
   getDnSectionSummaries,
   getLegacyDnHeaderForConversion,
   insertDnLineIntoSection,
+  insertDnNamedSectionMarker,
   isDnDeliverableItemLine,
   isDnSectionMarker,
   moveDnLineToSection,
@@ -97,6 +96,12 @@ import {
   LineMoveButtons,
 } from "../../../components/documents/DnSectionMarkerRow";
 import { DnSectionCard } from "../../../components/documents/DnSectionCard";
+import { DnSectionHeadingModal } from "../../../components/documents/DnSectionHeadingModal";
+import { normalizeDnSectionHeading } from "../../../lib/dnSectionHeading";
+import {
+  isClassicV2Template,
+  shouldShowDnReferenceField,
+} from "../../../lib/dnTemplateFields";
 import { CustomerPickerModal } from "../../../components/customers/CustomerPickerModal";
 import { Spinner } from "../../../components/ui/Spinner";
 import { supabase } from "../../../lib/supabase";
@@ -104,7 +109,6 @@ import { getDocNumberErrorMessage, resolveDocNumber } from "../../../lib/docNumb
 import { resolveCreation } from "../../../lib/docCreation";
 import {
   focusDomId,
-  focusLineInput,
   focusLineRow,
   itemHasDnJobDetails,
   moveLine,
@@ -525,6 +529,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   });
   const userId = profile?.id;
   const { clientProfile } = useClientProfile(userId);
+  const isClassicV2 = isClassicV2Template(clientProfile);
   const { hasFeature } = useClientFeatures(userId);
   const { customers, loading: customersLoading, addCustomer } = useCustomers(userId);
   const { items, addItem, refetch: refetchItems } = useItems(userId);
@@ -557,11 +562,21 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   // lines are still new (an untouched new line is dropped on close).
   const [editingLineId, setEditingLineId] = useState<string | null>(null);
   const newLineIdsRef = useRef<Set<string>>(new Set());
+  // Add-SO-heading panel: add (top-level) or insert directly above a line.
+  const [sectionHeadingPanel, setSectionHeadingPanel] = useState<
+    { mode: "add" } | { mode: "insert-above"; lineId: string } | null
+  >(null);
+  // Amber empty-section warning only after Next/Save was attempted with one.
+  const [dnSectionWarningAttempted, setDnSectionWarningAttempted] = useState(false);
   // Baseline of a DN line when its editor opened — Cancel restores it and
   // drops a line whose session started blank.
   const lineEditSnapshotRef = useRef<{ id: string; line: LineItemForm } | null>(null);
-  // Marker of the SO section that launched the DN editor via "เพิ่มรายการใน SO นี้".
+  // Marker of the SO section that launched the DN editor via "เพิ่มรายการในหัวข้อนี้".
   const lineEditorSectionAnchorRef = useRef<string | null>(null);
+  // a new heading/row edit clears the previous attempted-empty highlight.
+  useEffect(() => {
+    setDnSectionWarningAttempted(false);
+  }, [lineItems]);
   useEffect(() => {
     if (!isDeliveryNote) return;
     if (editingLineId == null) {
@@ -756,7 +771,6 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   const frozenShowFullTotals = useRef<boolean | null>(null);
 
   const [saving, setSaving] = useState(false);
-  const [loadingLastInvoice, setLoadingLastInvoice] = useState(false);
   const [showConfirmModal, setShowConfirmModal] = useState(false);
   const [duplicateWarning, setDuplicateWarning] = useState<string[] | null>(null);
   const [editLoading, setEditLoading] = useState(Boolean(documentId));
@@ -783,85 +797,6 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
       setWhtRate(clientProfile.default_wht_rate);
     }
   }, [clientProfile]);
-
-  const loadLatestInvoiceLines = async () => {
-    if (!selectedCustomer || !userId || loadingLastInvoice) return;
-    setLoadingLastInvoice(true);
-    try {
-      const { data: invoices } = await supabase
-        .from("documents")
-        .select("id, customer_po_number, task_name")
-        .eq("user_id", userId)
-        .eq("customer_id", selectedCustomer.id)
-        .eq("doc_type", "invoice")
-        .in("status", ["sent", "paid", "partially_paid"])
-        .order("issue_date", { ascending: false })
-        .limit(1);
-      const latest = invoices?.[0];
-      if (!latest) {
-        toast.error("ลูกค้านี้ยังไม่มีใบแจ้งหนี้");
-        return;
-      }
-      const { data: lines, error: linesError } = await supabase
-        .from("document_line_items")
-        .select("*")
-        .eq("document_id", latest.id)
-        .order("sort_order", { ascending: true });
-      if (linesError) throw linesError;
-      const mapped = ((lines || []) as DocumentLineItem[]).map((line) => ({
-        id: line.id || crypto.randomUUID(),
-        item_id: line.item_id,
-        item_sku: line.item_sku,
-        item_name: line.item_name,
-        line_note: normalizeJobDetailsNote(line.line_note || "", knownJobDetailLabels),
-        image_url: line.image_url || null,
-        item_type: line.item_type,
-        unit_price: line.unit_price,
-        quantity: line.quantity,
-        discount_percent: line.discount_percent || 0,
-        unit: line.unit,
-        base_unit: line.unit,
-        carton_unit: line.carton_unit,
-        qty_per_carton:
-          line.qty_carton && line.quantity
-            ? line.base_quantity
-              ? line.base_quantity / line.quantity
-              : null
-            : null,
-        base_unit_price: null,
-        price_confirmed: false,
-        job_details_open: false,
-        job_color: "",
-        job_width: "",
-        job_height: "",
-        job_position: "",
-        job_material: "",
-        job_remark: "",
-        job_detail_values: {},
-        hide_amounts_on_print: line.hide_amounts_on_print,
-        isSectionMarker: false,
-      }));
-      if (mapped.length === 0) {
-        toast.error("ใบแจ้งหนี้ล่าสุดไม่มีรายการ");
-        return;
-      }
-      setDealStepError(null);
-      setLineItems(mapped);
-      // Carry the PO/job reference along with the lines — same customer,
-      // same job context.
-      if ((latest as { customer_po_number?: string | null }).customer_po_number) {
-        setCustomerPo((latest as { customer_po_number: string }).customer_po_number);
-      }
-      if ((latest as { task_name?: string | null }).task_name) {
-        setTaskName((latest as { task_name: string }).task_name);
-      }
-      toast.success("โหลดรายการจากใบแจ้งหนี้ล่าสุดแล้ว");
-    } catch (err: any) {
-      toast.error(err.message || "โหลดรายการไม่สำเร็จ");
-    } finally {
-      setLoadingLastInvoice(false);
-    }
-  };
 
   useEffect(() => {
     if (!documentId || !userId) return;
@@ -1749,6 +1684,12 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
 
   const toggleGrouping = (on: boolean) => {
     setDnStepError(null);
+    // Grouping with no headings yet asks for the first SO heading; cancel
+    // leaves the switch off and inserts nothing.
+    if (on && !lineItems.some((lineItem) => lineItem.isSectionMarker)) {
+      setSectionHeadingPanel({ mode: "add" });
+      return;
+    }
     // Turning off deletes the headers (with confirmation) — hidden markers
     // that still affect the printout would be worse than asking once.
     if (!on && lineItems.some((lineItem) => lineItem.isSectionMarker)) {
@@ -1762,29 +1703,30 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
     setGroupingEnabled(on);
   };
 
+  /** Open the add-SO-heading panel (nothing is inserted until confirmed). */
   const addSectionMarker = () => {
     setDnStepError(null);
-    const marker = createSectionMarker("");
-    setLineItems((prev) => {
-      const index = findAddSectionMarkerIndex(prev);
-      if (index == null) return prev;
-      return [...prev.slice(0, index), marker, ...prev.slice(index)];
-    });
-    focusLineInput(marker.id);
+    setSectionHeadingPanel({ mode: "add" });
   };
 
-  /** Insert a blank header directly above a line — no append-then-shuffle. */
+  /** Open the panel to insert a heading directly above a line. */
   const insertSectionMarkerAbove = (lineId: string) => {
     setDnStepError(null);
-    const marker = createSectionMarker("");
-    setLineItems((prev) => {
-      const index = findInsertIndexAboveLine(prev, lineId);
-      // Don't stack two blank headers — finish the current one first.
-      const prevLine = prev[index - 1];
-      if (prevLine && prevLine.isSectionMarker && !prevLine.item_name.trim()) return prev;
-      return [...prev.slice(0, index), marker, ...prev.slice(index)];
-    });
-    focusLineInput(marker.id);
+    setSectionHeadingPanel({ mode: "insert-above", lineId });
+  };
+
+  const confirmSectionHeading = (value: string) => {
+    const heading = normalizeDnSectionHeading(value);
+    const request = sectionHeadingPanel;
+    if (!heading || !request) return;
+    const marker = createSectionMarker(heading);
+    const result = insertDnNamedSectionMarker(lineItems, marker, request);
+    if (!result.inserted) return;
+    setSectionHeadingPanel(null);
+    setDnStepError(null);
+    setLineItems(result.lines);
+    setGroupingEnabled(true);
+    focusDnSection(marker.id);
   };
 
   /** Append a blank item at the end of a marker's section, opened in the editor modal. */
@@ -2079,6 +2021,9 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
     setError(null);
     if (isDeliveryNote) setDnStepError(null);
     else setDealStepError(null);
+    if (isDeliveryNote && emptyNamedSections.length > 0) {
+      setDnSectionWarningAttempted(true);
+    }
 
     if (!permissions.canCreateEditDocuments) {
       setError("คุณไม่มีสิทธิ์จัดทำเอกสาร");
@@ -2177,6 +2122,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
         if (emptyNamedSections.length > 0) {
           setDnStep(2);
           setDnStepError(DN_WIZARD_ERRORS.emptySection(emptyNamedSections[0].name));
+          setDnSectionWarningAttempted(true);
           focusDnSection(emptyNamedSections[0].markerId);
           return;
         }
@@ -2534,8 +2480,9 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
     [lineItems],
   );
   const hasDnItemLines = lineItems.some((l) => !l.isSectionMarker);
+  const hasDnSectionMarkers = lineItems.some((l) => l.isSectionMarker);
   const showDnGrouping = hasDnItemLines || groupingEnabled;
-  const showDnEmptyState = !hasDnItemLines;
+  const showDnEmptyState = !hasDnItemLines && !hasDnSectionMarkers;
 
   // ---- Delivery-note wizard (standalone form B) ----
   const dnWizardValidation = {
@@ -2570,6 +2517,9 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
     const result = validateDnWizardStep(dnStep, dnWizardValidation);
     if (!result.ok) {
       setDnStepError(result.error);
+      if (result.code === "empty-section" || (dnStep === 2 && emptyNamedSections.length > 0)) {
+        setDnSectionWarningAttempted(true);
+      }
       if (result.code === "print-mode") setAmountDisplaySubmitAttempted(true);
       if (result.code === "price-review" && pendingPriceReviewCount > 0) {
         setDnStepError(
@@ -2602,6 +2552,9 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
     const result = navigateDnWizardStep(dnStep, target, dnWizardValidation);
     if (!result.ok) {
       setDnStepError(result.error);
+      if (result.code === "empty-section" || (result.step === 2 && emptyNamedSections.length > 0)) {
+        setDnSectionWarningAttempted(true);
+      }
       if (result.code === "print-mode") setAmountDisplaySubmitAttempted(true);
       if (result.code === "price-review" && pendingPriceReviewCount > 0) {
         setDnStepError(
@@ -2668,7 +2621,9 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
             onMoveDown={() => moveLineItem(item.id, "down")}
             canMoveUp={idx > 0}
             canMoveDown={idx < lineItems.length - 1}
-            warnEmpty={emptySectionIds.has(item.id)}
+            warnEmpty={
+              emptySectionIds.has(item.id) && dnSectionWarningAttempted
+            }
             sectionNumber={markerNumber ?? undefined}
             itemCount={countSectionItems(lineItems, item.id)}
             onAddItem={() => addItemToSection(item.id)}
@@ -2846,7 +2801,9 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
         onMoveDown={() => moveSectionBlock(marker.id, "down")}
         canMoveUp={sectionIndex > 0}
         canMoveDown={sectionIndex >= 0 && sectionIndex < dnNamedSections.length - 1}
-        warnEmpty={emptySectionIds.has(marker.id)}
+        warnEmpty={
+          emptySectionIds.has(marker.id) && dnSectionWarningAttempted
+        }
         duplicateName={dnDuplicateSectionNames.get(marker.id) ?? null}
         sectionNumber={markerNumber ?? undefined}
         itemCount={itemCount}
@@ -3038,6 +2995,52 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                   max={addDaysString(businessToday, 365)}
                 />
 
+                <DnOptionalDetails
+                  open={dnDetailsOpen}
+                  onToggle={() => setDnDetailsOpen((v) => !v)}
+                >
+                  {isClassicV2 && (
+                    <PoTaskFields
+                      taskName={taskName}
+                      onTaskNameChange={setTaskName}
+                      customerPo={customerPo}
+                      onCustomerPoChange={setCustomerPo}
+                      taskSuggestions={referenceHistory.taskValues}
+                      poSuggestions={referenceHistory.poValues}
+                    />
+                  )}
+                  {vatRegistered && (
+                    <Input label="อัตรา VAT (%)" type="number" step="0.01" value={vatRate} disabled />
+                  )}
+                  <Select
+                    label="หัก ณ ที่จ่าย"
+                    value={whtRate}
+                    onChange={(e) => setWhtRate(e.target.value as WhtRate)}
+                  >
+                    {WHT_RATE_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </Select>
+                  <div>
+                    <label
+                      htmlFor="dn-note"
+                      className="mb-1 block text-label font-medium text-ink-600"
+                    >
+                      หมายเหตุ
+                    </label>
+                    <textarea
+                      id="dn-note"
+                      value={note}
+                      onChange={(event) => setNote(event.target.value)}
+                      rows={3}
+                      placeholder="เช่น ชำระภายใน 30 วัน โอนก่อนส่งของ"
+                      className="w-full whitespace-pre-line rounded-control border border-card-border bg-white px-3 py-2 text-body focus:border-primary focus:outline-none"
+                    />
+                  </div>
+                </DnOptionalDetails>
+
                 <CustomerPickerModal
                   open={customerPickerOpen}
                   customers={customers}
@@ -3084,7 +3087,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                       }
                     />
                     <p className="mt-1 text-label leading-4 text-ink-400">
-                      เปิดเพื่อเพิ่มหัวข้อ SO — แต่ละหัวข้อจะพิมพ์เหนือรายการที่อยู่ถัดลงไป
+                      เปิดเมื่อส่งหลายงานในใบส่งของเดียว — แต่ละหัวข้อจะพิมพ์เหนือรายการด้านล่าง
                     </p>
                     {legacyHeaderConverted && groupingEnabled && (
                       <p className="mt-1 text-label leading-5 text-ink-500">
@@ -3153,24 +3156,18 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                         <PlusCircle className="mr-1.5 h-4 w-4" />
                         เพิ่มสินค้าหรือบริการ
                       </Button>
-                      {selectedCustomer && !documentId && (
-                        <Button
-                          variant="secondary"
-                          className="w-full justify-center sm:w-auto"
-                          onClick={loadLatestInvoiceLines}
-                          disabled={loadingLastInvoice}
-                        >
-                          {loadingLastInvoice
-                            ? "กำลังโหลด..."
-                            : "คัดลอกจากใบแจ้งหนี้ล่าสุด"}
-                        </Button>
-                      )}
+                      <Button
+                        variant="secondary"
+                        className="w-full justify-center sm:w-auto"
+                        onClick={addSectionMarker}
+                      >
+                        <PlusCircle className="mr-1.5 h-4 w-4" />
+                        เพิ่มหัวข้อ SO
+                      </Button>
                     </div>
-                    {selectedCustomer && !documentId && (
-                      <p className="text-label text-ink-400">
-                        คัดลอกเฉพาะรายการสินค้า — แก้ไขจำนวนได้
-                      </p>
-                    )}
+                    <p className="text-label text-ink-400">
+                      หรือเริ่มด้วยหัวข้อ SO — ใช้เมื่อส่งหลายงานในใบส่งของเดียว
+                    </p>
                   </div>
                 )}
 
@@ -3369,49 +3366,23 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                     applyDnAmountDisplay(value);
                   }}
                 />
-                <DnOptionalDetails
-                  open={dnDetailsOpen}
-                  onToggle={() => setDnDetailsOpen((v) => !v)}
-                >
-                  <PoTaskFields
-                    taskName={taskName}
-                    onTaskNameChange={setTaskName}
-                    customerPo={customerPo}
-                    onCustomerPoChange={setCustomerPo}
-                    taskSuggestions={referenceHistory.taskValues}
-                    poSuggestions={referenceHistory.poValues}
-                  />
-                  {vatRegistered && (
-                    <Input label="อัตรา VAT (%)" type="number" step="0.01" value={vatRate} disabled />
-                  )}
-                  <Select
-                    label="หัก ณ ที่จ่าย"
-                    value={whtRate}
-                    onChange={(e) => setWhtRate(e.target.value as WhtRate)}
+                {!experience.isSimpleMode && (
+                  <DnOptionalDetails
+                    open={dnAdvancedOpen}
+                    onToggle={() => setDnAdvancedOpen((v) => !v)}
+                    title="ตัวเลือกเลขที่เอกสาร (ขั้นสูง)"
                   >
-                    {WHT_RATE_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </Select>
-                  <div>
-                    <label
-                      htmlFor="dn-note"
-                      className="mb-1 block text-label font-medium text-ink-600"
-                    >
-                      หมายเหตุ
-                    </label>
-                    <textarea
-                      id="dn-note"
-                      value={note}
-                      onChange={(event) => setNote(event.target.value)}
-                      rows={3}
-                      placeholder="เช่น ชำระภายใน 30 วัน โอนก่อนส่งของ"
-                      className="w-full whitespace-pre-line rounded-control border border-card-border bg-white px-3 py-2 text-body focus:border-primary focus:outline-none"
+                    <EditableDocNumber
+                      forceEnabled
+                      quiet
+                      ariaLabel="เลขที่เอกสาร"
+                      value={docNumberOverride}
+                      onChange={setDocNumberOverride}
+                      placeholder="เลขที่เอกสาร (เว้นว่าง = สร้างอัตโนมัติ)"
+                      autoGenerate={async () => await resolveDocNumber(userId!, type, issueDate)}
                     />
-                  </div>
-                </DnOptionalDetails>
+                  </DnOptionalDetails>
+                )}
               </div>
             </DeliveryNoteAccordionStep>
 
@@ -3550,7 +3521,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                       type="button"
                       onClick={() => {
                         setDnDetailsOpen(true);
-                        goToDnStep(3);
+                        goToDnStep(1);
                       }}
                       aria-label="แก้ไขข้อมูลเพิ่มเติม"
                       className="min-h-11 shrink-0 rounded-control px-2 py-1 text-label font-medium text-primary-deep hover:bg-primary-soft md:min-h-0"
@@ -3559,18 +3530,22 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                     </button>
                   </div>
                   <div className="mt-2 grid gap-x-4 gap-y-1.5 sm:grid-cols-2">
-                    <div className="flex justify-between gap-2 text-label">
-                      <span className="text-ink-500">ชื่อโครงการ</span>
-                      <span className="text-right font-medium text-ink-900">
-                        {taskName.trim() || "ไม่มี"}
-                      </span>
-                    </div>
-                    <div className="flex justify-between gap-2 text-label">
-                      <span className="text-ink-500">เลขที่ใบสั่งซื้อ (PO)</span>
-                      <span className="text-right font-medium text-ink-900">
-                        {customerPo.trim() || "ไม่มี"}
-                      </span>
-                    </div>
+                    {shouldShowDnReferenceField(isClassicV2, taskName) && (
+                      <div className="flex justify-between gap-2 text-label">
+                        <span className="text-ink-500">ชื่อโครงการ</span>
+                        <span className="text-right font-medium text-ink-900">
+                          {taskName.trim() || "ไม่มี"}
+                        </span>
+                      </div>
+                    )}
+                    {shouldShowDnReferenceField(isClassicV2, customerPo) && (
+                      <div className="flex justify-between gap-2 text-label">
+                        <span className="text-ink-500">เลขที่ใบสั่งซื้อ (PO)</span>
+                        <span className="text-right font-medium text-ink-900">
+                          {customerPo.trim() || "ไม่มี"}
+                        </span>
+                      </div>
+                    )}
                     <div className="flex justify-between gap-2 text-label">
                       <span className="text-ink-500">VAT</span>
                       <span className="text-right font-medium text-ink-900">
@@ -3591,24 +3566,6 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                     </div>
                   </div>
                 </div>
-
-                {!experience.isSimpleMode && (
-                  <DnOptionalDetails
-                    open={dnAdvancedOpen}
-                    onToggle={() => setDnAdvancedOpen((v) => !v)}
-                    title="ตัวเลือกเลขที่เอกสาร (ขั้นสูง)"
-                  >
-                    <EditableDocNumber
-                      forceEnabled
-                      quiet
-                      ariaLabel="เลขที่เอกสาร"
-                      value={docNumberOverride}
-                      onChange={setDocNumberOverride}
-                      placeholder="เลขที่เอกสาร (เว้นว่าง = สร้างอัตโนมัติ)"
-                      autoGenerate={async () => await resolveDocNumber(userId!, type, issueDate)}
-                    />
-                  </DnOptionalDetails>
-                )}
               </div>
             </DeliveryNoteAccordionStep>
           </div>
@@ -3790,6 +3747,12 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
             </div>
           </div>
         </Modal>
+
+        <DnSectionHeadingModal
+          open={sectionHeadingPanel != null}
+          onClose={() => setSectionHeadingPanel(null)}
+          onConfirm={confirmSectionHeading}
+        />
 
         <ItemCreateModal
           open={itemCreateModal.open}
@@ -4316,20 +4279,8 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
               </div>
               <div className="space-y-2">
                   {!isUtilityBill && lineItems.length === 0 && (
-                    <div className="rounded-control border border-dashed border-line bg-paper-field px-4 py-4 text-center text-label text-ink-400 space-y-2">
-                      <div>ยังไม่มีรายการ — เพิ่มสินค้าหรือบริการโดยคลิกปุ่มด้านล่าง</div>
-                      {selectedCustomer && !documentId && (
-                        <button
-                          type="button"
-                          onClick={loadLatestInvoiceLines}
-                          disabled={loadingLastInvoice}
-                          className="inline-flex items-center gap-1 text-label font-medium text-primary hover:underline disabled:opacity-50"
-                        >
-                          {loadingLastInvoice
-                            ? "กำลังโหลด..."
-                            : "ใช้รายการจากใบแจ้งหนี้ล่าสุดของลูกค้านี้"}
-                        </button>
-                      )}
+                    <div className="rounded-control border border-dashed border-line bg-paper-field px-4 py-4 text-center text-label text-ink-400">
+                      ยังไม่มีรายการ — เพิ่มสินค้าหรือบริการโดยคลิกปุ่มด้านล่าง
                     </div>
                   )}
                   {lineItems.map((item, idx) => {
@@ -4370,7 +4321,9 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                                 onMoveDown={() => moveLineItem(item.id, "down")}
                                 canMoveUp={idx > 0}
                                 canMoveDown={idx < lineItems.length - 1}
-                                warnEmpty={emptySectionIds.has(item.id)}
+                                warnEmpty={
+                                  emptySectionIds.has(item.id) && dnSectionWarningAttempted
+                                }
                                 sectionNumber={markerNumber ?? undefined}
                                 itemCount={countSectionItems(lineItems, item.id)}
                                 onAddItem={() => addItemToSection(item.id)}

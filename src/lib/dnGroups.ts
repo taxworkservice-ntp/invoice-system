@@ -494,6 +494,60 @@ export function findAddSectionMarkerIndex<
   return 0;
 }
 
+export type DnNamedMarkerPlacement =
+  | { mode: "add" }
+  | { mode: "insert-above"; lineId: string };
+
+export interface DnNamedMarkerInsertion<T> {
+  lines: T[];
+  inserted: boolean;
+}
+
+/**
+ * Insert a named SO heading created by the add-SO panel.
+ *
+ * Unlike the old blank-marker shortcut, a non-empty heading from the modal is
+ * never silently dropped: a blank heading adjacent to the insertion point is
+ * replaced by the named one (preserving its position and the following items'
+ * section). The `inserted` flag lets callers enable grouping/focus only when
+ * the line list actually changed.
+ */
+export function insertDnNamedSectionMarker<
+  T extends { id: string; isSectionMarker: boolean; item_name: string },
+>(
+  lines: T[],
+  marker: T,
+  placement: DnNamedMarkerPlacement,
+): DnNamedMarkerInsertion<T> {
+  if (!marker.isSectionMarker || !marker.item_name.trim()) {
+    return { lines, inserted: false };
+  }
+  if (placement.mode === "add") {
+    const last = lines[lines.length - 1];
+    if (last && last.isSectionMarker && !last.item_name.trim()) {
+      return { lines: [...lines.slice(0, -1), marker], inserted: true };
+    }
+    const index = findAddSectionMarkerIndex(lines) ?? lines.length;
+    return {
+      lines: [...lines.slice(0, index), marker, ...lines.slice(index)],
+      inserted: true,
+    };
+  }
+  const index = findInsertIndexAboveLine(lines, placement.lineId);
+  const targetFound = index < lines.length && lines[index]?.id === placement.lineId;
+  const previous = lines[index - 1];
+  if (targetFound && previous && previous.isSectionMarker && !previous.item_name.trim()) {
+    return {
+      lines: [...lines.slice(0, index - 1), marker, ...lines.slice(index)],
+      inserted: true,
+    };
+  }
+  return {
+    lines: [...lines.slice(0, index), marker, ...lines.slice(index)],
+    inserted: true,
+  };
+}
+
 /**
  * Index at which a new item goes to land at the end of the section led by
  * `markerId` (just before the next marker, or the end of the list).

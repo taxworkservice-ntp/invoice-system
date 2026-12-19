@@ -52,7 +52,7 @@ export function DnSectionCard({
   rowCount,
   hasVisibleRows,
   onAddItem,
-  addItemLabel = "เพิ่มรายการใน SO นี้",
+  addItemLabel = "เพิ่มรายการในหัวข้อนี้",
   children,
 }: DnSectionCardProps) {
   const [collapsed, setCollapsed] = useState(false);
@@ -107,7 +107,7 @@ export function DnSectionCard({
         }`}
       >
         <div
-          className={`rounded-t-card p-3 ${
+          className={`rounded-t-card px-3 py-2.5 ${
             warnEmpty ? "bg-warning-soft/40" : "bg-paper-soft/50"
           }`}
         >
@@ -131,15 +131,14 @@ export function DnSectionCard({
             ) : null}
             <div className="min-w-0 flex-1">
               <Input
-                label="เลข SO / ชื่อหัวข้อกลุ่ม"
-                aria-label={`เลข SO / ชื่อหัวข้อกลุ่ม หัวข้อ ${sectionNumber ?? "?"} ${headingLabel}`.trim()}
+                label="เลข SO หรือชื่องาน"
+                aria-label={`เลข SO หรือชื่องาน${
+                  sectionNumber ? ` หัวข้อ ${sectionNumber}` : ""
+                }${headingLabel ? ` ${headingLabel}` : ""}`}
                 value={value}
                 onChange={(event) => onChange(event.target.value)}
-                placeholder="เช่น SO-2026-001"
+                placeholder="เช่น SO-2026-001 หรือ งานติดตั้งรอบ 1"
               />
-              <p className="mt-1 text-label leading-4 text-ink-400">
-                พิมพ์เป็นหัวข้อเหนือรายการในหัวข้อนี้ · ใช้ชื่อกลุ่มงานแทนเลข SO ได้
-              </p>
             </div>
             <div className="mt-5">
               <ActionMenu
@@ -150,7 +149,7 @@ export function DnSectionCard({
             </div>
           </div>
 
-          <div className="mt-2 flex flex-wrap items-center gap-2 md:pl-10">
+          <div className="mt-1.5 flex flex-wrap items-center gap-2 md:pl-10">
             <span className="inline-flex items-center rounded-full border border-card-border bg-white px-2.5 py-1 text-label font-medium text-ink-600">
               {itemCount} รายการส่ง
             </span>
@@ -163,7 +162,7 @@ export function DnSectionCard({
           </div>
 
           {warnEmpty && (visibleRows || collapsed) ? (
-            <p className="mt-2 text-label leading-4 font-medium text-warning-text">
+            <p className="mt-2 text-label leading-4 font-medium text-warning-text md:pl-10">
               ยังไม่มีรายการที่ส่งในหัวข้อนี้ — ใส่จำนวนส่งหรือลบหัวข้อนี้
             </p>
           ) : null}
@@ -172,12 +171,35 @@ export function DnSectionCard({
         {!collapsed ? (
           <div id={bodyId} className="space-y-2 p-2.5 sm:p-3">
             {children}
-            {warnEmpty && !visibleRows ? (
-              <p className="rounded-control border border-dashed border-card-border px-3 py-4 text-center text-label text-ink-400">
-                ยังไม่มีรายการที่ส่งในหัวข้อนี้ — ใส่จำนวนส่งหรือลบหัวข้อนี้
-              </p>
-            ) : null}
-            {onAddItem ? (
+            {!visibleRows ? (
+              <div
+                className={`rounded-control border border-dashed px-3 py-4 text-center ${
+                  warnEmpty
+                    ? "border-warning-border bg-warning-soft/40"
+                    : "border-card-border bg-paper-soft/30"
+                }`}
+              >
+                <p
+                  className={`text-label leading-5 ${
+                    warnEmpty ? "font-medium text-warning-text" : "text-ink-500"
+                  }`}
+                >
+                  {warnEmpty
+                    ? "ยังไม่มีรายการที่ส่งในหัวข้อนี้ — ใส่จำนวนส่งหรือลบหัวข้อนี้"
+                    : "ยังไม่มีรายการในหัวข้อนี้"}
+                </p>
+                {onAddItem ? (
+                  <button
+                    type="button"
+                    onClick={onAddItem}
+                    className="mt-2 inline-flex min-h-11 w-full items-center justify-center gap-1 rounded-control border border-card-border bg-white px-2 py-1.5 text-label font-medium text-ink-600 transition-colors hover:border-primary hover:text-primary md:min-h-0"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    {addItemLabel}
+                  </button>
+                ) : null}
+              </div>
+            ) : onAddItem ? (
               <button
                 type="button"
                 onClick={onAddItem}
