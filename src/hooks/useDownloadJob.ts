@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState } from "react";
+import { isAbortError } from "../lib/pdfRequest";
 
 export type DownloadJobStatus = "idle" | "running" | "done" | "error";
 
@@ -35,6 +36,7 @@ const IDLE: DownloadJobState = { status: "idle", current: 0, total: 0, result: n
 /**
  * Single "download job" state machine reused by every export entry point:
  * idle → running (progress + cancel) → done/error (result summary).
+ * User cancellation returns cleanly to idle instead of surfacing an error.
  */
 export function useDownloadJob() {
   const [state, setState] = useState<DownloadJobState>(IDLE);
@@ -53,6 +55,10 @@ export function useDownloadJob() {
         setState((prev) => ({ ...prev, status: "done", result: result ?? null }));
         return result ?? null;
       } catch (error) {
+        if (isAbortError(error) || controller.signal.aborted) {
+          setState(IDLE);
+          return null;
+        }
         setState((prev) => ({
           ...prev,
           status: "error",
