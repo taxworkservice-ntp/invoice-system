@@ -1,10 +1,10 @@
 import { useEffect } from "react";
-import { PrintDocument, type CopyType } from "./PrintDocument";
-import { PrintDocumentClassicV2 } from "./PrintDocumentClassicV2";
+import { PrintDocumentSheet } from "./PrintDocumentSheet";
 import { PrintErrorBoundary } from "./PrintErrorBoundary";
 import { PrintAppendix } from "./PrintAppendix";
 import { applyAppendixToData, type PrintDocumentData } from "../../lib/print";
-import { getPrintBatches } from "../../lib/printBatches";
+import { buildPrintSheetPlan } from "../../lib/printSheets";
+import type { CopyType } from "./PrintDocument";
 
 const READY_ASSET_CAP_MS = 5000;
 
@@ -55,19 +55,11 @@ export function PrintExportDocument({
   blankForm?: boolean;
   dnAppendix?: boolean;
 }) {
-  const batches = getPrintBatches(data, blankForm);
+  const entries = buildPrintSheetPlan(data, { copyTypes, interleave, blankForm });
   const { appendix } = applyAppendixToData({
     ...data,
     document: { ...data.document, dn_appendix: dnAppendix },
   });
-  // Two-copy page order (interleave=false restores the legacy layout where
-  // each copy prints complete first). Default interleaves page-by-page
-  // (original p1, copy p1, …) so page pairs stay together; copyTypes order
-  // still decides which copy leads each pair, and page numbers stay per-copy
-  // (หน้า i/N of that copy), not per-PDF.
-  const pagePlan = interleave
-    ? batches.flatMap((_, i) => copyTypes.map((type) => ({ type, index: i })))
-    : copyTypes.flatMap((type) => batches.map((_, i) => ({ type, index: i })));
 
   useEffect(() => {
     let cancelled = false;
@@ -112,41 +104,11 @@ export function PrintExportDocument({
           console.error("[print] export render failed", err);
         }}
       >
-        {pagePlan.map(({ type, index: i }) => {
-          const { kind, batch } = batches[i];
-          return (
-            <div className="print-export-page" key={`${type}-p${i}`}>
-              {data.template === "classic_v2" ? (
-                <PrintDocumentClassicV2
-                  data={data}
-                  copyType={type}
-                  pageMode={batch.mode}
-                  pageIndex={i + 1}
-                  totalPages={batches.length}
-                  batchLineItems={kind === "line_items" ? batch.items : undefined}
-                  batchBillingNoteInvoices={kind === "billing_invoices" ? batch.items : undefined}
-                  batchReceiptInvoices={kind === "receipt_invoices" ? batch.items : undefined}
-                  batchStartIndex={kind === "line_items" ? batch.startIndex : undefined}
-                  summaryStartIndex={batch.startIndex}
-                  blankForm={blankForm}
-                />
-              ) : (
-                <PrintDocument
-                  data={data}
-                  copyType={type}
-                  pageMode={batch.mode}
-                  pageIndex={i + 1}
-                  totalPages={batches.length}
-                  batchLineItems={kind === "line_items" ? batch.items : undefined}
-                  batchBillingNoteInvoices={kind === "billing_invoices" ? batch.items : undefined}
-                  batchReceiptInvoices={kind === "receipt_invoices" ? batch.items : undefined}
-                  summaryStartIndex={batch.startIndex}
-                  blankForm={blankForm}
-                />
-              )}
-            </div>
-          );
-        })}
+        {entries.map((entry) => (
+          <div className="print-export-page" key={entry.key}>
+            <PrintDocumentSheet data={data} entry={entry} />
+          </div>
+        ))}
         {appendix.enabled && (
           <div className="print-export-page">
             <PrintAppendix data={appendix} template={data.template} />

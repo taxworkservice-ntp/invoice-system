@@ -532,19 +532,6 @@ html[data-accent-mode="gradient"] .print-theme-modern {
   page-break-inside: avoid;
 }
 
-.print-delivery-note .print-table th:nth-child(n + 5),
-.print-delivery-note .print-table td:nth-child(n + 5) {
-  display: none;
-}
-
-.print-delivery-note .print-totals > div:nth-child(2) {
-  display: none;
-}
-
-.print-delivery-note .print-totals {
-  display: block;
-}
-
 .print-modern-blank-row td { height: 6mm; }
 
 @page {

@@ -6,13 +6,12 @@ import { Spinner } from "../../../components/ui/Spinner";
 import { SectionCard } from "../../../components/ui/SectionCard";
 import { Switch } from "../../../components/ui/Switch";
 import { StatusBadge } from "../../../components/ui/StatusBadge";
-import { PrintDocument } from "../../../components/print/PrintDocument";
+import { PrintDocumentSheet } from "../../../components/print/PrintDocumentSheet";
 import type { CopyType } from "../../../components/print/PrintDocument";
-import { PrintDocumentClassicV2 } from "../../../components/print/PrintDocumentClassicV2";
 import { PrintErrorBoundary } from "../../../components/print/PrintErrorBoundary";
 import { PrintExportDocument } from "../../../components/print/PrintExportDocument";
 import { getPrintDocumentData, type PrintDocumentData } from "../../../lib/print";
-import { getPrintBatches } from "../../../lib/printBatches";
+import { buildPrintSheetPlan, findOverflowPrintPages, fitPrintScale } from "../../../lib/printSheets";
 import { apiFetchBlob } from "../../../lib/api";
 import { buildZipBlob, safeZipSegment } from "../../../lib/download/zip";
 import { saveBlobToDevice } from "../../../lib/download/browserDownload";
@@ -28,7 +27,7 @@ import {
   withPdfRequestSignal,
 } from "../../../lib/pdfRequest";
 import { useToast } from "../../../hooks/useToast";
-import { PRINT_LAYOUT_VERSION, PRINT_SHEET_HEIGHT_PX } from "../../../constants";
+import { PRINT_LAYOUT_VERSION } from "../../../constants";
 import { useWorkspaceFeatures } from "../../../hooks/useAuth";
 import { parseCopyTypesParam } from "../../../lib/printExportRoute";
 
@@ -244,12 +243,11 @@ export default function DocumentPrintPreviewPage() {
       const sheetHeight = sheet.scrollHeight;
       if (!sheetWidth || !sheetHeight) return;
 
-      const scale = Math.min(1, availableWidth / sheetWidth);
-      const scaledWidth = sheetWidth * scale;
-      setPreviewScale(scale);
-      setPreviewHeight(sheetHeight * scale);
+      const fit = fitPrintScale(availableWidth, sheetWidth, sheetHeight);
+      setPreviewScale(fit.scale);
+      setPreviewHeight(fit.height);
       setPreviewViewportWidth(availableWidth);
-      setPreviewMarginLeft((availableWidth - scaledWidth) / 2);
+      setPreviewMarginLeft((availableWidth - fit.width) / 2);
     }
 
     requestAnimationFrame(() => updatePreviewScale());
@@ -276,26 +274,8 @@ export default function DocumentPrintPreviewPage() {
     const container = previewSheetRef.current;
     if (!container) return;
 
-    const limitPx = PRINT_SHEET_HEIGHT_PX + 2;
     const measure = () => {
-      // The preview shows the original and the copy, so the sheets are counted
-      // per copy: the copy's sheets carry `print-copy`. Both copies overflow
-      // identically, so the page is reported once.
-      const over: number[] = [];
-      const pageOf = new Map<HTMLElement, number>();
-      const counters = { original: 0, copy: 0 };
-      container.querySelectorAll<HTMLElement>(".print-sheet").forEach((sheet) => {
-        const isCopy = sheet.classList.contains("print-copy");
-        counters[isCopy ? "copy" : "original"] += 1;
-        pageOf.set(sheet, counters[isCopy ? "copy" : "original"]);
-      });
-      container.querySelectorAll<HTMLElement>(".print-sheet").forEach((sheet) => {
-        if (sheet.offsetHeight > limitPx) {
-          const page = pageOf.get(sheet) ?? 0;
-          if (page > 0 && !over.includes(page)) over.push(page);
-        }
-      });
-      over.sort((a, b) => a - b);
+      const over = findOverflowPrintPages(container);
       setOverflowPages((previous) =>
         previous.length === over.length && previous.every((page, i) => page === over[i])
           ? previous
@@ -830,41 +810,13 @@ return (
               }}
             >
               <PrintErrorBoundary onError={(err) => setRenderError(err?.message || String(err))}>
-                {(() => {
-                    const batches = getPrintBatches(data, blankForm);
-                    // The preview is the whole document: the original and the
-                    // copy, in the order and paging the toolbar controls — the
-                    // same plan the combined PDF and "พิมพ์" use, so what you
-                    // see is what you get. The page numbers stay per copy.
-                    const plan = interleaveCopies
-                      ? batches.flatMap((_, i) => previewCopyTypes.map((type) => ({ type, index: i })))
-                      : previewCopyTypes.flatMap((type) => batches.map((_, i) => ({ type, index: i })));
-                    return plan.map(({ type, index }) => {
-                      const { kind, batch } = batches[index];
-                      const props = {
-                        data,
-                        copyType: type,
-                        pageMode: batch.mode,
-                        pageIndex: index + 1,
-                        totalPages: batches.length,
-                        batchLineItems: kind === "line_items" ? batch.items : undefined,
-                        batchBillingNoteInvoices: kind === "billing_invoices" ? batch.items : undefined,
-                        batchReceiptInvoices: kind === "receipt_invoices" ? batch.items : undefined,
-                        batchStartIndex: kind === "line_items" ? batch.startIndex : undefined,
-                        summaryStartIndex: batch.startIndex,
-                        blankForm,
-                      };
-                      return data.template === "classic_v2" ? (
-                        <PrintDocumentClassicV2
-                          key={`${type}-p${index}`}
-                          {...props}
-                        />
-                      ) : (
-                        <PrintDocument key={`${type}-p${index}`} {...props} />
-                      );
-                    });
-                  })()
-                }
+                {buildPrintSheetPlan(data, {
+                  copyTypes: previewCopyTypes,
+                  interleave: interleaveCopies,
+                  blankForm,
+                }).map((entry) => (
+                  <PrintDocumentSheet key={entry.key} data={data} entry={entry} />
+                ))}
               </PrintErrorBoundary>
             </div>
           </div>

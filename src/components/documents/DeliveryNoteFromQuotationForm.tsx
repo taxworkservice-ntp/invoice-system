@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { AlertTriangle, Check, Plus } from "lucide-react";
+import { AlertTriangle, Check, Eye, Plus } from "lucide-react";
 import { AppShell } from "../layout/AppShell";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
@@ -44,7 +44,6 @@ import {
 import { businessTodayString } from "../../lib/devDate";
 import {
   type DocumentLine,
-  cartonSaveQuantities,
   isPriceReviewRequired,
   pendingPriceReviewLines,
 } from "../../lib/documentLine";
@@ -55,10 +54,17 @@ import {
   refocusLineInput,
   removeLine as removeLineFromList,
 } from "../../lib/lineDraft";
-import { calculateLineAmounts, calculateTax } from "../../lib/tax";
+import { calculateLineAmounts } from "../../lib/tax";
+import {
+  buildQuotationDnDocumentPayload,
+  buildQuotationDnLineRecords,
+  calculateQuotationDnTax,
+} from "../../lib/dnFormPayload";
+import { buildQuotationDnPreviewPrintData } from "../../lib/dnPreviewData";
+import { DnPrintPreviewFallback } from "./DnPrintPreviewFallback";
 import { useDocDate } from "../YearEraProvider";
 import { formatCurrency } from "../../lib/format";
-import type { Customer, Document, DocumentLineItem, DocumentStatus, Item } from "../../types";
+import type { Customer, Document, DocumentLineItem, Item } from "../../types";
 import { EditableDocNumber } from "./EditableDocNumber";
 import {
   DN_AMOUNT_DISPLAY_COPY,
@@ -96,6 +102,14 @@ import {
 } from "../../lib/dnWizard";
 
 type QuotationWithCustomer = Document & { customer?: Customer };
+
+// Lazily loaded only when the officer opens the DN step-4 preview, so the
+// heavy real print templates never enter the form's initial bundle.
+const LazyDnPrintPreviewModal = lazy(() =>
+  import("./DnPrintPreviewModal").then((module) => ({
+    default: module.DnPrintPreviewModal,
+  })),
+);
 
 type DeliveryTotals = {
   delivered: number;
@@ -177,11 +191,6 @@ function deliverySectionMarker(header: string): DeliveryLine {
   };
 }
 
-function getBaseQuantity(source: DocumentLineItem, quantity: number) {
-  if (!source.base_quantity || !source.quantity) return quantity;
-  return round3((source.base_quantity / source.quantity) * quantity);
-}
-
 interface DeliveryNoteFromQuotationFormProps {
   quotationId: string;
   documentId?: string;
@@ -260,6 +269,7 @@ export function DeliveryNoteFromQuotationForm({
   // Pending hidden→full switch awaiting modal confirmation (reveals prices to
   // the recipient — never a silent switch).
   const [pendingAmount, setPendingAmount] = useState<DnAmountDisplay | null>(null);
+  const [dnPreviewOpen, setDnPreviewOpen] = useState(false);
   // One-page four-step accordion: all steps visible, only the active one
   // expanded. Back/Next only validates on Next and never drops entered data.
   const [step, setStep] = useState<DnWizardStep>(1);
@@ -341,6 +351,9 @@ export function DeliveryNoteFromQuotationForm({
   // DN full-totals is settings-only (ตั้งค่า › ใบส่งของ): new docs follow the
   // workspace setting, draft edits keep their saved value frozen at hydrate.
   const frozenShowFullTotals = useRef<boolean | null>(null);
+  // Loaded draft row for edit mode — the preview merges it the same way an
+  // UPDATE preserves columns the form never posts (font scale, due date, …).
+  const draftPreviewBaselineRef = useRef<Document | null>(null);
 
   const isEditing = Boolean(documentId);
   // Mandatory per-line price review before a DN can be saved (opt-in).
@@ -436,6 +449,7 @@ export function DeliveryNoteFromQuotationForm({
         if (draftError) throw draftError;
 
         if (documentId && existingDoc) {
+          draftPreviewBaselineRef.current = existingDoc as Document;
           setIssueDate((existingDoc as Document).issue_date || todayString());
           setNote((existingDoc as Document).note || "");
           setCustomerPo((existingDoc as Document).customer_po_number || "");
@@ -450,6 +464,7 @@ export function DeliveryNoteFromQuotationForm({
           );
           frozenShowFullTotals.current = (existingDoc as Document).show_full_totals ?? null;
         } else {
+          draftPreviewBaselineRef.current = null;
           // Flow-down: carry the quotation's PO/task onto the new DN.
           setCustomerPo(quote.customer_po_number || "");
           setTaskName(quote.task_name || "");
@@ -846,19 +861,12 @@ export function DeliveryNoteFromQuotationForm({
   const lineSectionMarkerIds = useMemo(() => getDnLineSectionMarkerIds(lines), [lines]);
 
   const tax = useMemo(() => {
-    return calculateTax(
-      selectedLines
-        .filter((line) => !line.isSectionMarker)
-        .map((line) => ({
-          unit_price: line.unit_price,
-          quantity: line.quantity,
-          discount_percent: line.discount_percent || 0,
-        })),
-      quotation?.vat_registered ?? false,
-      quotation?.vat_rate ?? 7,
-      quotation?.wht_rate ?? 0,
-      { discountPercent: 0 },
-    );
+    return calculateQuotationDnTax({
+      lines: selectedLines,
+      vatRegistered: quotation?.vat_registered ?? false,
+      vatRate: quotation?.vat_rate ?? 7,
+      whtRate: quotation?.wht_rate ?? 0,
+    });
   }, [quotation?.vat_rate, quotation?.vat_registered, quotation?.wht_rate, selectedLines]);
 
   // Form badges mirror the printed G / G.j hierarchy whenever grouping is on.
@@ -1275,38 +1283,22 @@ export function DeliveryNoteFromQuotationForm({
         docNumberOverride,
         documentId,
       );
-      const docPayload = {
-        user_id: userId,
-        deal_id: quotation.deal_id,
-        customer_id: quotation.customer_id,
-        doc_type: "delivery_note",
-        doc_number: docNumber,
-        status: "draft" as DocumentStatus,
-        issue_date: issueDate,
-        vat_registered: quotation.vat_registered,
-        vat_rate: quotation.vat_rate,
-        wht_rate: quotation.wht_rate,
-        discount_percent: 0,
-        discount_amount: tax.discountAmount,
-        subtotal: tax.subtotal,
-        vat_amount: 0,
-        total_amount: tax.total,
-        wht_amount: 0,
-        net_payable: tax.total,
-        note: note || null,
-        customer_po_number: customerPo.trim() || null,
-        task_name: taskName.trim() || null,
-        // Grouping lives on section-marker lines now — always clear the
-        // legacy single header (kept in the column for old reprints only).
-        dn_so_header: null,
-        hide_amounts_on_print: hideAmountsOnPrint,
-        is_blank_form: isBlankForm,
-        show_full_totals:
+      const docPayload = buildQuotationDnDocumentPayload({
+        userId,
+        quotation,
+        docNumber,
+        issueDate,
+        lines: selectedLines,
+        note,
+        customerPo,
+        taskName,
+        hideAmountsOnPrint,
+        isBlankForm,
+        showFullTotals:
           documentId && frozenShowFullTotals.current != null
             ? frozenShowFullTotals.current
             : clientProfile?.delivery_note_show_full_totals === true,
-        converted_from_id: quotation.id,
-      };
+      }) as unknown as Record<string, unknown>;
 
       let deliveryNoteId = documentId || "";
       if (documentId) {
@@ -1335,89 +1327,12 @@ export function DeliveryNoteFromQuotationForm({
         createdDocId = deliveryNote.id;
       }
 
-      const lineRecords = selectedLines.map((line, index) => {
-        if (line.isSectionMarker) {
-          return {
-            document_id: deliveryNoteId,
-            user_id: userId,
-            item_id: null,
-            item_name: line.item_name.trim(),
-            line_note: DN_SECTION_TAG,
-            item_sku: null,
-            item_type: "product",
-            unit: "",
-            unit_price: 0,
-            quantity: 0,
-            base_quantity: null,
-            discount_percent: 0,
-            discount_amount: 0,
-            qty_carton: null,
-            carton_unit: null,
-            line_total: 0,
-            source_document_id: null,
-            source_line_item_id: null,
-            source_delivered_qty: null,
-            source_unit_price: null,
-            hide_amounts_on_print: false,
-            sort_order: index,
-          };
-        }
-        const calc = calculateLineAmounts({
-          unit_price: line.unit_price,
-          quantity: line.quantity,
-          discount_percent: line.discount_percent,
-        });
-
-        // Carton lines: the paper shows cartons, stock moves in pieces
-        // (shared rule — see src/lib/documentLine.ts). The factor lives on the
-        // catalog item; `line.qty_carton` is the carton count, not the factor.
-        const cartonItem = line.item_id
-          ? catalogItems.find((item) => item.id === line.item_id)
-          : null;
-        const carton =
-          cartonItem?.carton_unit && Number(cartonItem.qty_per_carton) > 0
-            ? cartonSaveQuantities({
-                quantity: line.quantity,
-                unit: line.unit,
-                cartonUnit: cartonItem.carton_unit,
-                qtyPerCarton: Number(cartonItem.qty_per_carton),
-              })
-            : null;
-
-        return {
-          document_id: deliveryNoteId,
-          user_id: userId,
-          item_id: line.item_id ?? line.source?.item_id ?? null,
-          item_name: line.item_name,
-          line_note: line.line_note.trim() || null,
-          item_sku: line.item_sku,
-          item_type: line.item_type,
-          unit: line.unit,
-          unit_price: line.unit_price,
-          quantity: line.quantity,
-          base_quantity: carton
-            ? carton.baseQuantity
-            : line.source
-              ? getBaseQuantity(line.source, line.quantity)
-              : line.base_quantity,
-          discount_percent: line.discount_percent,
-          discount_amount: calc.discountAmount,
-          qty_carton: carton
-            ? carton.qtyCarton
-            : line.source
-              ? line.source.qty_carton
-                ? line.quantity
-                : null
-              : line.qty_carton,
-          carton_unit: carton ? carton.cartonUnit : (line.source?.carton_unit ?? line.carton_unit),
-          line_total: calc.lineTotal,
-          source_document_id: line.source ? quotation.id : null,
-          source_line_item_id: line.source ? line.source.id : null,
-          source_delivered_qty: line.source ? Number(line.source.quantity) || 0 : null,
-          source_unit_price: line.source ? Number(line.source.unit_price) || 0 : null,
-          hide_amounts_on_print: line.hide_amounts_on_print,
-          sort_order: index,
-        };
+      const lineRecords = buildQuotationDnLineRecords({
+        lines: selectedLines,
+        quotationId: quotation.id,
+        documentId: deliveryNoteId,
+        userId,
+        catalogItems,
       });
 
       const { error: lineError } = await supabase.from("document_line_items").insert(lineRecords);
@@ -1497,6 +1412,15 @@ export function DeliveryNoteFromQuotationForm({
     ? DN_AMOUNT_DISPLAY_COPY[amountDisplay].title
     : "ยังไม่เลือก";
   const step4Summary = `${customerSummaryLabel} · ${itemLineCount} รายการ`;
+  const dnPreviewCustomer = quotation.customer ?? null;
+  const canOpenDnPreview = Boolean(
+    clientProfile &&
+      dnPreviewCustomer &&
+      amountDisplay &&
+      issueDate &&
+      isValidIsoDate(issueDate) &&
+      itemLineCount > 0,
+  );
 
   const sectionMoveFor = (line: DeliveryLine) => ({
     sections: namedSections.map((section) => ({
@@ -2303,6 +2227,31 @@ export function DeliveryNoteFromQuotationForm({
             onOpen={() => handleStepOpen(4)}
           >
             <div className="space-y-3">
+              <div className="rounded-control border border-primary-border bg-primary-soft/40 p-3">
+                <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="min-w-0">
+                    <p className="text-body font-medium text-ink-900">
+                      ตรวจสอบเอกสารก่อนบันทึก
+                    </p>
+                    <p className="mt-0.5 text-label leading-5 text-ink-500">
+                      เปิดตัวอย่างใบส่งของที่เรนเดอร์ด้วยแบบฟอร์มเดียวกับตอนพิมพ์จริง
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    tone="blue"
+                    className="w-full shrink-0 justify-center sm:w-auto"
+                    onClick={() => setDnPreviewOpen(true)}
+                    disabled={!canOpenDnPreview || saving}
+                    aria-haspopup="dialog"
+                  >
+                    <Eye className="mr-1.5 h-4 w-4" />
+                    ดูตัวอย่างใบส่งของ
+                  </Button>
+                </div>
+              </div>
+
               {overDeliveryLines.length > 0 && (
                 <div className="flex items-start gap-2 rounded-control border border-warning-border bg-warning-soft/60 px-3 py-2 text-label leading-5 text-warning-text">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -2501,6 +2450,35 @@ export function DeliveryNoteFromQuotationForm({
           }}
         />
       </div>
+
+      {dnPreviewOpen && canOpenDnPreview && clientProfile && dnPreviewCustomer && amountDisplay ? (
+        <Suspense fallback={<DnPrintPreviewFallback />}>
+          <LazyDnPrintPreviewModal
+            open
+            onClose={() => setDnPreviewOpen(false)}
+            data={buildQuotationDnPreviewPrintData({
+              clientProfile,
+              customer: dnPreviewCustomer,
+              quotation,
+              catalogItems,
+              userId,
+              documentId,
+              baselineDocument: draftPreviewBaselineRef.current,
+              docNumberOverride,
+              issueDate,
+              amountDisplay,
+              showFullTotals:
+                documentId && frozenShowFullTotals.current != null
+                  ? frozenShowFullTotals.current
+                  : clientProfile.delivery_note_show_full_totals === true,
+              customerPoNumber: customerPo,
+              taskName,
+              note,
+              lines: selectedLines,
+            })}
+          />
+        </Suspense>
+      ) : null}
 
       <Modal
         open={pendingAmount != null}

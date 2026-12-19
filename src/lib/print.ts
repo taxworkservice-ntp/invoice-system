@@ -5,6 +5,7 @@ import type {
   Customer,
   Document,
   DocumentLineItem,
+  DocumentType,
   InvoiceDeliveryNote,
   ReceiptInvoice,
 } from "../types";
@@ -111,7 +112,7 @@ export function shouldSuppressVarianceForAppendix(data: PrintableDocumentDataBas
 }
 import { isRefSummaryLine } from "./refSummary";
 import { resolveSectionSoHeader } from "./dnGroups";
-import { getProxiedImageUrl } from "./r2";
+import { prepareClientProfileForPrint, resolveHtmlPrintTemplate } from "./printProfile";
 import { paginateLineItems } from "./pagination";
 import { estimateLineItemHeight } from "./printRowHeight";
 import type { PrintTemplate } from "./printRowHeight";
@@ -286,6 +287,181 @@ function makeLineItemEstimate(
     });
 }
 
+export interface PrintableSourceDoc {
+  id: string;
+  doc_number: string | null;
+  issue_date: string | null;
+  doc_type: DocumentType;
+  dn_so_header?: string | null;
+}
+
+export interface AssemblePrintablePrintDataInput {
+  document: Document;
+  lineItems: DocumentLineItem[];
+  customer: Customer;
+  /** Raw client profile — prepared (proxied images / visibility flags) here. */
+  clientProfile: ClientProfile;
+  referenceDoc?: Document;
+  /** Rows fetched for `lineItems[].source_document_id` outside invoice links. */
+  sourceDocs?: PrintableSourceDoc[];
+  /** Resolved invoice delivery-note links (empty for delivery notes). */
+  invoiceDeliveryNotes?: InvoiceDeliveryNote[];
+  parentBillingNote?: Document;
+  bankAccount?: BankAccount;
+  receiptOutstanding?: number;
+  receiptPaymentNumber?: number;
+  receiptCumulativePaid?: number;
+}
+
+/**
+ * The pure decoration step shared by the saved-document print loader and the
+ * live delivery-note preview. Given the exact persisted document + line rows
+ * (plus the fetched lookups), it derives every field the print templates read:
+ * discounts/subtotal, the source-document reference map, inline-DN flags,
+ * invoice refs, receipt state and the prepared client profile. Keeping this in
+ * one place prevents a second preview data path from drifting from print.
+ */
+export function assemblePrintablePrintData(
+  input: AssemblePrintablePrintDataInput,
+): PrintableDocumentDataBase {
+  const { document, customer } = input;
+  const lineItems = input.lineItems;
+  const lineDiscountTotal = lineItems.reduce(
+    (sum, item) => sum + (item.discount_amount || 0),
+    0,
+  );
+  const grossSubtotal =
+    document.subtotal + (document.discount_amount || 0) + lineDiscountTotal;
+  const invoiceDeliveryNotes = input.invoiceDeliveryNotes ?? document.invoice_delivery_notes ?? [];
+  const clientProfile = prepareClientProfileForPrint(input.clientProfile, document.doc_type);
+
+  const dnBySourceId = new Map<string, InvoiceDeliveryNote>();
+  for (const dn of invoiceDeliveryNotes) {
+    dnBySourceId.set(dn.delivery_note_id, dn);
+  }
+
+  const sourceDocInfo = new Map<
+    string,
+    { number: string; issue_date: string | null; kind: "delivery_note" | "quotation"; soHeader?: string | null }
+  >();
+  for (const sd of input.sourceDocs || []) {
+    sourceDocInfo.set(sd.id, {
+      number: sd.doc_number || sd.id.slice(0, 8),
+      issue_date: sd.issue_date,
+      kind: sd.doc_type === "quotation" ? "quotation" : "delivery_note",
+      soHeader: normalizeSoHeader(sd.dn_so_header),
+    });
+  }
+
+  const lineDeliveryNoteMap: Record<
+    string,
+    { number: string; issue_date: string | null; kind?: "delivery_note" | "quotation"; soHeader?: string | null; section?: number | null }
+  > = {};
+  for (const item of lineItems) {
+    const dn = item.source_document_id
+      ? dnBySourceId.get(item.source_document_id)
+      : undefined;
+    if (dn) {
+      const section = item.source_section ?? null;
+      lineDeliveryNoteMap[item.id] = {
+        number: dn.delivery_note_number,
+        issue_date: dn.issue_date,
+        kind: "delivery_note",
+        // Frozen snapshot from billing time — later DN edits never leak in.
+        // Section lines resolve their own entry; the rest keep the whole.
+        soHeader: resolveSectionSoHeader(dn.so_header, section),
+        section,
+      };
+    } else {
+      const info = item.source_document_id
+        ? sourceDocInfo.get(item.source_document_id)
+        : undefined;
+      if (info) {
+        lineDeliveryNoteMap[item.id] = info;
+      }
+    }
+  }
+  const summarySourceIds = new Set(
+    invoiceDeliveryNotes.map((dn) => dn.delivery_note_id),
+  );
+  const isDeliveryNoteSummaryInvoice =
+    document.doc_type === "invoice" &&
+    invoiceDeliveryNotes.length > 0 &&
+    lineItems.length === invoiceDeliveryNotes.length &&
+    lineItems.every(
+      (item) =>
+        item.source_document_id &&
+        summarySourceIds.has(item.source_document_id) &&
+        !item.source_line_item_id,
+    );
+  const showInlineDeliveryNotes =
+    !isDeliveryNoteSummaryInvoice &&
+    new Set(Object.values(lineDeliveryNoteMap).map((ref) => ref.number)).size >=
+      1;
+
+  const invoiceNumberMap: Record<string, string> = {};
+  for (const ri of document.receipt_invoices || []) {
+    invoiceNumberMap[ri.invoice_id] = ri.invoice_number;
+  }
+  for (const bi of document.billing_invoices || []) {
+    invoiceNumberMap[bi.invoice_id] = bi.invoice_number;
+  }
+
+  // Receipt whose parent is a billing note: show the ใบวางบิล itself as the
+  // single paid row — the document the user actually settled against.
+  // Applies to drafts and confirmed receipts alike.
+  let receiptInvoices = document.receipt_invoices || [];
+  let receiptPaidViaBillingNote = false;
+  if (document.doc_type === "receipt" && input.parentBillingNote) {
+    const bn = input.parentBillingNote;
+    receiptPaidViaBillingNote = true;
+    receiptInvoices = [
+      {
+        id: `bn-${bn.id}`,
+        receipt_id: document.id,
+        invoice_id: bn.id,
+        source_billing_note_id: bn.id,
+        user_id: document.user_id,
+        invoice_number: bn.doc_number || "",
+        issue_date: bn.issue_date,
+        subtotal: bn.subtotal || 0,
+        vat_amount: bn.vat_amount || 0,
+        total_amount: bn.total_amount || bn.net_payable || 0,
+        paid_amount: document.net_payable || 0,
+        created_at: document.created_at || new Date().toISOString(),
+      } as ReceiptInvoice,
+    ];
+  }
+
+  return {
+    document,
+    lineItems,
+    billingNoteInvoices: document.billing_invoices || [],
+    receiptInvoices,
+    receiptPaidViaBillingNote,
+    invoiceDeliveryNotes,
+    clientProfile,
+    customer,
+    referenceDoc: input.referenceDoc,
+    lineDiscountTotal,
+    grossSubtotal,
+    lineDeliveryNoteMap,
+    showInlineDeliveryNotes,
+    isDeliveryNoteSummaryInvoice,
+    invoiceNumberMap,
+    receiptOutstanding: input.receiptOutstanding,
+    receiptPaymentNumber: input.receiptPaymentNumber,
+    receiptCumulativePaid: input.receiptCumulativePaid,
+    bankAccount: input.bankAccount,
+  };
+}
+
+export function resolvePrintTemplate(
+  data: Pick<PrintableDocumentDataBase, "clientProfile">,
+): HtmlPrintTemplate {
+  return resolveHtmlPrintTemplate(data.clientProfile);
+}
+
 export async function getPrintableDocumentDataBase(
   documentId: string,
 ): Promise<PrintableDocumentDataBase> {
@@ -453,12 +629,6 @@ export async function getPrintableDocumentDataBase(
     }
   }
 
-  const lineDiscountTotal = lineItems.reduce(
-    (sum, item) => sum + (item.discount_amount || 0),
-    0,
-  );
-  const grossSubtotal =
-    document.subtotal + (document.discount_amount || 0) + lineDiscountTotal;
   let invoiceDeliveryNotes = document.invoice_delivery_notes || [];
 
   if (invoiceDeliveryNotesPromise) {
@@ -466,12 +636,9 @@ export async function getPrintableDocumentDataBase(
     invoiceDeliveryNotes = (deliveryNotes || []) as InvoiceDeliveryNote[];
   }
 
-  const dnBySourceId = new Map<string, InvoiceDeliveryNote>();
-  for (const dn of invoiceDeliveryNotes) {
-    dnBySourceId.set(dn.delivery_note_id, dn);
-  }
-
-  const linkedSourceIds = new Set(dnBySourceId.keys());
+  const linkedSourceIds = new Set(
+    invoiceDeliveryNotes.map((dn) => dn.delivery_note_id),
+  );
   const otherSourceIds = [
     ...new Set(
       lineItems
@@ -494,7 +661,7 @@ export async function getPrintableDocumentDataBase(
   if (clientProfileError || !clientProfileData) {
     throw clientProfileError || new Error("Client profile not found.");
   }
-  const clientProfile = clientProfileData as ClientProfile;
+  const rawClientProfile = clientProfileData as ClientProfile;
 
   let bankAccount: BankAccount | undefined;
   if (bankAccountPromise) {
@@ -504,157 +671,33 @@ export async function getPrintableDocumentDataBase(
     }
   }
 
-  if (clientProfile.logo_url) {
-    clientProfile.logo_url = getProxiedImageUrl(clientProfile.logo_url);
-  }
-
-  if (clientProfile.signature_url) {
-    clientProfile.signature_url = getProxiedImageUrl(clientProfile.signature_url);
-  }
-
-  if (clientProfile.stamp_url) {
-    clientProfile.stamp_url = getProxiedImageUrl(clientProfile.stamp_url);
-  }
-
-  const sigDocs = clientProfile.show_signature_on_docs as Record<string, boolean> | null | undefined;
-  if (sigDocs && sigDocs[document.doc_type] === false) {
-    clientProfile.signature_url = null;
-  }
-  const stpDocs = clientProfile.show_stamp_on_docs as Record<string, boolean> | null | undefined;
-  if (stpDocs && stpDocs[document.doc_type] === false) {
-    clientProfile.stamp_url = null;
-  }
-
-  if (clientProfile.show_logo === false) {
-    clientProfile.logo_url = null;
-  }
-
-  const sourceDocInfo = new Map<
-    string,
-    { number: string; issue_date: string | null; kind: "delivery_note" | "quotation"; soHeader?: string | null }
-  >();
+  let sourceDocs: PrintableSourceDoc[] = [];
   if (sourceDocsPromise) {
-    const { data: sourceDocs } = await sourceDocsPromise;
-    for (const sd of sourceDocs || []) {
-      sourceDocInfo.set(sd.id, {
-        number: sd.doc_number || sd.id.slice(0, 8),
-        issue_date: sd.issue_date,
-        kind: sd.doc_type === "quotation" ? "quotation" : "delivery_note",
-        soHeader: normalizeSoHeader(sd.dn_so_header),
-      });
-    }
+    const { data } = await sourceDocsPromise;
+    sourceDocs = (data || []) as PrintableSourceDoc[];
   }
 
-  const lineDeliveryNoteMap: Record<
-    string,
-    { number: string; issue_date: string | null; kind?: "delivery_note" | "quotation"; soHeader?: string | null; section?: number | null }
-  > = {};
-  for (const item of lineItems) {
-    const dn = item.source_document_id
-      ? dnBySourceId.get(item.source_document_id)
-      : undefined;
-    if (dn) {
-      const section = item.source_section ?? null;
-      lineDeliveryNoteMap[item.id] = {
-        number: dn.delivery_note_number,
-        issue_date: dn.issue_date,
-        kind: "delivery_note",
-        // Frozen snapshot from billing time — later DN edits never leak in.
-        // Section lines resolve their own entry; the rest keep the whole.
-        soHeader: resolveSectionSoHeader(dn.so_header, section),
-        section,
-      };
-    } else {
-      const info = item.source_document_id
-        ? sourceDocInfo.get(item.source_document_id)
-        : undefined;
-      if (info) {
-        lineDeliveryNoteMap[item.id] = info;
-      }
-    }
-  }
-  const summarySourceIds = new Set(
-    invoiceDeliveryNotes.map((dn) => dn.delivery_note_id),
-  );
-  const isDeliveryNoteSummaryInvoice =
-    document.doc_type === "invoice" &&
-    invoiceDeliveryNotes.length > 0 &&
-    lineItems.length === invoiceDeliveryNotes.length &&
-    lineItems.every(
-      (item) =>
-        item.source_document_id &&
-        summarySourceIds.has(item.source_document_id) &&
-        !item.source_line_item_id,
-    );
-  const showInlineDeliveryNotes =
-    !isDeliveryNoteSummaryInvoice &&
-    new Set(Object.values(lineDeliveryNoteMap).map((ref) => ref.number)).size >=
-      1;
-
-  const invoiceNumberMap: Record<string, string> = {};
-  for (const ri of document.receipt_invoices || []) {
-    invoiceNumberMap[ri.invoice_id] = ri.invoice_number;
-  }
-  for (const bi of document.billing_invoices || []) {
-    invoiceNumberMap[bi.invoice_id] = bi.invoice_number;
-  }
-
-  // Receipt whose parent is a billing note: show the ใบวางบิล itself as the
-  // single paid row — the document the user actually settled against.
-  // Applies to drafts and confirmed receipts alike.
-  let receiptInvoices = document.receipt_invoices || [];
-  let receiptPaidViaBillingNote = false;
-  if (document.doc_type === "receipt" && parentBillingNote) {
-    const bn = parentBillingNote;
-    receiptPaidViaBillingNote = true;
-    receiptInvoices = [
-      {
-        id: `bn-${bn.id}`,
-        receipt_id: document.id,
-        invoice_id: bn.id,
-        source_billing_note_id: bn.id,
-        user_id: document.user_id,
-        invoice_number: bn.doc_number || "",
-        issue_date: bn.issue_date,
-        subtotal: bn.subtotal || 0,
-        vat_amount: bn.vat_amount || 0,
-        total_amount: bn.total_amount || bn.net_payable || 0,
-        paid_amount: document.net_payable || 0,
-        created_at: document.created_at || new Date().toISOString(),
-      } as ReceiptInvoice,
-    ];
-  }
-
-  return {
+  return assemblePrintablePrintData({
     document,
     lineItems,
-    billingNoteInvoices: document.billing_invoices || [],
-    receiptInvoices,
-    receiptPaidViaBillingNote,
-    invoiceDeliveryNotes,
-    clientProfile,
     customer,
+    clientProfile: rawClientProfile,
     referenceDoc,
-    lineDiscountTotal,
-    grossSubtotal,
-    lineDeliveryNoteMap,
-    showInlineDeliveryNotes,
-    isDeliveryNoteSummaryInvoice,
-    invoiceNumberMap,
+    sourceDocs,
+    invoiceDeliveryNotes,
+    parentBillingNote,
+    bankAccount,
     receiptOutstanding,
     receiptPaymentNumber,
     receiptCumulativePaid,
-    bankAccount,
-  };
+  });
 }
 
 export async function getPrintDocumentData(
   documentId: string,
 ): Promise<PrintDocumentData> {
   const baseData = await getPrintableDocumentDataBase(documentId);
-  const rawTemplate = baseData.clientProfile.pdf_template;
-  const template: HtmlPrintTemplate = rawTemplate === "classic_v2" ? "classic_v2" : "modern";
-  return { ...baseData, template };
+  return { ...baseData, template: resolvePrintTemplate(baseData) };
 }
 
 async function renderModernPrintCanvas(

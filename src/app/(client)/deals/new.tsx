@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, useRef } from "react";
+import { lazy, Suspense, useState, useMemo, useEffect, useRef } from "react";
 import { useSearchParams, useNavigate, Navigate } from "react-router-dom";
 import { useClientProfile, useWorkspaceRole } from "../../../hooks/useAuth";
 import { useCustomers } from "../../../hooks/useCustomers";
@@ -64,7 +64,14 @@ import { CatalogAutocomplete } from "../../../components/CatalogAutocomplete";
 import { ItemCreateModal } from "../../../components/catalog/ItemCreateModal";
 import { PoTaskFields } from "../../../components/documents/PoTaskFields";
 import { Switch } from "../../../components/ui/Switch";
-import { calculateLineAmounts, calculateTax } from "../../../lib/tax";
+import { calculateLineAmounts } from "../../../lib/tax";
+import {
+  buildDealDocumentPayload,
+  buildDealLineRecords,
+  calculateDealFormTax,
+} from "../../../lib/dnFormPayload";
+import { buildDealDnPreviewPrintData } from "../../../lib/dnPreviewData";
+import { DnPrintPreviewFallback } from "../../../components/documents/DnPrintPreviewFallback";
 import {
   DN_SECTION_TAG,
   countDnSectionRows,
@@ -152,6 +159,7 @@ import {
   AlertTriangle,
   Check,
   ChevronDown,
+  Eye,
   Heading,
   PlusCircle,
   X,
@@ -174,6 +182,14 @@ import type {
   ItemJobDetailPreset,
   JobDetailPresetField,
 } from "../../../types";
+
+// Lazily loaded only when the officer opens the DN step-4 preview, so the
+// heavy real print templates never enter the form's initial bundle.
+const LazyDnPrintPreviewModal = lazy(() =>
+  import("../../../components/documents/DnPrintPreviewModal").then((module) => ({
+    default: module.DnPrintPreviewModal,
+  })),
+);
 
 /** This form's line: the shared line plus its job-detail and carton drafting fields. */
 interface LineItemForm extends DocumentLine {
@@ -663,6 +679,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   );
   const [dnDetailsOpen, setDnDetailsOpen] = useState(false);
   const [dnAdvancedOpen, setDnAdvancedOpen] = useState(false);
+  const [dnPreviewOpen, setDnPreviewOpen] = useState(false);
   const dnStepMountedRef = useRef(false);
   useEffect(() => {
     if (!dnStepMountedRef.current) {
@@ -784,6 +801,9 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   // DN full-totals is settings-only (ตั้งค่า › ใบส่งของ): new docs follow the
   // workspace setting, draft edits keep their saved value frozen at hydrate.
   const frozenShowFullTotals = useRef<boolean | null>(null);
+  // Loaded draft row for edit mode — the preview merges it the same way an
+  // UPDATE preserves columns the form never posts (font scale, due date, …).
+  const draftPreviewBaselineRef = useRef<Document | null>(null);
 
   const [saving, setSaving] = useState(false);
   const [showConfirmModal, setShowConfirmModal] = useState(false);
@@ -853,6 +873,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
         }
 
         if (cancelled) return;
+        draftPreviewBaselineRef.current = draftDoc as Document;
         setSelectedCustomer(draftDoc.customer || null);
         setEditingDealId(draftDoc.deal_id);
         setIssueDate(draftDoc.issue_date || todayString());
@@ -1284,26 +1305,15 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
     setUtilityCurrentReading("");
   };
 
-  const lineItemsWithTotals = useMemo(() => {
-    return lineItems.map((lineItem) => ({
-      ...lineItem,
-      ...calculateLineAmounts(lineItem),
-    }));
-  }, [lineItems]);
-
   const tax = useMemo(() => {
-    return calculateTax(
-      lineItemsWithTotals.map((lineItem) => ({
-        unit_price: lineItem.unit_price,
-        quantity: lineItem.quantity,
-        discount_percent: lineItem.discount_percent,
-      })),
+    return calculateDealFormTax({
+      lines: lineItems,
       vatRegistered,
       vatRate,
-      parseFloat(whtRate),
-      { discountPercent: documentDiscountPercent },
-    );
-  }, [lineItemsWithTotals, vatRegistered, vatRate, whtRate, documentDiscountPercent]);
+      whtRate: parseFloat(whtRate),
+      discountPercent: documentDiscountPercent,
+    });
+  }, [lineItems, vatRegistered, vatRate, whtRate, documentDiscountPercent]);
 
   const utilityValidation = useMemo(() => {
     if (!isUtilityBill)
@@ -2239,96 +2249,34 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
         documentId,
       );
 
-      const docPayload: Record<string, unknown> = {
-        user_id: userId,
-        deal_id: dealId,
-        customer_id: selectedCustomer.id,
-        doc_type: type,
-        doc_number: docNumber,
-        status: "draft",
-        issue_date: documentIssueDate,
-        vat_registered: vatRegistered,
-        vat_rate: vatRate,
-        wht_rate: parseFloat(whtRate),
-        discount_percent: documentDiscountPercent,
-        discount_amount: tax.discountAmount,
-        subtotal: tax.subtotal,
-        vat_amount: tax.vatAmount,
-        total_amount: tax.total,
-        wht_amount: tax.whtAmount,
-        net_payable: tax.netPayable,
-        payment_method: null,
-        bank_account_id: null,
-        paid_at: null,
-        amount_received: null,
-        note: note.trim() ? note : null,
-        customer_po_number: customerPo.trim() || null,
-        task_name: taskName.trim() || null,
-        // Grouping lives on section-marker lines now — always clear the legacy
-        // single header (kept in the column for old reprints only).
-        ...(isDeliveryNote
-          ? {
-              hide_amounts_on_print: hideAmountsOnPrint,
-              is_blank_form: isBlankForm,
-              show_full_totals:
-                documentId && frozenShowFullTotals.current != null
-                  ? frozenShowFullTotals.current
-                  : clientProfile?.delivery_note_show_full_totals === true,
-              dn_so_header: null,
-            }
-          : {}),
-        // Print-only tax-invoice title preset; null elsewhere.
-        print_title_variant: type === "invoice" && vatRegistered ? printTitleVariant || null : null,
-      };
+      const docPayload = buildDealDocumentPayload({
+        userId,
+        dealId,
+        customerId: selectedCustomer.id,
+        docType: type,
+        docNumber,
+        issueDate: documentIssueDate,
+        vatRegistered,
+        vatRate,
+        whtRate: parseFloat(whtRate),
+        documentDiscountPercent,
+        lines: lineItems,
+        note,
+        customerPo,
+        taskName,
+        isDeliveryNote,
+        hideAmountsOnPrint,
+        isBlankForm,
+        showFullTotals:
+          documentId && frozenShowFullTotals.current != null
+            ? frozenShowFullTotals.current
+            : clientProfile?.delivery_note_show_full_totals === true,
+        printTitleVariant: printTitleVariant || null,
+      }) as unknown as Record<string, unknown>;
 
       let savedDocumentId = documentId || "";
       if (useAtomicCreate) {
-        const validItems = lineItems.filter((lineItem) => lineItem.item_name.trim());
-        const lineItemRecords = validItems.map((lineItem, idx) => {
-          if (lineItem.isSectionMarker) {
-            return {
-              item_id: null,
-              item_name: lineItem.item_name.trim(),
-              line_note: DN_SECTION_TAG,
-              item_sku: null,
-              item_type: "product",
-              unit: "",
-              unit_price: 0,
-              quantity: 0,
-              base_quantity: null,
-              discount_percent: 0,
-              discount_amount: 0,
-              qty_carton: null,
-              carton_unit: null,
-              line_total: 0,
-              image_url: null,
-              hide_amounts_on_print: false,
-              sort_order: idx,
-            };
-          }
-          const lineCalc = calculateLineAmounts(lineItem);
-          const baseQuantity = getLineBaseQuantity(lineItem);
-          const soldByCarton = isCartonUnitSelected(lineItem);
-          return {
-            item_id: lineItem.item_id,
-            item_name: lineItem.item_name,
-            line_note: lineItem.line_note.trim() || null,
-            item_sku: lineItem.item_sku || null,
-            item_type: lineItem.item_type,
-            unit: lineItem.unit,
-            unit_price: lineItem.unit_price,
-            quantity: lineItem.quantity,
-            base_quantity: baseQuantity,
-            discount_percent: lineItem.discount_percent || 0,
-            discount_amount: lineCalc.discountAmount,
-            qty_carton: soldByCarton ? lineItem.quantity : null,
-            carton_unit: soldByCarton ? lineItem.carton_unit : null,
-            line_total: lineCalc.lineTotal,
-            image_url: lineItem.image_url || null,
-            hide_amounts_on_print: lineItem.hide_amounts_on_print,
-            sort_order: idx,
-          };
-        });
+        const lineItemRecords = buildDealLineRecords({ lines: lineItems });
         const { data: created, error: createError } = await supabase.rpc("create_deal_document", {
           p_user_id: userId,
           p_customer_id: selectedCustomer.id,
@@ -2370,57 +2318,12 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
       }
 
       if (isLineItemDocument && !useAtomicCreate) {
-        const validItems = lineItems.filter((lineItem) => lineItem.item_name.trim());
-        if (validItems.length > 0) {
-          const lineItemRecords = validItems.map((lineItem, idx) => {
-            if (lineItem.isSectionMarker) {
-              return {
-                document_id: savedDocumentId,
-                user_id: userId,
-                item_id: null,
-                item_name: lineItem.item_name.trim(),
-                line_note: DN_SECTION_TAG,
-                item_sku: null,
-                item_type: "product",
-                unit: "",
-                unit_price: 0,
-                quantity: 0,
-                base_quantity: null,
-                discount_percent: 0,
-                discount_amount: 0,
-                qty_carton: null,
-                carton_unit: null,
-                line_total: 0,
-                image_url: null,
-                hide_amounts_on_print: false,
-                sort_order: idx,
-              };
-            }
-            const lineCalc = calculateLineAmounts(lineItem);
-            const baseQuantity = getLineBaseQuantity(lineItem);
-            const soldByCarton = isCartonUnitSelected(lineItem);
-            return {
-              document_id: savedDocumentId,
-              user_id: userId,
-              item_id: lineItem.item_id,
-              item_name: lineItem.item_name,
-              line_note: lineItem.line_note.trim() || null,
-              item_sku: lineItem.item_sku || null,
-              item_type: lineItem.item_type,
-              unit: lineItem.unit,
-              unit_price: lineItem.unit_price,
-              quantity: lineItem.quantity,
-              base_quantity: baseQuantity,
-              discount_percent: lineItem.discount_percent || 0,
-              discount_amount: lineCalc.discountAmount,
-              qty_carton: soldByCarton ? lineItem.quantity : null,
-              carton_unit: soldByCarton ? lineItem.carton_unit : null,
-              line_total: lineCalc.lineTotal,
-              image_url: lineItem.image_url || null,
-              hide_amounts_on_print: lineItem.hide_amounts_on_print,
-              sort_order: idx,
-            };
-          });
+        const lineItemRecords = buildDealLineRecords({
+          lines: lineItems,
+          documentId: savedDocumentId,
+          userId,
+        });
+        if (lineItemRecords.length > 0) {
           const { error: itemsError } = await supabase
             .from("document_line_items")
             .insert(lineItemRecords);
@@ -2911,6 +2814,14 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
       dnNamedSections.length > 0 ? ` · ${dnNamedSections.length} หัวข้อ SO` : ""
     }`;
     const dnStep4Summary = `${dnCustomerLabel} · ${dnNamedItemCount} รายการ`;
+    const canOpenDnPreview = Boolean(
+      clientProfile &&
+        selectedCustomer &&
+        amountDisplay &&
+        issueDate &&
+        isValidIsoDate(issueDate) &&
+        dnNamedItemCount > 0,
+    );
     return (
       <AppShell title={dnHeaderTitle} showBack>
         <div className="pb-4">
@@ -3414,6 +3325,31 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
               onOpen={() => handleDnStepOpen(4)}
             >
               <div className="space-y-3">
+                <div className="rounded-control border border-primary-border bg-primary-soft/40 p-3">
+                  <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="min-w-0">
+                      <p className="text-body font-medium text-ink-900">
+                        ตรวจสอบเอกสารก่อนบันทึก
+                      </p>
+                      <p className="mt-0.5 text-label leading-5 text-ink-500">
+                        เปิดตัวอย่างใบส่งของที่เรนเดอร์ด้วยแบบฟอร์มเดียวกับตอนพิมพ์จริง
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      tone="blue"
+                      className="w-full shrink-0 justify-center sm:w-auto"
+                      onClick={() => setDnPreviewOpen(true)}
+                      disabled={!canOpenDnPreview || saving}
+                      aria-haspopup="dialog"
+                    >
+                      <Eye className="mr-1.5 h-4 w-4" />
+                      ดูตัวอย่างใบส่งของ
+                    </Button>
+                  </div>
+                </div>
+
                 <div className="divide-y divide-line-faint rounded-control border border-card-border bg-paper-soft/60">
                   <div className="flex items-start justify-between gap-3 px-3 py-2.5">
                     <div className="min-w-0">
@@ -3609,6 +3545,38 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
             }}
           />
         </div>
+
+        {dnPreviewOpen && canOpenDnPreview && clientProfile && selectedCustomer && amountDisplay ? (
+          <Suspense fallback={<DnPrintPreviewFallback />}>
+            <LazyDnPrintPreviewModal
+              open
+              onClose={() => setDnPreviewOpen(false)}
+              data={buildDealDnPreviewPrintData({
+                clientProfile,
+                customer: selectedCustomer,
+                userId,
+                dealId: editingDealId,
+                documentId,
+                baselineDocument: draftPreviewBaselineRef.current,
+                docNumberOverride,
+                issueDate,
+                vatRegistered,
+                vatRate,
+                whtRate: parseFloat(whtRate),
+                documentDiscountPercent,
+                amountDisplay,
+                showFullTotals:
+                  documentId && frozenShowFullTotals.current != null
+                    ? frozenShowFullTotals.current
+                    : clientProfile.delivery_note_show_full_totals === true,
+                customerPoNumber: customerPo,
+                taskName,
+                note,
+                lines: lineItems,
+              })}
+            />
+          </Suspense>
+        ) : null}
 
         <Modal
           open={pendingAmount != null}
