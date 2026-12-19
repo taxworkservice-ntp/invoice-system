@@ -112,6 +112,57 @@ describe("render queue", () => {
     await expect(normal).resolves.toBe("download");
   });
 
+  it("accepts four low-priority warm jobs (one active + three waiting) and skips a fifth", async () => {
+    // maxPendingLow defaults to 3; normal capacity stays independent and small
+    // so the test also proves the low backlog cannot consume normal slots.
+    const queue = createSerialQueue({ maxPending: 1 });
+    const gate = deferred<void>();
+    const order: string[] = [];
+    const runLow = (name: string, gated = false) =>
+      queue.run(
+        async () => {
+          order.push(name);
+          if (gated) await gate.promise;
+          return name;
+        },
+        { priority: "low" },
+      );
+
+    const warm1 = runLow("warm-1", true);
+    const warm2 = runLow("warm-2");
+    const warm3 = runLow("warm-3");
+    const warm4 = runLow("warm-4");
+    expect(queue.stats()).toEqual({
+      active: true,
+      activePriority: "low",
+      pending: 0,
+      pendingLow: 3,
+      maxPending: 1,
+    });
+    await expect(runLow("warm-5")).rejects.toBeInstanceOf(RenderQueueSkippedError);
+
+    // A real download still gets its independent normal slot while the low
+    // queue is full; a second normal job is bounded by maxPending alone.
+    const download = queue.run(async () => {
+      order.push("download");
+      return "download";
+    });
+    expect(queue.stats().pending).toBe(1);
+    await expect(queue.run(async () => "download-2")).rejects.toBeInstanceOf(
+      RenderQueueSaturatedError,
+    );
+
+    gate.resolve();
+    await expect(Promise.all([warm1, warm2, warm3, warm4, download])).resolves.toEqual([
+      "warm-1",
+      "warm-2",
+      "warm-3",
+      "warm-4",
+      "download",
+    ]);
+    expect(order).toEqual(["warm-1", "download", "warm-2", "warm-3", "warm-4"]);
+  });
+
   it("runs real work before queued warm work and never counts warm waiters against normal capacity", async () => {
     const queue = createSerialQueue({ maxPending: 1, maxPendingLow: 1 });
     const gate = deferred<void>();
