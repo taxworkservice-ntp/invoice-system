@@ -14,6 +14,7 @@ import {
   DocumentOptionsCard,
   DnAmountDisplayPicker,
   DN_AMOUNT_DISPLAY_COPY,
+  DN_AMOUNT_TOMORROW_LOCK_NOTE,
   readLastDnAmount,
   writeLastDnAmount,
   type DnAmountDisplay,
@@ -31,6 +32,7 @@ import {
   DN_WIZARD_ERRORS,
   adjacentDnWizardStep,
   getDnValidationFocusKind,
+  isTomorrowDeliveryDate,
   isValidIsoDate,
   navigateDnWizardStep,
   validateDnWizardStep,
@@ -721,13 +723,26 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   useEffect(() => {
     setAmountHint(readLastDnAmount(selectedCustomer?.id ?? null));
   }, [selectedCustomer?.id]);
+  // Tomorrow's delivery is always printed with the amount columns left blank
+  // (owner rule). Lock the mode to "blank" while the date is tomorrow.
+  const isTomorrowDelivery = isDeliveryNote && isTomorrowDeliveryDate(issueDate, businessToday);
   const applyDnAmountDisplay = (value: DnAmountDisplay) => {
+    if (isTomorrowDelivery) return;
     setAmountDisplaySubmitAttempted(false);
     setDnStepError(null);
     setAmountDisplay(value);
     writeLastDnAmount(selectedCustomer?.id, value);
     setAmountHint(value);
   };
+  // Force blank when tomorrow (also covers hydrated drafts whose saved mode
+  // was full/hidden). Never writes the customer's last-used hint.
+  useEffect(() => {
+    if (!isTomorrowDelivery) return;
+    if (amountDisplay !== "blank") setAmountDisplay("blank");
+    if (pendingAmount != null) setPendingAmount(null);
+    if (amountDisplaySubmitAttempted) setAmountDisplaySubmitAttempted(false);
+    setDnStepError((current) => (current === DN_WIZARD_ERRORS.printMode ? null : current));
+  }, [isTomorrowDelivery, amountDisplay, pendingAmount, amountDisplaySubmitAttempted]);
   const hideAmountsOnPrint = amountDisplay === "hidden";
   const isBlankForm = amountDisplay === "blank";
   // Mandatory DN price review (workspace setting) — real delivery notes only.
@@ -3322,7 +3337,10 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                   value={amountDisplay}
                   showError={amountDisplaySubmitAttempted}
                   hintValue={amountHint}
+                  lockedTo={isTomorrowDelivery ? "blank" : null}
+                  lockNote={isTomorrowDelivery ? DN_AMOUNT_TOMORROW_LOCK_NOTE : undefined}
                   onChange={(value) => {
+                    if (isTomorrowDelivery) return;
                     setDnStepError(null);
                     if (amountDisplay === "hidden" && value === "full") {
                       setPendingAmount(value);
@@ -3331,10 +3349,26 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                     applyDnAmountDisplay(value);
                   }}
                 />
+                <div>
+                  <label
+                    htmlFor="dn-note"
+                    className="mb-1 block text-label font-medium text-ink-600"
+                  >
+                    หมายเหตุ
+                  </label>
+                  <textarea
+                    id="dn-note"
+                    value={note}
+                    onChange={(event) => setNote(event.target.value)}
+                    rows={3}
+                    placeholder="เช่น ชำระภายใน 30 วัน โอนก่อนส่งของ"
+                    className="w-full whitespace-pre-line rounded-control border border-card-border bg-white px-3 py-2 text-body focus:border-primary focus:outline-none"
+                  />
+                </div>
                 <DnOptionalDetails
                   open={dnDetailsOpen}
                   onToggle={() => setDnDetailsOpen((v) => !v)}
-                  title="ข้อมูลเพิ่มเติม (ภาษี / หมายเหตุ)"
+                  title="ข้อมูลเพิ่มเติม (ภาษี)"
                 >
                   {vatRegistered && (
                     <Input label="อัตรา VAT (%)" type="number" step="0.01" value={vatRate} disabled />
@@ -3350,22 +3384,6 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                       </option>
                     ))}
                   </Select>
-                  <div>
-                    <label
-                      htmlFor="dn-note"
-                      className="mb-1 block text-label font-medium text-ink-600"
-                    >
-                      หมายเหตุ
-                    </label>
-                    <textarea
-                      id="dn-note"
-                      value={note}
-                      onChange={(event) => setNote(event.target.value)}
-                      rows={3}
-                      placeholder="เช่น ชำระภายใน 30 วัน โอนก่อนส่งของ"
-                      className="w-full whitespace-pre-line rounded-control border border-card-border bg-white px-3 py-2 text-body focus:border-primary focus:outline-none"
-                    />
-                  </div>
                 </DnOptionalDetails>
                 {!experience.isSimpleMode && (
                   <DnOptionalDetails
@@ -3606,7 +3624,9 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
             </Button>
             <Button
               onClick={() => {
-                if (pendingAmount != null) applyDnAmountDisplay(pendingAmount);
+                if (pendingAmount != null && !isTomorrowDelivery) {
+                  applyDnAmountDisplay(pendingAmount);
+                }
                 setPendingAmount(null);
               }}
             >

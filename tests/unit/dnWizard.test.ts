@@ -11,6 +11,7 @@ import {
   dnWizardStepName,
   getDnValidationFocusKind,
   isEarlierDnStepIncomplete,
+  isTomorrowDeliveryDate,
   isValidIsoDate,
   navigateDnWizardStep,
   validateDnWizardStep,
@@ -21,6 +22,7 @@ import {
   DN_AMOUNT_LAST_HINT,
   DN_AMOUNT_REASSURANCE,
   DN_AMOUNT_REQUIRED_ERROR,
+  DN_AMOUNT_TOMORROW_LOCK_NOTE,
 } from "../../src/components/documents/DocumentOptions";
 import { DN_OPTIONAL_DETAILS_TITLE } from "../../src/components/documents/DnOptionalDetails";
 
@@ -71,6 +73,24 @@ describe("delivery date presets", () => {
     expect(deliveryDateMode(addDaysIso(today, 1), today)).toBe("tomorrow");
     expect(deliveryDateMode("2026-12-25", today)).toBe("custom");
     expect(deliveryDateMode("2026-12-16", today)).toBe("custom");
+  });
+
+  it("detects tomorrow by date value, not just a preset click", () => {
+    const today = "2026-12-17";
+    expect(isTomorrowDeliveryDate("2026-12-18", today)).toBe(true);
+    expect(isTomorrowDeliveryDate("2026-12-17", today)).toBe(false);
+    expect(isTomorrowDeliveryDate("2026-12-19", today)).toBe(false);
+    expect(isTomorrowDeliveryDate("2026-12-16", today)).toBe(false);
+    expect(isTomorrowDeliveryDate("", today)).toBe(false);
+    expect(isTomorrowDeliveryDate("2026-12-18", "")).toBe(false);
+    expect(isTomorrowDeliveryDate("not-a-date", today)).toBe(false);
+  });
+
+  it("detects tomorrow across month and year boundaries", () => {
+    expect(isTomorrowDeliveryDate("2027-01-01", "2026-12-31")).toBe(true);
+    expect(isTomorrowDeliveryDate("2026-03-01", "2026-02-28")).toBe(true);
+    expect(isTomorrowDeliveryDate("2028-02-29", "2028-02-28")).toBe(true);
+    expect(isTomorrowDeliveryDate("2026-02-29", "2026-02-28")).toBe(false);
   });
 
   it("adds days across month and year boundaries", () => {
@@ -308,6 +328,9 @@ describe("delivery-note amount-display copy", () => {
     );
     expect(DN_AMOUNT_LAST_HINT).toBe("ครั้งก่อนกับลูกค้านี้");
     expect(DN_AMOUNT_REQUIRED_ERROR).toBe("กรุณาเลือกรูปแบบใบส่งของก่อนบันทึก");
+    expect(DN_AMOUNT_TOMORROW_LOCK_NOTE).toBe(
+      'วันที่ส่งของเป็นพรุ่งนี้ — ล็อกเป็น "เว้นช่องให้เขียนด้วยมือ"',
+    );
     expect(DN_OPTIONAL_DETAILS_TITLE).toBe("ข้อมูลเพิ่มเติม (ไม่บังคับ)");
   });
 });

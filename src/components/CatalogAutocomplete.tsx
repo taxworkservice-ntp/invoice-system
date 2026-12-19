@@ -23,6 +23,8 @@ interface CatalogAutocompleteProps {
   /** Bubbled to the picker modal — opens the full create form (this
    * component closes its dropdown + picker first so the modals don't stack). */
   onFullCreate?: () => void;
+  /** Max height class for the results list — defaults to `max-h-48`. */
+  listMaxHeightClass?: string;
 }
 
 const INITIAL_RESULT_LIMIT = 12;
@@ -40,6 +42,7 @@ export function CatalogAutocomplete({
   createDefaultUnit = "ชิ้น",
   onCreate,
   onFullCreate,
+  listMaxHeightClass = "max-h-48",
 }: CatalogAutocompleteProps) {
   const [open, setOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -173,7 +176,7 @@ export function CatalogAutocomplete({
       {open && (sliced.length > 0 || search) && (
         <ul
           ref={listRef}
-          className="absolute z-50 mt-1 max-h-48 w-full overflow-auto rounded-control border border-line bg-white"
+          className={`absolute z-50 mt-1 ${listMaxHeightClass} w-full overflow-auto rounded-control border border-line bg-white`}
         >
           {sliced.map((item, index) => (
             <li

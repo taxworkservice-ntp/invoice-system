@@ -79,6 +79,17 @@ export function isValidIsoDate(value: string): boolean {
 export type DeliveryDateMode = "today" | "tomorrow" | "custom";
 
 /**
+ * True when the chosen delivery date is the day after `todayIso`
+ * (the form's business "today"). Date-value based, so it also covers a
+ * typed custom date equal to tomorrow and hydrated drafts.
+ */
+export function isTomorrowDeliveryDate(issueDate: string, todayIso: string): boolean {
+  if (!issueDate || !todayIso) return false;
+  const tomorrow = addDaysIso(todayIso, 1);
+  return tomorrow !== "" && issueDate === tomorrow;
+}
+
+/**
  * Which preset the current date matches. `null` = no date picked yet.
  * Custom dates include any date other than today/tomorrow; the form keeps
  * the raw date state (no silent default).

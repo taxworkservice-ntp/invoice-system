@@ -238,6 +238,10 @@ export const DN_AMOUNT_REQUIRED_ERROR = "กรุณาเลือกรูป
 /** Quiet per-customer hint on the option chosen last time (never preselects). */
 export const DN_AMOUNT_LAST_HINT = "ครั้งก่อนกับลูกค้านี้";
 
+/** Quiet lock explanation when tomorrow's delivery forces the blank mode. */
+export const DN_AMOUNT_TOMORROW_LOCK_NOTE =
+  'วันที่ส่งของเป็นพรุ่งนี้ — ล็อกเป็น "เว้นช่องให้เขียนด้วยมือ"';
+
 const DN_AMOUNT_DISPLAY_ORDER: DnAmountDisplay[] = ["full", "hidden", "blank"];
 
 function DnAmountDisplayIcon({ value }: { value: DnAmountDisplay }) {
@@ -259,6 +263,8 @@ export function DnAmountDisplayPicker({
   showError = false,
   name = "dn-amount-display",
   hintValue = null,
+  lockedTo = null,
+  lockNote,
 }: {
   value: DnAmountDisplay | null;
   onChange: (value: DnAmountDisplay) => void;
@@ -267,32 +273,46 @@ export function DnAmountDisplayPicker({
   name?: string;
   /** Last mode explicitly chosen for this customer — shown as a quiet hint, never preselected. */
   hintValue?: DnAmountDisplay | null;
+  /** Force this option selected and disable every radio (e.g. tomorrow's delivery). */
+  lockedTo?: DnAmountDisplay | null;
+  /** Quiet explanation shown under the list while locked. */
+  lockNote?: string;
 }) {
-  const missing = value == null;
+  const locked = lockedTo != null;
+  const selected = locked ? lockedTo : value;
+  const missing = selected == null;
   return (
     <div>
-      <fieldset>
+      <fieldset aria-disabled={locked || undefined}>
         <legend className="sr-only">รูปแบบการแสดงราคาใน PDF</legend>
         <div className="space-y-2">
           {DN_AMOUNT_DISPLAY_ORDER.map((optionValue) => {
             const copy = DN_AMOUNT_DISPLAY_COPY[optionValue];
-            const active = value === optionValue;
-            const showHint = !active && hintValue === optionValue;
+            const active = selected === optionValue;
+            const showHint = !locked && !active && hintValue === optionValue;
             return (
               <label
                 key={optionValue}
-                className={`flex cursor-pointer items-center gap-3 rounded-control border px-3 py-2.5 transition-colors ${
+                className={`flex items-center gap-3 rounded-control border px-3 py-2.5 transition-colors ${
+                  locked ? "cursor-not-allowed" : "cursor-pointer"
+                } ${
                   active
                     ? "border-primary bg-primary-soft/40"
-                    : "border-card-border bg-white hover:border-line-strong"
+                    : locked
+                      ? "border-card-border bg-white opacity-60"
+                      : "border-card-border bg-white hover:border-line-strong"
                 }`}
               >
                 <input
                   type="radio"
                   name={name}
                   checked={active}
-                  onChange={() => onChange(optionValue)}
-                  className="h-4 w-4 shrink-0 accent-primary"
+                  disabled={locked}
+                  onChange={() => {
+                    if (locked) return;
+                    onChange(optionValue);
+                  }}
+                  className="h-4 w-4 shrink-0 accent-primary disabled:cursor-not-allowed"
                 />
                 <span className={active ? "text-primary-deep" : "text-ink-400"}>
                   <DnAmountDisplayIcon value={optionValue} />
@@ -315,6 +335,9 @@ export function DnAmountDisplayPicker({
           })}
         </div>
       </fieldset>
+      {locked && lockNote ? (
+        <p className="mt-2 text-label leading-5 text-ink-600">{lockNote}</p>
+      ) : null}
       {missing && showError ? (
         <p
           className="mt-2 text-label font-medium leading-5 text-danger-text"

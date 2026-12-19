@@ -62,6 +62,7 @@ import type { Customer, Document, DocumentLineItem, DocumentStatus, Item } from 
 import { EditableDocNumber } from "./EditableDocNumber";
 import {
   DN_AMOUNT_DISPLAY_COPY,
+  DN_AMOUNT_TOMORROW_LOCK_NOTE,
   DnAmountDisplayPicker,
   readLastDnAmount,
   writeLastDnAmount,
@@ -87,6 +88,7 @@ import {
   DN_WIZARD_ERRORS,
   adjacentDnWizardStep,
   getDnValidationFocusKind,
+  isTomorrowDeliveryDate,
   isValidIsoDate,
   navigateDnWizardStep,
   validateDnWizardStep,
@@ -265,7 +267,6 @@ export function DeliveryNoteFromQuotationForm({
   const [visitedSteps, setVisitedSteps] = useState<Set<DnWizardStep>>(
     () => new Set<DnWizardStep>([1]),
   );
-  const [detailsOpen, setDetailsOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const isMobileViewport = useIsMobileViewport();
   // Scroll/focus the new step on step changes (skip the initial mount).
@@ -307,7 +308,11 @@ export function DeliveryNoteFromQuotationForm({
     if (line) lineEditSnapshotRef.current = { id: line.id, line: { ...line } };
   }, [editingLineId, lines]);
 
+  // Tomorrow's delivery is always printed with the amount columns left blank
+  // (owner rule). Lock the mode to "blank" while the date is tomorrow.
+  const isTomorrowDelivery = isTomorrowDeliveryDate(issueDate, businessToday);
   const applyAmountDisplay = (value: DnAmountDisplay) => {
+    if (isTomorrowDelivery) return;
     setAmountDisplaySubmitAttempted(false);
     setStepError(null);
     setSaveError("");
@@ -322,6 +327,15 @@ export function DeliveryNoteFromQuotationForm({
   }, [quotation?.customer_id]);
   // Turns the picker's hint red only after a save was attempted with no choice.
   const [amountDisplaySubmitAttempted, setAmountDisplaySubmitAttempted] = useState(false);
+  // Force blank when tomorrow (also covers hydrated drafts whose saved mode
+  // was full/hidden). Never writes the customer's last-used hint.
+  useEffect(() => {
+    if (!isTomorrowDelivery) return;
+    if (amountDisplay !== "blank") setAmountDisplay("blank");
+    if (pendingAmount != null) setPendingAmount(null);
+    if (amountDisplaySubmitAttempted) setAmountDisplaySubmitAttempted(false);
+    setStepError((current) => (current === DN_WIZARD_ERRORS.printMode ? null : current));
+  }, [isTomorrowDelivery, amountDisplay, pendingAmount, amountDisplaySubmitAttempted]);
   const hideAmountsOnPrint = amountDisplay === "hidden";
   const isBlankForm = amountDisplay === "blank";
   // DN full-totals is settings-only (ตั้งค่า › ใบส่งของ): new docs follow the
@@ -2233,7 +2247,10 @@ export function DeliveryNoteFromQuotationForm({
                 value={amountDisplay}
                 showError={amountDisplaySubmitAttempted}
                 hintValue={amountHint}
+                lockedTo={isTomorrowDelivery ? "blank" : null}
+                lockNote={isTomorrowDelivery ? DN_AMOUNT_TOMORROW_LOCK_NOTE : undefined}
                 onChange={(value) => {
+                  if (isTomorrowDelivery) return;
                   setStepError(null);
                   setSaveError("");
                   if (amountDisplay === "hidden" && value === "full") {
@@ -2243,18 +2260,12 @@ export function DeliveryNoteFromQuotationForm({
                   applyAmountDisplay(value);
                 }}
               />
-              <DnOptionalDetails
-                open={detailsOpen}
-                onToggle={() => setDetailsOpen((v) => !v)}
-                title="ข้อมูลเพิ่มเติม (หมายเหตุ)"
-              >
-                <Input
-                  label="หมายเหตุบนใบส่งของ"
-                  value={note}
-                  onChange={(event) => setNote(event.target.value)}
-                  placeholder="เช่น ส่งบางส่วนจากใบเสนอราคา"
-                />
-              </DnOptionalDetails>
+              <Input
+                label="หมายเหตุบนใบส่งของ"
+                value={note}
+                onChange={(event) => setNote(event.target.value)}
+                placeholder="เช่น ส่งบางส่วนจากใบเสนอราคา"
+              />
               <DnOptionalDetails
                 open={advancedOpen}
                 onToggle={() => setAdvancedOpen((v) => !v)}
@@ -2424,10 +2435,7 @@ export function DeliveryNoteFromQuotationForm({
                   <div className="text-label text-ink-500">ข้อมูลเพิ่มเติม</div>
                   <button
                     type="button"
-                    onClick={() => {
-                      setDetailsOpen(true);
-                      goToStep(3);
-                    }}
+                    onClick={() => goToStep(3)}
                     aria-label="แก้ไขข้อมูลเพิ่มเติม"
                     className="min-h-11 rounded-control px-2 py-1 text-label font-medium text-primary-deep hover:bg-primary-soft md:min-h-0"
                   >
@@ -2508,7 +2516,9 @@ export function DeliveryNoteFromQuotationForm({
           </Button>
           <Button
             onClick={() => {
-              if (pendingAmount != null) applyAmountDisplay(pendingAmount);
+              if (pendingAmount != null && !isTomorrowDelivery) {
+                applyAmountDisplay(pendingAmount);
+              }
               setPendingAmount(null);
             }}
           >

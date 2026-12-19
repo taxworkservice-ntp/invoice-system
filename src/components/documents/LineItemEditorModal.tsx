@@ -235,7 +235,7 @@ export function LineItemEditorModal({
         open={open}
         onClose={onClose}
         title={isNew ? "เพิ่มรายการ" : "แก้ไขรายการ"}
-        size="lg"
+        size="xl"
         sheetOnMobile
       >
         <div className="space-y-4">
@@ -251,6 +251,7 @@ export function LineItemEditorModal({
               createDefaultUnit={line.unit || "ชิ้น"}
               onCreate={canCreateCatalogItem ? onCreateCatalogItem : undefined}
               onFullCreate={canCreateCatalogItem ? onFullCreateCatalogItem : undefined}
+              listMaxHeightClass="max-h-80"
             />
             {itemSku && <div className="mt-0.5 text-label text-ink-500">SKU: {itemSku}</div>}
           </div>
