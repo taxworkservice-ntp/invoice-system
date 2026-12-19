@@ -92,11 +92,7 @@ test.describe("delivery note from quotation — sell by carton", () => {
       const editor = page.locator("div.fixed.inset-0");
       await expect(editor.getByText("แก้ไขรายการ")).toBeVisible();
 
-      // Price controls live in the collapsible price section. When mandatory
-      // price review is pending the section is forced open and its toggle is
-      // disabled, so only click it when it can be opened.
-      const priceToggle = editor.getByRole("button", { name: /ราคาและส่วนลด/ });
-      if (await priceToggle.isEnabled()) await priceToggle.click();
+      // Price controls are always visible in the line editor.
       await expect(
         editor.getByRole("button", { name: "ประวัติราคาขาย" }),
       ).toBeVisible();

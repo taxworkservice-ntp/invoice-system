@@ -95,10 +95,7 @@ test.describe("delivery note from quotation — price warning", () => {
       await page.getByTitle("แก้ไขรายการ").first().click();
 
       const editor = page.locator("div.fixed.inset-0");
-      // Price/summary fields live in the collapsible price section (forced
-      // open while mandatory price review is pending).
-      const priceToggle = editor.getByRole("button", { name: /ราคาและส่วนลด/ });
-      if (await priceToggle.isEnabled()) await priceToggle.click();
+      // Price fields are always visible in the delivery-note line editor.
       const priceField = editor.getByLabel(/ราคา\/หน่วย/);
       await expect(priceField).toBeVisible();
       await priceField.fill("500"); // 5× the catalog price

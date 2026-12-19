@@ -241,7 +241,7 @@ export function DeliveryNoteFromQuotationForm({
   // Line whose price-history sheet is open (null = closed).
   const [priceHistoryLineId, setPriceHistoryLineId] = useState<string | null>(null);
   // Ids created via the add buttons this session — the modal offers
-  // "บันทึกและเพิ่มต่อ" for these instead of just บันทึก.
+  // "บันทึกและเพิ่มใหม่" for these instead of just บันทึก.
   const newLineIdsRef = useRef<Set<string>>(new Set());
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
