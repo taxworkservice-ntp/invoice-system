@@ -74,16 +74,6 @@ export interface DnRowPlanEntry {
 }
 
 /**
- * Normalize a free-text SO header: blank/whitespace-only collapses to null
- * so every render and pagination predicate agrees on "no header" (empty =
- * today's flat layout, byte-identical).
- */
-export function normalizeSoHeader(value: string | null | undefined): string | null {
-  const trimmed = String(value || "").trim();
-  return trimmed ? trimmed : null;
-}
-
-/**
  * Free-text SO group header for a delivery note (Classic V2 opt-in).
  * Non-DN doc types and blank text collapse to null — every render and
  * pagination predicate shares this, so empty always means today's flat

@@ -152,7 +152,6 @@ import {
   AlertTriangle,
   Check,
   ChevronDown,
-  Eye,
   Heading,
   PlusCircle,
   X,
@@ -164,8 +163,6 @@ import { PriceHistorySheet } from "../../../components/documents/PriceHistoryShe
 import { PriceHint } from "../../../components/documents/PriceHint";
 import { LineItemEditorModal } from "../../../components/documents/LineItemEditorModal";
 import { EditableDocNumber } from "../../../components/documents/EditableDocNumber";
-import { DnPrintPreviewModal } from "../../../components/documents/DnPrintPreviewModal";
-import { buildDnPrintPreviewData } from "../../../lib/dnPrintPreview";
 import type {
   Document,
   DocumentLineItem,
@@ -666,7 +663,6 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   );
   const [dnDetailsOpen, setDnDetailsOpen] = useState(false);
   const [dnAdvancedOpen, setDnAdvancedOpen] = useState(false);
-  const [dnPreviewOpen, setDnPreviewOpen] = useState(false);
   const dnStepMountedRef = useRef(false);
   useEffect(() => {
     if (!dnStepMountedRef.current) {
@@ -2915,14 +2911,6 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
       dnNamedSections.length > 0 ? ` · ${dnNamedSections.length} หัวข้อ SO` : ""
     }`;
     const dnStep4Summary = `${dnCustomerLabel} · ${dnNamedItemCount} รายการ`;
-    const canOpenDnPreview = Boolean(
-      clientProfile &&
-        selectedCustomer &&
-        amountDisplay &&
-        issueDate &&
-        isValidIsoDate(issueDate) &&
-        dnNamedItemCount > 0,
-    );
     return (
       <AppShell title={dnHeaderTitle} showBack>
         <div className="pb-4">
@@ -3426,29 +3414,6 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
               onOpen={() => handleDnStepOpen(4)}
             >
               <div className="space-y-3">
-                <div className="rounded-control border border-primary-border bg-primary-soft/40 p-3">
-                  <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="min-w-0">
-                      <p className="text-body font-medium text-ink-900">
-                        ตรวจสอบเอกสารก่อนบันทึก
-                      </p>
-                      <p className="mt-0.5 text-label leading-5 text-ink-500">
-                        เปิดตัวอย่างใบส่งของที่เรนเดอร์ด้วยแบบฟอร์มเดียวกับตอนพิมพ์จริง
-                      </p>
-                    </div>
-                    <Button
-                      variant="secondary"
-                      tone="blue"
-                      className="w-full shrink-0 justify-center sm:w-auto"
-                      onClick={() => setDnPreviewOpen(true)}
-                      disabled={!canOpenDnPreview || saving}
-                    >
-                      <Eye className="mr-1.5 h-4 w-4" />
-                      ดูตัวอย่างใบส่งของ
-                    </Button>
-                  </div>
-                </div>
-
                 <div className="divide-y divide-line-faint rounded-control border border-card-border bg-paper-soft/60">
                   <div className="flex items-start justify-between gap-3 px-3 py-2.5">
                     <div className="min-w-0">
@@ -3644,41 +3609,6 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
             }}
           />
         </div>
-
-        {dnPreviewOpen &&
-          canOpenDnPreview &&
-          clientProfile &&
-          selectedCustomer &&
-          amountDisplay && (
-            <DnPrintPreviewModal
-              open
-              onClose={() => setDnPreviewOpen(false)}
-              data={buildDnPrintPreviewData({
-                clientProfile,
-                customer: selectedCustomer,
-                formKind: "deal",
-                docNumberOverride,
-                issueDate,
-                vatRegistered,
-                vatRate,
-                whtRate: parseFloat(whtRate),
-                discountPercent: documentDiscountPercent,
-                amountDisplay,
-                showFullTotals:
-                  documentId && frozenShowFullTotals.current != null
-                    ? frozenShowFullTotals.current
-                    : clientProfile.delivery_note_show_full_totals === true,
-                customerPoNumber: customerPo,
-                taskName,
-                note,
-                lines: lineItems.filter((lineItem) => lineItem.item_name.trim()),
-                taxLines: lineItems,
-                documentId,
-                userId,
-                dealId: editingDealId,
-              })}
-            />
-          )}
 
         <Modal
           open={pendingAmount != null}

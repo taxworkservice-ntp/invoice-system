@@ -32,6 +32,16 @@ export interface PrintAppendixData {
 }
 
 /**
+ * Normalize a free-text SO header: blank/whitespace-only collapses to null
+ * so every render and pagination predicate agrees on "no header" (empty =
+ * today's flat layout, byte-identical).
+ */
+export function normalizeSoHeader(value: string | null | undefined): string | null {
+  const trimmed = String(value || "").trim();
+  return trimmed ? trimmed : null;
+}
+
+/**
  * A delivery-note "header" row (one per DN, qty 0 / price 0) is a grouping
  * marker — it carries no amount, so when the appendix is enabled it is hidden
  * from the invoice pages (the per-DN breakdown moves to the appendix).
@@ -100,15 +110,13 @@ export function shouldSuppressVarianceForAppendix(data: PrintableDocumentDataBas
   return data.document.dn_appendix === true && data.invoiceDeliveryNotes.length > 0;
 }
 import { isRefSummaryLine } from "./refSummary";
-import { normalizeSoHeader, resolveSectionSoHeader } from "./dnGroups";
-import { prepareClientProfileForPrint } from "./dnPrintPreview";
+import { resolveSectionSoHeader } from "./dnGroups";
+import { getProxiedImageUrl } from "./r2";
 import { paginateLineItems } from "./pagination";
 import { estimateLineItemHeight } from "./printRowHeight";
 import type { PrintTemplate } from "./printRowHeight";
 import { getDnVarianceParts } from "./dnVariance";
 import { CLASSIC_V2_TYPE_GLOBAL_KEY, DOCUMENT_FONT_SCALE_DEFAULT, CLASSIC_V2_CHEQUE_STRIP_RESERVE_MM, getClassicV2FontScaleMult, getClassicV2EffectiveFontScaleMult, getClassicV2EffectiveSectionScaleMult } from "../constants";
-
-export { normalizeSoHeader };
 
 // ============================================================
 // โหมดอ้างอิง collapse (print-time): each DN group (marker row qty 0 + its
@@ -486,10 +494,7 @@ export async function getPrintableDocumentDataBase(
   if (clientProfileError || !clientProfileData) {
     throw clientProfileError || new Error("Client profile not found.");
   }
-  const clientProfile = prepareClientProfileForPrint(
-    clientProfileData as ClientProfile,
-    document.doc_type,
-  );
+  const clientProfile = clientProfileData as ClientProfile;
 
   let bankAccount: BankAccount | undefined;
   if (bankAccountPromise) {
@@ -497,6 +502,31 @@ export async function getPrintableDocumentDataBase(
     if (bankAccountData) {
       bankAccount = bankAccountData as BankAccount;
     }
+  }
+
+  if (clientProfile.logo_url) {
+    clientProfile.logo_url = getProxiedImageUrl(clientProfile.logo_url);
+  }
+
+  if (clientProfile.signature_url) {
+    clientProfile.signature_url = getProxiedImageUrl(clientProfile.signature_url);
+  }
+
+  if (clientProfile.stamp_url) {
+    clientProfile.stamp_url = getProxiedImageUrl(clientProfile.stamp_url);
+  }
+
+  const sigDocs = clientProfile.show_signature_on_docs as Record<string, boolean> | null | undefined;
+  if (sigDocs && sigDocs[document.doc_type] === false) {
+    clientProfile.signature_url = null;
+  }
+  const stpDocs = clientProfile.show_stamp_on_docs as Record<string, boolean> | null | undefined;
+  if (stpDocs && stpDocs[document.doc_type] === false) {
+    clientProfile.stamp_url = null;
+  }
+
+  if (clientProfile.show_logo === false) {
+    clientProfile.logo_url = null;
   }
 
   const sourceDocInfo = new Map<

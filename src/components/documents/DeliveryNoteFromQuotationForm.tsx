@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { AlertTriangle, Check, Eye, Plus } from "lucide-react";
+import { AlertTriangle, Check, Plus } from "lucide-react";
 import { AppShell } from "../layout/AppShell";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
@@ -84,11 +84,6 @@ import { DeliveryNoteWizardFooter } from "./DeliveryNoteWizardFooter";
 import { DeliveryDateChoice } from "./DeliveryDateChoice";
 import { DnOptionalDetails } from "./DnOptionalDetails";
 import { DnLineRowActions } from "./DnLineRowActions";
-import { DnPrintPreviewModal } from "./DnPrintPreviewModal";
-import {
-  buildDnPrintPreviewData,
-  mapQuotationDnPreviewLines,
-} from "../../lib/dnPrintPreview";
 import {
   DN_WIZARD_ERRORS,
   adjacentDnWizardStep,
@@ -265,7 +260,6 @@ export function DeliveryNoteFromQuotationForm({
   // Pending hidden→full switch awaiting modal confirmation (reveals prices to
   // the recipient — never a silent switch).
   const [pendingAmount, setPendingAmount] = useState<DnAmountDisplay | null>(null);
-  const [dnPreviewOpen, setDnPreviewOpen] = useState(false);
   // One-page four-step accordion: all steps visible, only the active one
   // expanded. Back/Next only validates on Next and never drops entered data.
   const [step, setStep] = useState<DnWizardStep>(1);
@@ -1486,15 +1480,6 @@ export function DeliveryNoteFromQuotationForm({
       ? new Date(`${issueDate}T00:00:00`).toLocaleDateString("th-TH", { weekday: "long" })
       : "";
   const headerTitle = isEditing ? "แก้ไขร่างใบส่งของ" : "ออกใบส่งของ";
-  const dnPreviewCustomer = quotation.customer ?? null;
-  const canOpenDnPreview = Boolean(
-    clientProfile &&
-      dnPreviewCustomer &&
-      amountDisplay &&
-      issueDate &&
-      isValidIsoDate(issueDate) &&
-      itemLineCount > 0,
-  );
   const amountDisplayTitle = amountDisplay
     ? DN_AMOUNT_DISPLAY_COPY[amountDisplay].title
     : "ยังไม่ได้เลือก";
@@ -2318,29 +2303,6 @@ export function DeliveryNoteFromQuotationForm({
             onOpen={() => handleStepOpen(4)}
           >
             <div className="space-y-3">
-              <div className="rounded-control border border-primary-border bg-primary-soft/40 p-3">
-                <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="min-w-0">
-                    <p className="text-body font-medium text-ink-900">
-                      ตรวจสอบเอกสารก่อนบันทึก
-                    </p>
-                    <p className="mt-0.5 text-label leading-5 text-ink-500">
-                      เปิดตัวอย่างใบส่งของที่เรนเดอร์ด้วยแบบฟอร์มเดียวกับตอนพิมพ์จริง
-                    </p>
-                  </div>
-                  <Button
-                    variant="secondary"
-                    tone="blue"
-                    className="w-full shrink-0 justify-center sm:w-auto"
-                    onClick={() => setDnPreviewOpen(true)}
-                    disabled={!canOpenDnPreview || saving}
-                  >
-                    <Eye className="mr-1.5 h-4 w-4" />
-                    ดูตัวอย่างใบส่งของ
-                  </Button>
-                </div>
-              </div>
-
               {overDeliveryLines.length > 0 && (
                 <div className="flex items-start gap-2 rounded-control border border-warning-border bg-warning-soft/60 px-3 py-2 text-label leading-5 text-warning-text">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -2539,49 +2501,6 @@ export function DeliveryNoteFromQuotationForm({
           }}
         />
       </div>
-
-      {dnPreviewOpen &&
-        canOpenDnPreview &&
-        clientProfile &&
-        dnPreviewCustomer &&
-        amountDisplay && (
-          <DnPrintPreviewModal
-            open
-            onClose={() => setDnPreviewOpen(false)}
-            data={buildDnPrintPreviewData({
-              clientProfile,
-              customer: dnPreviewCustomer,
-              formKind: "quotation",
-              referenceQuotation: {
-                id: quotation.id,
-                doc_number: quotation.doc_number,
-                issue_date: quotation.issue_date,
-                deal_id: quotation.deal_id,
-                customer_id: quotation.customer_id,
-                status: quotation.status,
-                dn_so_header: quotation.dn_so_header,
-              },
-              docNumberOverride,
-              issueDate,
-              vatRegistered: quotation.vat_registered,
-              vatRate: quotation.vat_rate,
-              whtRate: Number(quotation.wht_rate) || 0,
-              amountDisplay,
-              showFullTotals:
-                documentId && frozenShowFullTotals.current != null
-                  ? frozenShowFullTotals.current
-                  : clientProfile.delivery_note_show_full_totals === true,
-              customerPoNumber: customerPo,
-              taskName,
-              note,
-              lines: mapQuotationDnPreviewLines(selectedLines, quotation.id),
-              taxLines: mapQuotationDnPreviewLines(selectedLines, quotation.id),
-              documentId,
-              userId,
-              dealId: quotation.deal_id,
-            })}
-          />
-        )}
 
       <Modal
         open={pendingAmount != null}
