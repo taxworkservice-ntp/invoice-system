@@ -3,6 +3,12 @@ import React from "react";
 interface PrintErrorBoundaryProps {
   children: React.ReactNode;
   onError: (error: Error) => void;
+  /**
+   * Optional value that resets the boundary when it changes. The live DN
+   * preview updates from live form state, so a failed render must recover
+   * once the officer edits the inputs.
+   */
+  resetKey?: unknown;
 }
 
 interface PrintErrorBoundaryState {
@@ -20,6 +26,12 @@ export class PrintErrorBoundary extends React.Component<PrintErrorBoundaryProps,
 
   componentDidCatch(error: Error) {
     this.props.onError(error);
+  }
+
+  componentDidUpdate(previousProps: PrintErrorBoundaryProps) {
+    if (this.state.hasError && previousProps.resetKey !== this.props.resetKey) {
+      this.setState({ hasError: false });
+    }
   }
 
   render() {

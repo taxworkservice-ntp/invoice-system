@@ -17,6 +17,10 @@ import {
   buildDealDnPreviewPrintData,
   buildQuotationDnPreviewPrintData,
   DN_DRAFT_DOC_NUMBER,
+  DN_PRINT_PREVIEW_CAPTION,
+  DN_PRINT_PREVIEW_DRAFT_BADGE,
+  DN_PRINT_PREVIEW_HINT,
+  DN_PRINT_PREVIEW_TITLE,
 } from "../../src/lib/dnPreviewData";
 import { getPrintBatches } from "../../src/lib/printBatches";
 import {
@@ -28,6 +32,8 @@ import {
 import { acceptPrintReference, getPrintReferenceId } from "../../src/lib/printReference";
 import { PRINT_LAYOUT_VERSION } from "../../src/constants";
 import { PrintDocumentSheet } from "../../src/components/print/PrintDocumentSheet";
+import { DnPrintPreviewInline } from "../../src/components/documents/DnPrintPreviewInline";
+import { DnPrintPreviewFallback } from "../../src/components/documents/DnPrintPreviewFallback";
 
 function makeProfile(overrides: Partial<ClientProfile> = {}): ClientProfile {
   return {
@@ -1055,5 +1061,125 @@ describe("print preview helpers", () => {
     const css = fs.readFileSync(path.join(process.cwd(), "src/index.css"), "utf8");
     expect(css).not.toMatch(/\.print-delivery-note\s+\.print-table\s+th:nth-child\(n \+ 5\)/);
     expect(css).not.toMatch(/\.print-delivery-note\s+\.print-totals/);
+  });
+});
+
+describe("inline DN step-4 preview", () => {
+  it("exports the preview header, draft badge, caption and quiet hint copy", () => {
+    expect(DN_PRINT_PREVIEW_TITLE).toBe("ตัวอย่างใบส่งของ");
+    expect(DN_PRINT_PREVIEW_DRAFT_BADGE).toBe("ฉบับร่าง");
+    expect(DN_PRINT_PREVIEW_CAPTION).toBe(
+      "ตัวอย่างจากข้อมูลปัจจุบัน ยังไม่บันทึกและไม่ใช้เลขที่เอกสารจริง",
+    );
+    expect(DN_PRINT_PREVIEW_HINT).toBe(
+      'ต้องการแก้ไข? แตะขั้นตอน 1–3 ด้านบน หรือกด "ย้อนกลับ"',
+    );
+  });
+
+  it("renders the live preview inline with the shared print sheet renderer", () => {
+    const markup = renderToStaticMarkup(
+      React.createElement(DnPrintPreviewInline, {
+        data: buildDealDnPreviewPrintData(baseDealInput()),
+      }),
+    );
+    expect(markup).toContain(DN_PRINT_PREVIEW_TITLE);
+    expect(markup).toContain(DN_PRINT_PREVIEW_DRAFT_BADGE);
+    expect(markup).toContain(DN_PRINT_PREVIEW_CAPTION);
+    // SSR escapes the straight quotes around "ย้อนกลับ".
+    expect(markup).toContain("ต้องการแก้ไข? แตะขั้นตอน 1–3 ด้านบน หรือกด");
+    expect(markup).toContain("&quot;ย้อนกลับ&quot;");
+    expect(DN_PRINT_PREVIEW_HINT).toContain('"ย้อนกลับ"');
+    expect(markup).toContain("data-dn-preview-page=\"1\"");
+    expect(markup).toContain("print-sheet");
+    expect(markup).toContain("role=\"region\"");
+    expect(markup).toContain("overflow-y-auto");
+    expect(markup).toContain("max-h-[60vh]");
+    expect(markup).toContain("md:max-h-[68vh]");
+    expect(markup).not.toContain("aria-modal");
+    expect(markup).not.toContain("role=\"dialog\"");
+    expect(markup).not.toContain("ดูตัวอย่างใบส่งของ");
+  });
+
+  it("renders an inline loading placeholder while the lazy preview chunk loads", () => {
+    const markup = renderToStaticMarkup(React.createElement(DnPrintPreviewFallback));
+    expect(markup).toContain(DN_PRINT_PREVIEW_TITLE);
+    expect(markup).toContain(DN_PRINT_PREVIEW_DRAFT_BADGE);
+    expect(markup).toContain(DN_PRINT_PREVIEW_CAPTION);
+    expect(markup).toContain("ต้องการแก้ไข? แตะขั้นตอน 1–3 ด้านบน หรือกด");
+    expect(markup).toContain("กำลังโหลดตัวอย่างใบส่งของ");
+    expect(markup).not.toContain("fixed inset-0");
+  });
+
+  it("mounts the preview lazily from both DN forms and drops the old review UI", () => {
+    const formFiles = [
+      "src/app/(client)/deals/new.tsx",
+      "src/components/documents/DeliveryNoteFromQuotationForm.tsx",
+    ];
+    for (const file of formFiles) {
+      const source = fs.readFileSync(path.join(process.cwd(), file), "utf8");
+      expect(source).toContain("DnPrintPreviewInline");
+      expect(source).toContain("LazyDnPrintPreviewInline");
+      expect(source).not.toContain("DnPrintPreviewModal");
+      expect(source).not.toContain("dnPreviewOpen");
+      // Heavy print templates must stay behind the lazy inline preview chunk.
+      expect(source).not.toContain("PrintDocumentSheet");
+      expect(source).not.toContain("PrintDocumentClassicV2");
+      // Removed step-4 summary rows, per-field edit buttons and modal trigger.
+      for (const removed of [
+        "ดูตัวอย่างใบส่งของ",
+        "ตรวจสอบเอกสารก่อนบันทึก",
+        "แก้ไขลูกค้าและวันที่ส่งของ",
+        "แก้ไขวันที่ส่งของ",
+        "แก้ไขรายการที่จะส่ง",
+        "แก้ไขการพิมพ์ใบส่งของ",
+        "แก้ไขข้อมูลเพิ่มเติม",
+        "ยอดสุทธิในระบบ",
+        "ยอดรวมในระบบ",
+        "aria-haspopup=\"dialog\"",
+      ]) {
+        expect(source, `${file} still contains ${removed}`).not.toContain(removed);
+      }
+    }
+    expect(
+      fs.existsSync(
+        path.join(process.cwd(), "src/components/documents/DnPrintPreviewModal.tsx"),
+      ),
+    ).toBe(false);
+
+    const inlineSource = fs.readFileSync(
+      path.join(process.cwd(), "src/components/documents/DnPrintPreviewInline.tsx"),
+      "utf8",
+    );
+    expect(inlineSource).toContain("buildPrintSheetPlan");
+    expect(inlineSource).toContain("PrintDocumentSheet");
+    expect(inlineSource).toContain("PrintErrorBoundary");
+    expect(inlineSource).toContain("findOverflowPrintPages");
+    expect(inlineSource).toContain("fitPrintScale");
+  });
+
+  it("keeps the removed step-4 preview copy out of the e2e specs", () => {
+    const removedCopy = [
+      "ดูตัวอย่างใบส่งของ",
+      "ตรวจสอบเอกสารก่อนบันทึก",
+      "แก้ไขลูกค้าและวันที่ส่งของ",
+      "แก้ไขวันที่ส่งของ",
+      "แก้ไขรายการที่จะส่ง",
+      "แก้ไขการพิมพ์ใบส่งของ",
+      "แก้ไขข้อมูลเพิ่มเติม",
+      "ยอดสุทธิในระบบ",
+      "ยอดรวมในระบบ",
+    ];
+    const e2eDir = path.join(process.cwd(), "e2e");
+    const files = fs
+      .readdirSync(e2eDir, { recursive: true })
+      .map((entry) => String(entry))
+      .filter((entry) => /\.(ts|tsx)$/.test(entry));
+    expect(files.length).toBeGreaterThan(0);
+    for (const file of files) {
+      const source = fs.readFileSync(path.join(e2eDir, file), "utf8");
+      for (const removed of removedCopy) {
+        expect(source, `e2e/${file} still references ${removed}`).not.toContain(removed);
+      }
+    }
   });
 });

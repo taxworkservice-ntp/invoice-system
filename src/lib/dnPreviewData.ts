@@ -17,8 +17,12 @@ import {
 } from "./dnFormPayload";
 
 export const DN_DRAFT_DOC_NUMBER = "ฉบับร่าง";
+export const DN_PRINT_PREVIEW_TITLE = "ตัวอย่างใบส่งของ";
+export const DN_PRINT_PREVIEW_DRAFT_BADGE = "ฉบับร่าง";
 export const DN_PRINT_PREVIEW_CAPTION =
   "ตัวอย่างจากข้อมูลปัจจุบัน ยังไม่บันทึกและไม่ใช้เลขที่เอกสารจริง";
+export const DN_PRINT_PREVIEW_HINT =
+  'ต้องการแก้ไข? แตะขั้นตอน 1–3 ด้านบน หรือกด "ย้อนกลับ"';
 
 function previewDocument(
   payload: Record<string, unknown>,

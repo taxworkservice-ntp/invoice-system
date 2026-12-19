@@ -1,6 +1,6 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle } from "lucide-react";
-import { Modal } from "../ui/Modal";
+import { StatusPill } from "../ui/StatusPill";
 import { PrintErrorBoundary } from "../print/PrintErrorBoundary";
 import { PrintDocumentSheet } from "../print/PrintDocumentSheet";
 import type { PrintDocumentData } from "../../lib/print";
@@ -9,27 +9,31 @@ import {
   findOverflowPrintPages,
   fitPrintScale,
 } from "../../lib/printSheets";
-import { DN_PRINT_PREVIEW_CAPTION } from "../../lib/dnPreviewData";
+import {
+  DN_PRINT_PREVIEW_CAPTION,
+  DN_PRINT_PREVIEW_DRAFT_BADGE,
+  DN_PRINT_PREVIEW_HINT,
+  DN_PRINT_PREVIEW_TITLE,
+} from "../../lib/dnPreviewData";
 
 // The stack is 2px wider than the A4 sheet so each page wrapper's 1px border
 // never eats into the fixed 210mm sheet geometry.
 const STACK_WIDTH = "calc(210mm + 2px)";
 
-export interface DnPrintPreviewModalProps {
-  open: boolean;
-  onClose: () => void;
+export interface DnPrintPreviewInlineProps {
   data: PrintDocumentData;
 }
 
 /**
- * On-demand draft print preview for delivery-note step 4. Uses the shared
+ * Live, inline draft print preview for delivery-note step 4. Uses the shared
  * print page plan + `PrintDocumentSheet` (the exact components and props the
  * `/documents/:id/print` page renders) from live, unsaved form data.
  *
- * This module is lazy-loaded by the two DN forms when the officer opens it, so
- * the heavy print templates stay out of the form bundle until then.
+ * This module is lazy-loaded by the two DN forms when step 4 becomes active,
+ * so the heavy print templates stay out of the form bundle until then.
  */
-export function DnPrintPreviewModal({ open, onClose, data }: DnPrintPreviewModalProps) {
+export function DnPrintPreviewInline({ data }: DnPrintPreviewInlineProps) {
+  const titleId = useId();
   const plan = useMemo(
     () => buildPrintSheetPlan(data, { copyTypes: ["original"], interleave: true }),
     [data],
@@ -42,11 +46,16 @@ export function DnPrintPreviewModal({ open, onClose, data }: DnPrintPreviewModal
   const [scaledWidth, setScaledWidth] = useState<number | null>(null);
   const [scaledHeight, setScaledHeight] = useState<number | null>(null);
 
-  // Scale the fixed A4 stack to fit the available dialog width; keep the
+  // Live form state can change while the preview is mounted: clear a previous
+  // render failure so the boundary can retry with the new data.
+  useEffect(() => {
+    setRenderError("");
+  }, [data]);
+
+  // Scale the fixed A4 stack to fit the available frame width; keep the
   // wrapper sized to the scaled document so the scroll container knows its
   // real height.
   useLayoutEffect(() => {
-    if (!open) return;
     const frame = frameRef.current;
     const stack = stackRef.current;
     if (!frame || !stack) return;
@@ -82,13 +91,13 @@ export function DnPrintPreviewModal({ open, onClose, data }: DnPrintPreviewModal
       resizeObserver.disconnect();
       window.removeEventListener("resize", update);
     };
-  }, [open, plan]);
+  }, [plan, renderError]);
 
   // Warn about any sheet taller than A4 (the exported PDF clips it), matching
   // the `/documents/:id/print` preview contract.
   useEffect(() => {
     const stack = stackRef.current;
-    if (!open || !stack || renderError) {
+    if (!stack || renderError) {
       setOverflowPages((previous) => (previous.length === 0 ? previous : []));
       return;
     }
@@ -115,22 +124,25 @@ export function DnPrintPreviewModal({ open, onClose, data }: DnPrintPreviewModal
       resizeObserver.disconnect();
       mutationObserver.disconnect();
     };
-  }, [open, plan, renderError]);
+  }, [plan, renderError]);
 
   return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title="ตัวอย่างใบส่งของ"
-      size="full"
-      className="flex !h-[100dvh] !max-h-[100dvh] !w-full !max-w-none flex-col !overflow-hidden !rounded-none !p-3 md:!h-[90vh] md:!max-h-[90vh] md:!max-w-6xl md:!rounded-card md:!p-5"
+    <section
+      aria-labelledby={titleId}
+      className="rounded-card border-[0.5px] border-card-border bg-white p-3 md:p-4"
     >
-      <p className="shrink-0 pr-10 text-label leading-5 text-ink-500">{DN_PRINT_PREVIEW_CAPTION}</p>
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 id={titleId} className="text-title font-semibold text-ink-900">
+          {DN_PRINT_PREVIEW_TITLE}
+        </h3>
+        <StatusPill label={DN_PRINT_PREVIEW_DRAFT_BADGE} tone="draft" />
+      </div>
+      <p className="mt-1 text-label leading-5 text-ink-500">{DN_PRINT_PREVIEW_CAPTION}</p>
 
       {overflowPages.length > 0 ? (
         <div
           role="status"
-          className="mt-3 flex shrink-0 items-start gap-2 rounded-control border border-warning-border bg-warning-soft px-3 py-2.5"
+          className="mt-3 flex items-start gap-2 rounded-control border border-warning-border bg-warning-soft px-3 py-2.5"
         >
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning-text" />
           <p className="text-label leading-5 text-warning-text">
@@ -141,11 +153,12 @@ export function DnPrintPreviewModal({ open, onClose, data }: DnPrintPreviewModal
       ) : null}
 
       {renderError ? (
-        <div className="mt-3 min-h-0 flex-1 rounded-control border border-line bg-paper-field px-4 py-5">
+        <div className="mt-3 rounded-control border border-line bg-paper-field px-4 py-5">
           <p className="text-body font-semibold text-ink-900">แสดงตัวอย่างเอกสารไม่ได้</p>
           <p className="mt-1 break-words text-label leading-5 text-ink-600">{renderError}</p>
           <p className="mt-3 text-label text-ink-400">
-            ปิดหน้าต่างนี้แล้วตรวจสอบข้อมูลอีกครั้ง หรือบันทึกเอกสารเพื่อตรวจสอบผลลัพธ์จริง
+            ตรวจสอบข้อมูลอีกครั้ง แล้วแก้ไขที่ขั้นตอน 1–3 ด้านบน
+            หรือบันทึกเอกสารเพื่อตรวจสอบผลลัพธ์จริง
           </p>
         </div>
       ) : (
@@ -153,7 +166,7 @@ export function DnPrintPreviewModal({ open, onClose, data }: DnPrintPreviewModal
           ref={frameRef}
           role="region"
           aria-label="ตัวอย่างเอกสารใบส่งของ"
-          className="mt-3 min-h-0 flex-1 overflow-y-auto overflow-x-hidden rounded-control border border-line bg-paper-field p-3 md:p-4"
+          className="mt-3 max-h-[60vh] overflow-y-auto overflow-x-hidden rounded-control border border-line bg-ink-50 p-3 md:max-h-[68vh] md:p-4"
         >
           <div
             className="mx-auto"
@@ -172,6 +185,7 @@ export function DnPrintPreviewModal({ open, onClose, data }: DnPrintPreviewModal
               }}
             >
               <PrintErrorBoundary
+                resetKey={data}
                 onError={(error) =>
                   setRenderError(error?.message || String(error) || "แสดงตัวอย่างเอกสารไม่ได้")
                 }
@@ -190,6 +204,8 @@ export function DnPrintPreviewModal({ open, onClose, data }: DnPrintPreviewModal
           </div>
         </div>
       )}
-    </Modal>
+
+      <p className="mt-2 text-label leading-5 text-ink-500">{DN_PRINT_PREVIEW_HINT}</p>
+    </section>
   );
 }

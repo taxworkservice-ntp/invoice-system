@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { AlertTriangle, Check, Eye, Plus } from "lucide-react";
+import { AlertTriangle, Check, Plus } from "lucide-react";
 import { AppShell } from "../layout/AppShell";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
@@ -58,9 +58,11 @@ import { calculateLineAmounts } from "../../lib/tax";
 import {
   buildQuotationDnDocumentPayload,
   buildQuotationDnLineRecords,
-  calculateQuotationDnTax,
 } from "../../lib/dnFormPayload";
-import { buildQuotationDnPreviewPrintData } from "../../lib/dnPreviewData";
+import {
+  buildQuotationDnPreviewPrintData,
+  DN_PRINT_PREVIEW_TITLE,
+} from "../../lib/dnPreviewData";
 import { DnPrintPreviewFallback } from "./DnPrintPreviewFallback";
 import { useDocDate } from "../YearEraProvider";
 import { formatCurrency } from "../../lib/format";
@@ -80,10 +82,7 @@ import { DnSectionMarkerRow } from "./DnSectionMarkerRow";
 import { DnSectionCard } from "./DnSectionCard";
 import { DnSectionHeadingModal } from "./DnSectionHeadingModal";
 import { normalizeDnSectionHeading } from "../../lib/dnSectionHeading";
-import {
-  isClassicV2Template,
-  shouldShowDnReferenceField,
-} from "../../lib/dnTemplateFields";
+import { isClassicV2Template } from "../../lib/dnTemplateFields";
 import { DeliveryNoteStepHeader } from "./DeliveryNoteStepHeader";
 import { DeliveryNoteAccordionStep } from "./DeliveryNoteAccordionStep";
 import { DeliveryNoteWizardFooter } from "./DeliveryNoteWizardFooter";
@@ -103,11 +102,11 @@ import {
 
 type QuotationWithCustomer = Document & { customer?: Customer };
 
-// Lazily loaded only when the officer opens the DN step-4 preview, so the
-// heavy real print templates never enter the form's initial bundle.
-const LazyDnPrintPreviewModal = lazy(() =>
-  import("./DnPrintPreviewModal").then((module) => ({
-    default: module.DnPrintPreviewModal,
+// Lazily loaded only when DN step 4 becomes active, so the heavy real print
+// templates never enter the form's initial bundle.
+const LazyDnPrintPreviewInline = lazy(() =>
+  import("./DnPrintPreviewInline").then((module) => ({
+    default: module.DnPrintPreviewInline,
   })),
 );
 
@@ -269,7 +268,6 @@ export function DeliveryNoteFromQuotationForm({
   // Pending hidden→full switch awaiting modal confirmation (reveals prices to
   // the recipient — never a silent switch).
   const [pendingAmount, setPendingAmount] = useState<DnAmountDisplay | null>(null);
-  const [dnPreviewOpen, setDnPreviewOpen] = useState(false);
   // One-page four-step accordion: all steps visible, only the active one
   // expanded. Back/Next only validates on Next and never drops entered data.
   const [step, setStep] = useState<DnWizardStep>(1);
@@ -860,17 +858,72 @@ export function DeliveryNoteFromQuotationForm({
   const duplicateSectionNames = useMemo(() => getDnDuplicateSectionMarkers(lines), [lines]);
   const lineSectionMarkerIds = useMemo(() => getDnLineSectionMarkerIds(lines), [lines]);
 
-  const tax = useMemo(() => {
-    return calculateQuotationDnTax({
-      lines: selectedLines,
-      vatRegistered: quotation?.vat_registered ?? false,
-      vatRate: quotation?.vat_rate ?? 7,
-      whtRate: quotation?.wht_rate ?? 0,
-    });
-  }, [quotation?.vat_rate, quotation?.vat_registered, quotation?.wht_rate, selectedLines]);
-
   // Form badges mirror the printed G / G.j hierarchy whenever grouping is on.
   const lineNumbers = useMemo(() => getDnSectionDisplayNumbers(lines), [lines]);
+
+  const dnPreviewCustomer = quotation?.customer ?? null;
+  const canShowDnPreview = Boolean(
+    clientProfile &&
+      dnPreviewCustomer &&
+      amountDisplay &&
+      issueDate &&
+      isValidIsoDate(issueDate) &&
+      itemLineCount > 0,
+  );
+  const draftPreviewBaseline = draftPreviewBaselineRef.current;
+  const previewShowFullTotals =
+    documentId && frozenShowFullTotals.current != null
+      ? frozenShowFullTotals.current
+      : clientProfile?.delivery_note_show_full_totals === true;
+  // Live preview data for DN step 4 — only projected while step 4 is active,
+  // via the exact save-path payload builders (read-only, no RPC/number/PDF).
+  const dnPreviewData = useMemo(() => {
+    if (
+      step !== 4 ||
+      !canShowDnPreview ||
+      !quotation ||
+      !clientProfile ||
+      !dnPreviewCustomer ||
+      !amountDisplay
+    ) {
+      return null;
+    }
+    return buildQuotationDnPreviewPrintData({
+      clientProfile,
+      customer: dnPreviewCustomer,
+      quotation,
+      catalogItems,
+      userId,
+      documentId,
+      baselineDocument: draftPreviewBaseline,
+      docNumberOverride,
+      issueDate,
+      amountDisplay,
+      showFullTotals: previewShowFullTotals,
+      customerPoNumber: customerPo,
+      taskName,
+      note,
+      lines: selectedLines,
+    });
+  }, [
+    step,
+    canShowDnPreview,
+    quotation,
+    clientProfile,
+    dnPreviewCustomer,
+    catalogItems,
+    userId,
+    documentId,
+    draftPreviewBaseline,
+    docNumberOverride,
+    issueDate,
+    amountDisplay,
+    previewShowFullTotals,
+    customerPo,
+    taskName,
+    note,
+    selectedLines,
+  ]);
 
   const moveLine = (lineId: string, direction: "up" | "down") => {
     setStepError(null);
@@ -1178,13 +1231,6 @@ export function DeliveryNoteFromQuotationForm({
     setStep((current) => adjacentDnWizardStep(current, "back"));
   };
 
-  /** Jump back from the review summary's แก้ไข buttons. */
-  const goToStep = (next: DnWizardStep) => {
-    if (step === 2) closeEditor();
-    setStepError(null);
-    setStep(next);
-  };
-
   /** Open an accordion step; future steps validate every earlier step first. */
   const handleStepOpen = (target: DnWizardStep) => {
     if (target === step) return;
@@ -1390,10 +1436,6 @@ export function DeliveryNoteFromQuotationForm({
     );
   }
 
-  const issueWeekday =
-    issueDate && isValidIsoDate(issueDate)
-      ? new Date(`${issueDate}T00:00:00`).toLocaleDateString("th-TH", { weekday: "long" })
-      : "";
   const headerTitle = isEditing ? "แก้ไขร่างใบส่งของ" : "ออกใบส่งของ";
   const amountDisplayTitle = amountDisplay
     ? DN_AMOUNT_DISPLAY_COPY[amountDisplay].title
@@ -1412,15 +1454,6 @@ export function DeliveryNoteFromQuotationForm({
     ? DN_AMOUNT_DISPLAY_COPY[amountDisplay].title
     : "ยังไม่เลือก";
   const step4Summary = `${customerSummaryLabel} · ${itemLineCount} รายการ`;
-  const dnPreviewCustomer = quotation.customer ?? null;
-  const canOpenDnPreview = Boolean(
-    clientProfile &&
-      dnPreviewCustomer &&
-      amountDisplay &&
-      issueDate &&
-      isValidIsoDate(issueDate) &&
-      itemLineCount > 0,
-  );
 
   const sectionMoveFor = (line: DeliveryLine) => ({
     sections: namedSections.map((section) => ({
@@ -2227,31 +2260,6 @@ export function DeliveryNoteFromQuotationForm({
             onOpen={() => handleStepOpen(4)}
           >
             <div className="space-y-3">
-              <div className="rounded-control border border-primary-border bg-primary-soft/40 p-3">
-                <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="min-w-0">
-                    <p className="text-body font-medium text-ink-900">
-                      ตรวจสอบเอกสารก่อนบันทึก
-                    </p>
-                    <p className="mt-0.5 text-label leading-5 text-ink-500">
-                      เปิดตัวอย่างใบส่งของที่เรนเดอร์ด้วยแบบฟอร์มเดียวกับตอนพิมพ์จริง
-                    </p>
-                  </div>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    tone="blue"
-                    className="w-full shrink-0 justify-center sm:w-auto"
-                    onClick={() => setDnPreviewOpen(true)}
-                    disabled={!canOpenDnPreview || saving}
-                    aria-haspopup="dialog"
-                  >
-                    <Eye className="mr-1.5 h-4 w-4" />
-                    ดูตัวอย่างใบส่งของ
-                  </Button>
-                </div>
-              </div>
-
               {overDeliveryLines.length > 0 && (
                 <div className="flex items-start gap-2 rounded-control border border-warning-border bg-warning-soft/60 px-3 py-2 text-label leading-5 text-warning-text">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -2262,172 +2270,20 @@ export function DeliveryNoteFromQuotationForm({
                 </div>
               )}
 
-              <div className="divide-y divide-line-faint rounded-control border border-card-border bg-paper-soft/60">
-                <div className="flex items-start justify-between gap-3 px-3 py-2.5">
-                  <div className="min-w-0">
-                    <div className="text-label text-ink-500">ลูกค้า</div>
-                    <div className="mt-0.5 text-body font-medium text-ink-900">
-                      {quotation.customer?.name || "ลูกค้า"}
-                    </div>
-                  </div>
-                </div>
-                <div className="flex items-start justify-between gap-3 px-3 py-2.5">
-                  <div className="min-w-0">
-                    <div className="text-label text-ink-500">อ้างอิงใบเสนอราคา</div>
-                    <div className="mt-0.5 text-body font-medium text-ink-900">
-                      {quotation.doc_number || "-"}
-                    </div>
-                  </div>
-                </div>
-                <div className="flex items-start justify-between gap-3 px-3 py-2.5">
-                  <div className="min-w-0">
-                    <div className="text-label text-ink-500">วันที่ส่งของ</div>
-                    <div className="mt-0.5 text-body font-medium text-ink-900">
-                      {issueDate ? (
-                        <>
-                          {docDate.date(issueDate)}
-                          {issueWeekday ? (
-                            <span className="ml-2 font-normal text-ink-500">{issueWeekday}</span>
-                          ) : null}
-                        </>
-                      ) : (
-                        <span className="font-normal text-danger-text">ยังไม่ได้เลือก</span>
-                      )}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => goToStep(1)}
-                    aria-label="แก้ไขวันที่ส่งของ"
-                    className="min-h-11 rounded-control px-2 py-1 text-label font-medium text-primary-deep hover:bg-primary-soft md:min-h-0"
-                  >
-                    แก้ไข
-                  </button>
-                </div>
-                <div className="flex items-start justify-between gap-3 px-3 py-2.5">
-                  <div className="min-w-0">
-                    <div className="text-label text-ink-500">รายการที่จะส่ง</div>
-                    <div className="mt-0.5 text-body font-medium text-ink-900">
-                      {itemLineCount} รายการ
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => goToStep(2)}
-                    aria-label="แก้ไขรายการที่จะส่ง"
-                    className="min-h-11 rounded-control px-2 py-1 text-label font-medium text-primary-deep hover:bg-primary-soft md:min-h-0"
-                  >
-                    แก้ไข
-                  </button>
-                </div>
-                <div className="flex items-start justify-between gap-3 px-3 py-2.5">
-                  <div className="min-w-0">
-                    <div className="text-label text-ink-500">การพิมพ์ใบส่งของ</div>
-                    <div className="mt-0.5 text-body font-medium text-ink-900">
-                      {amountDisplay ? (
-                        amountDisplayTitle
-                      ) : (
-                        <span className="font-normal text-danger-text">ยังไม่ได้เลือก</span>
-                      )}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => goToStep(3)}
-                    aria-label="แก้ไขการพิมพ์ใบส่งของ"
-                    className="min-h-11 rounded-control px-2 py-1 text-label font-medium text-primary-deep hover:bg-primary-soft md:min-h-0"
-                  >
-                    แก้ไข
-                  </button>
-                </div>
-                <div className="flex items-start justify-between gap-3 px-3 py-2.5">
-                  <div className="min-w-0">
-                    <div className="text-label text-ink-500">เลขที่เอกสาร</div>
-                    <div className="mt-0.5 text-body font-medium text-ink-900">
-                      {docNumberOverride.trim() || "สร้างอัตโนมัติ"}
-                    </div>
-                  </div>
-                </div>
-                <div className="flex items-start justify-between gap-3 px-3 py-2.5">
-                  <div className="min-w-0">
-                    <div className="text-label text-ink-500">ยอดรวมในระบบ</div>
-                    <div className="mt-0.5 text-body font-medium tabular-nums text-ink-900">
-                      ฿{formatCurrency(tax.total)}
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {namedSections.length > 0 && (
-                <div className="rounded-control border border-card-border bg-paper-soft/60 px-3 py-2.5">
-                  <div className="text-label text-ink-500">
-                    หัวข้อ SO ({namedSections.length})
-                  </div>
-                  <div className="mt-1.5 flex flex-wrap gap-1.5">
-                    {namedSections.map((section) => (
-                      <span
-                        key={section.markerId}
-                        className="inline-flex max-w-full items-center gap-1 rounded-full border border-card-border bg-white px-2 py-0.5 text-label font-medium text-ink-700"
-                      >
-                        <span className="text-ink-400">
-                          {lineNumbers.get(section.markerId) ?? "•"}
-                        </span>
-                        <span className="truncate">{section.name}</span>
-                      </span>
-                    ))}
-                  </div>
+              {dnPreviewData ? (
+                <Suspense fallback={<DnPrintPreviewFallback />}>
+                  <LazyDnPrintPreviewInline data={dnPreviewData} />
+                </Suspense>
+              ) : canShowDnPreview ? (
+                <DnPrintPreviewFallback />
+              ) : (
+                <div className="rounded-card border-[0.5px] border-card-border bg-white p-4">
+                  <p className="text-title font-semibold text-ink-900">{DN_PRINT_PREVIEW_TITLE}</p>
+                  <p className="mt-1 text-label leading-5 text-ink-500">
+                    กรอกข้อมูลขั้นตอนที่ 1–3 ให้ครบเพื่อแสดงตัวอย่าง
+                  </p>
                 </div>
               )}
-
-              <div className="rounded-control border border-card-border bg-paper-soft/60 px-3 py-2.5">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="text-label text-ink-500">ข้อมูลเพิ่มเติม</div>
-                  <button
-                    type="button"
-                    onClick={() => goToStep(3)}
-                    aria-label="แก้ไขข้อมูลเพิ่มเติม"
-                    className="min-h-11 rounded-control px-2 py-1 text-label font-medium text-primary-deep hover:bg-primary-soft md:min-h-0"
-                  >
-                    แก้ไข
-                  </button>
-                </div>
-                <div className="mt-2 grid gap-x-4 gap-y-1.5 sm:grid-cols-2">
-                  {shouldShowDnReferenceField(isClassicV2, taskName) && (
-                    <div className="flex justify-between gap-2 text-label">
-                      <span className="text-ink-500">ชื่อโครงการ</span>
-                      <span className="text-right font-medium text-ink-900">
-                        {taskName.trim() || "ไม่มี"}
-                      </span>
-                    </div>
-                  )}
-                  {shouldShowDnReferenceField(isClassicV2, customerPo) && (
-                    <div className="flex justify-between gap-2 text-label">
-                      <span className="text-ink-500">เลขที่ใบสั่งซื้อ (PO)</span>
-                      <span className="text-right font-medium text-ink-900">
-                        {customerPo.trim() || "ไม่มี"}
-                      </span>
-                    </div>
-                  )}
-                  <div className="flex justify-between gap-2 text-label">
-                    <span className="text-ink-500">VAT</span>
-                    <span className="text-right font-medium text-ink-900">
-                      {quotation.vat_registered ? `${quotation.vat_rate}%` : "ไม่มี"}
-                    </span>
-                  </div>
-                  <div className="flex justify-between gap-2 text-label">
-                    <span className="text-ink-500">หัก ณ ที่จ่าย</span>
-                    <span className="text-right font-medium text-ink-900">
-                      {Number(quotation.wht_rate) > 0 ? `${quotation.wht_rate}%` : "ไม่มี"}
-                    </span>
-                  </div>
-                  <div className="flex justify-between gap-2 text-label sm:col-span-2">
-                    <span className="shrink-0 text-ink-500">หมายเหตุ</span>
-                    <span className="line-clamp-2 whitespace-pre-line text-right font-medium text-ink-900">
-                      {note.trim() || "ไม่มี"}
-                    </span>
-                  </div>
-                </div>
-              </div>
             </div>
           </DeliveryNoteAccordionStep>
         </div>
@@ -2450,35 +2306,6 @@ export function DeliveryNoteFromQuotationForm({
           }}
         />
       </div>
-
-      {dnPreviewOpen && canOpenDnPreview && clientProfile && dnPreviewCustomer && amountDisplay ? (
-        <Suspense fallback={<DnPrintPreviewFallback />}>
-          <LazyDnPrintPreviewModal
-            open
-            onClose={() => setDnPreviewOpen(false)}
-            data={buildQuotationDnPreviewPrintData({
-              clientProfile,
-              customer: dnPreviewCustomer,
-              quotation,
-              catalogItems,
-              userId,
-              documentId,
-              baselineDocument: draftPreviewBaselineRef.current,
-              docNumberOverride,
-              issueDate,
-              amountDisplay,
-              showFullTotals:
-                documentId && frozenShowFullTotals.current != null
-                  ? frozenShowFullTotals.current
-                  : clientProfile.delivery_note_show_full_totals === true,
-              customerPoNumber: customerPo,
-              taskName,
-              note,
-              lines: selectedLines,
-            })}
-          />
-        </Suspense>
-      ) : null}
 
       <Modal
         open={pendingAmount != null}
