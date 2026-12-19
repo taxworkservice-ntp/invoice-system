@@ -21,6 +21,7 @@ import {
   getDnSectionSummaries,
   getLegacyDnHeaderForConversion,
   insertDnLineIntoSection,
+  insertDnNamedSectionMarker,
   isDnSectionMarker,
   joinDnSectionHeaders,
   moveDnLineToSection,
@@ -468,6 +469,70 @@ describe("section insertion helpers", () => {
       formLine("blank", true, "   "),
     ];
     expect(findAddSectionMarkerIndex(lines)).toBeNull();
+  });
+});
+
+describe("inserting a named heading from the add-SO panel", () => {
+  const formLine = (id: string, isSectionMarker = false, item_name = id) => ({
+    id,
+    isSectionMarker,
+    item_name,
+  });
+
+  it("inserts at the normal add position and replaces a trailing blank heading", () => {
+    const marker = formLine("new", true, "SO-2026-002");
+    const atTop = insertDnNamedSectionMarker([formLine("a"), formLine("b")], marker, {
+      mode: "add",
+    });
+    expect(atTop.inserted).toBe(true);
+    expect(atTop.lines.map((line) => line.id)).toEqual(["new", "a", "b"]);
+    expect(countSectionItems(atTop.lines, "new")).toBe(2);
+
+    const replaced = insertDnNamedSectionMarker(
+      [formLine("m1", true, "SO-1"), formLine("a"), formLine("blank", true, "  ")],
+      marker,
+      { mode: "add" },
+    );
+    expect(replaced.inserted).toBe(true);
+    expect(replaced.lines.map((line) => line.id)).toEqual(["m1", "a", "new"]);
+    expect(replaced.lines.some((line) => line.id === "blank")).toBe(false);
+  });
+
+  it("inserts above a target line and replaces an adjacent blank heading", () => {
+    const marker = formLine("new", true, "SO-2");
+    const replaced = insertDnNamedSectionMarker(
+      [
+        formLine("m1", true, "SO-1"),
+        formLine("a"),
+        formLine("blank", true, ""),
+        formLine("b"),
+      ],
+      marker,
+      { mode: "insert-above", lineId: "b" },
+    );
+    expect(replaced.inserted).toBe(true);
+    expect(replaced.lines.map((line) => line.id)).toEqual(["m1", "a", "new", "b"]);
+    const blocks = deriveDnDisplayBlocks(replaced.lines);
+    expect(blocks.map((block) => block.kind)).toEqual(["section", "section"]);
+    expect(blocks[1].kind === "section" && blocks[1].items.map((line) => line.id)).toEqual([
+      "b",
+    ]);
+
+    const inserted = insertDnNamedSectionMarker(
+      [formLine("m1", true, "SO-1"), formLine("a"), formLine("b")],
+      marker,
+      { mode: "insert-above", lineId: "b" },
+    );
+    expect(inserted.lines.map((line) => line.id)).toEqual(["m1", "a", "new", "b"]);
+  });
+
+  it("reports not inserted for a blank marker and leaves lines untouched", () => {
+    const lines = [formLine("a")];
+    const result = insertDnNamedSectionMarker(lines, formLine("blank", true, "   "), {
+      mode: "add",
+    });
+    expect(result.inserted).toBe(false);
+    expect(result.lines).toBe(lines);
   });
 });
 

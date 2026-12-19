@@ -126,17 +126,16 @@ export function DnSectionMarkerRow({
         ) : null}
         <div className="min-w-0 flex-1">
           <Input
-            label="เลข SO / ชื่อหัวข้อกลุ่ม"
-            aria-label={`เลข SO / ชื่อหัวข้อกลุ่ม${
+            label="เลข SO หรือชื่องาน"
+            aria-label={`เลข SO หรือชื่องาน${
               sectionNumber ? ` หัวข้อ ${sectionNumber}` : ""
             }${value.trim() ? ` ${value.trim()}` : ""}`}
             value={value}
             onChange={(event) => onChange(event.target.value)}
-            placeholder="เช่น SO-2026-001"
+            placeholder="เช่น SO-2026-001 หรือ งานติดตั้งรอบ 1"
           />
           <p className="mt-1 text-label leading-4 text-ink-400">
-            พิมพ์เลข SO ของลูกค้า เช่น SO-2026-001 — หัวข้อนี้จะพิมพ์เหนือรายการด้านล่างจนถึงหัวข้อถัดไป
-            · ถ้าไม่มีเลข SO ใช้ชื่อกลุ่มงานได้
+            ใช้แบ่งรายการส่งของตามเลข SO หรือชื่องาน — หัวข้อนี้จะพิมพ์เหนือรายการด้านล่างจนถึงหัวข้อถัดไป
           </p>
         </div>
         <div className="mt-5">
@@ -153,12 +152,12 @@ export function DnSectionMarkerRow({
             หัวข้อนี้ยังไม่มีรายการด้านล่าง — จะไม่พิมพ์บนใบส่งของ
           </p>
           <p className="mt-1 text-label leading-4 text-ink-500">
-            กด "เพิ่มรายการใน SO นี้" ด้านล่างเพื่อเพิ่มรายการใต้หัวข้อนี้
+            กด "เพิ่มรายการในหัวข้อนี้" ด้านล่างเพื่อเพิ่มรายการใต้หัวข้อนี้
           </p>
         </>
       ) : isBlank ? (
         <p className="mt-1 text-label leading-4 text-ink-500">
-          ยังไม่ได้ระบุเลข SO / ชื่อหัวข้อ
+          ยังไม่ได้ระบุเลข SO หรือชื่องาน
         </p>
       ) : itemCount != null && itemCount > 0 ? (
         <p className="mt-1 text-label leading-4 text-ink-400">
@@ -172,7 +171,7 @@ export function DnSectionMarkerRow({
           className="mt-2 inline-flex min-h-11 w-full items-center justify-center gap-1 rounded-control border border-dashed border-card-border bg-white px-2 py-1.5 text-label font-medium text-ink-600 transition-colors hover:border-primary hover:text-primary-deep md:min-h-0"
         >
           <Plus className="h-3.5 w-3.5" />
-          เพิ่มรายการใน SO นี้
+          เพิ่มรายการในหัวข้อนี้
         </button>
       ) : null}
     </div>

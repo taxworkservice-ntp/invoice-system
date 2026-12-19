@@ -25,8 +25,6 @@ import {
   countDnSectionRows,
   countSectionItems,
   deriveDnDisplayBlocks,
-  findAddSectionMarkerIndex,
-  findInsertIndexAboveLine,
   getDnDuplicateSectionMarkers,
   getDnLineSectionMarkerIds,
   getDnSectionDisplayNumbers,
@@ -34,6 +32,7 @@ import {
   getDnSectionSummaries,
   getLegacyDnHeaderForConversion,
   insertDnLineIntoSection,
+  insertDnNamedSectionMarker,
   isDnSectionMarker,
   moveDnLineToSection,
   moveDnSection,
@@ -236,7 +235,7 @@ export function DeliveryNoteFromQuotationForm({
   // Baseline of the line when its editor opened — Cancel restores it and drops
   // a still-blank new line (DN draft semantics).
   const lineEditSnapshotRef = useRef<{ id: string; line: DeliveryLine } | null>(null);
-  // Marker of the SO section that launched the editor via "เพิ่มรายการใน SO นี้"
+  // Marker of the SO section that launched the editor via "เพิ่มรายการในหัวข้อนี้"
   // so save-and-add-another keeps the next line inside that section.
   const lineEditorSectionAnchorRef = useRef<string | null>(null);
   // Line whose price-history sheet is open (null = closed).
@@ -1050,22 +1049,13 @@ export function DeliveryNoteFromQuotationForm({
     const heading = normalizeDnSectionHeading(value);
     const request = sectionHeadingPanel;
     if (!heading || !request) return;
+    const marker = deliverySectionMarker(heading);
+    const result = insertDnNamedSectionMarker(lines, marker, request);
+    if (!result.inserted) return;
     setSectionHeadingPanel(null);
     setStepError(null);
     setSaveError("");
-    const marker = deliverySectionMarker(heading);
-    setLines((current) => {
-      if (request.mode === "add") {
-        const index = findAddSectionMarkerIndex(current);
-        if (index == null) return current;
-        return [...current.slice(0, index), marker, ...current.slice(index)];
-      }
-      const index = findInsertIndexAboveLine(current, request.lineId);
-      // Don't stack two blank headers — finish the current one first.
-      const prevLine = current[index - 1];
-      if (prevLine && prevLine.isSectionMarker && !prevLine.item_name.trim()) return current;
-      return [...current.slice(0, index), marker, ...current.slice(index)];
-    });
+    setLines(result.lines);
     focusDnSection(marker.id);
   };
 

@@ -68,8 +68,6 @@ import {
   countDnSectionRows,
   countSectionItems,
   deriveDnDisplayBlocks,
-  findAddSectionMarkerIndex,
-  findInsertIndexAboveLine,
   getDnDuplicateSectionMarkers,
   getDnLineSectionMarkerIds,
   getDnSectionDisplayNumbers,
@@ -77,6 +75,7 @@ import {
   getDnSectionSummaries,
   getLegacyDnHeaderForConversion,
   insertDnLineIntoSection,
+  insertDnNamedSectionMarker,
   isDnDeliverableItemLine,
   isDnSectionMarker,
   moveDnLineToSection,
@@ -572,7 +571,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   // Baseline of a DN line when its editor opened — Cancel restores it and
   // drops a line whose session started blank.
   const lineEditSnapshotRef = useRef<{ id: string; line: LineItemForm } | null>(null);
-  // Marker of the SO section that launched the DN editor via "เพิ่มรายการใน SO นี้".
+  // Marker of the SO section that launched the DN editor via "เพิ่มรายการในหัวข้อนี้".
   const lineEditorSectionAnchorRef = useRef<string | null>(null);
   // a new heading/row edit clears the previous attempted-empty highlight.
   useEffect(() => {
@@ -1720,21 +1719,12 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
     const heading = normalizeDnSectionHeading(value);
     const request = sectionHeadingPanel;
     if (!heading || !request) return;
+    const marker = createSectionMarker(heading);
+    const result = insertDnNamedSectionMarker(lineItems, marker, request);
+    if (!result.inserted) return;
     setSectionHeadingPanel(null);
     setDnStepError(null);
-    const marker = createSectionMarker(heading);
-    setLineItems((prev) => {
-      if (request.mode === "add") {
-        const index = findAddSectionMarkerIndex(prev);
-        if (index == null) return prev;
-        return [...prev.slice(0, index), marker, ...prev.slice(index)];
-      }
-      const index = findInsertIndexAboveLine(prev, request.lineId);
-      // Don't stack two blank headers — finish the current one first.
-      const prevLine = prev[index - 1];
-      if (prevLine && prevLine.isSectionMarker && !prevLine.item_name.trim()) return prev;
-      return [...prev.slice(0, index), marker, ...prev.slice(index)];
-    });
+    setLineItems(result.lines);
     setGroupingEnabled(true);
     focusDnSection(marker.id);
   };
