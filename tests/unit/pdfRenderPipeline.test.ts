@@ -14,6 +14,7 @@ import {
 import { createSingleFlight, renderFlightKey } from "../../server/handlers/_lib/singleFlight.js";
 import {
   boundedTimeout,
+  canMaintainSharedBrowser,
   isTransientRenderError,
   raceHardDeadline,
   remainingMs,
@@ -28,7 +29,7 @@ import {
   recycleSharedChromiumBrowserAfterRender,
   resetSharedChromiumBrowser,
 } from "../../server/handlers/_lib/chromium.js";
-import { parsePrintExportTarget } from "../../src/lib/printExportRoute";
+import { parseCopyTypesParam, parsePrintExportTarget } from "../../src/lib/printExportRoute";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -360,6 +361,14 @@ describe("render retry + deadlines", () => {
     expect(retryResetDelayMs(Infinity, 0, 500)).toBe(500);
   });
 
+  it("allows shared-browser maintenance only before the render deadline", () => {
+    expect(canMaintainSharedBrowser(100_000, 50_000)).toBe(true);
+    expect(canMaintainSharedBrowser(100_000, 100_000)).toBe(false);
+    expect(canMaintainSharedBrowser(100_000, 100_001)).toBe(false);
+    expect(canMaintainSharedBrowser(Infinity, 50_000)).toBe(true);
+    expect(canMaintainSharedBrowser(undefined, 50_000)).toBe(true);
+  });
+
   it("retries once only when transient and enough time remains", () => {
     const transient = new Error("net::ERR_INSUFFICIENT_RESOURCES");
     expect(
@@ -459,10 +468,10 @@ describe("shared browser recycling", () => {
       expect(MAX_SHARED_BROWSER_RENDERS).toBeLessThanOrEqual(12);
 
       for (let i = 0; i < MAX_SHARED_BROWSER_RENDERS - 1; i++) {
-        await expect(recycleSharedChromiumBrowserAfterRender()).resolves.toBe(false);
+        await expect(recycleSharedChromiumBrowserAfterRender(first)).resolves.toBe(false);
       }
       expect(browsers[0].close).not.toHaveBeenCalled();
-      await expect(recycleSharedChromiumBrowserAfterRender()).resolves.toBe(true);
+      await expect(recycleSharedChromiumBrowserAfterRender(first)).resolves.toBe(true);
       expect(browsers[0].close).toHaveBeenCalledTimes(1);
 
       const second = await getSharedChromiumBrowser();
@@ -470,6 +479,50 @@ describe("shared browser recycling", () => {
       expect(chromiumLaunch).toHaveBeenCalledTimes(2);
       await resetSharedChromiumBrowser();
       expect(browsers[1].close).toHaveBeenCalledTimes(1);
+    } finally {
+      await resetSharedChromiumBrowser().catch(() => undefined);
+      if (previousExecutable === undefined) delete process.env.CHROME_EXECUTABLE_PATH;
+      else process.env.CHROME_EXECUTABLE_PATH = previousExecutable;
+    }
+  });
+
+  it("ignores stale late recycle/reset calls after the shared browser was replaced", async () => {
+    const previousExecutable = process.env.CHROME_EXECUTABLE_PATH;
+    process.env.CHROME_EXECUTABLE_PATH = "C:/fake/chrome.exe";
+    chromiumLaunch.mockReset();
+    const browsers: Array<{ close: ReturnType<typeof vi.fn>; isConnected: () => boolean }> = [];
+    chromiumLaunch.mockImplementation(async () => {
+      let connected = true;
+      const browser = {
+        isConnected: () => connected,
+        on: vi.fn(),
+        close: vi.fn(async () => {
+          connected = false;
+        }),
+      };
+      browsers.push(browser);
+      return browser;
+    });
+
+    try {
+      await resetSharedChromiumBrowser();
+      const first = await getSharedChromiumBrowser();
+      await expect(resetSharedChromiumBrowser()).resolves.toBe(true);
+      const second = await getSharedChromiumBrowser();
+      expect(second).not.toBe(first);
+      expect(chromiumLaunch).toHaveBeenCalledTimes(2);
+      expect(browsers[1].close).not.toHaveBeenCalled();
+
+      // A late continuation from the old render cannot recycle or reset the
+      // newer browser, and its stale credits do not count toward the new cap.
+      for (let i = 0; i < MAX_SHARED_BROWSER_RENDERS + 2; i++) {
+        await expect(recycleSharedChromiumBrowserAfterRender(first)).resolves.toBe(false);
+      }
+      await expect(resetSharedChromiumBrowser(first)).resolves.toBe(false);
+      expect(browsers[1].close).not.toHaveBeenCalled();
+      expect(await getSharedChromiumBrowser()).toBe(second);
+      await expect(recycleSharedChromiumBrowserAfterRender(second)).resolves.toBe(false);
+      expect(browsers[1].close).not.toHaveBeenCalled();
     } finally {
       await resetSharedChromiumBrowser().catch(() => undefined);
       if (previousExecutable === undefined) delete process.env.CHROME_EXECUTABLE_PATH;
@@ -494,6 +547,55 @@ describe("print export route detection", () => {
       copyTypes: ["copy"],
       interleave: true,
     });
+  });
+
+  it("parses single copyTypes values instead of falling back to original", () => {
+    expect(
+      parsePrintExportTarget("/documents/doc-1/print", "?export=pdf&copyTypes=copy"),
+    ).toEqual({
+      documentId: "doc-1",
+      copyTypes: ["copy"],
+      interleave: true,
+    });
+    expect(
+      parsePrintExportTarget("/documents/doc-1/print", "?export=pdf&copyTypes=original"),
+    ).toEqual({
+      documentId: "doc-1",
+      copyTypes: ["original"],
+      interleave: true,
+    });
+    expect(
+      parsePrintExportTarget(
+        "/documents/doc-1/print",
+        "?export=pdf&copyTypes=garbage&copyType=copy",
+      ),
+    ).toEqual({
+      documentId: "doc-1",
+      copyTypes: ["copy"],
+      interleave: true,
+    });
+    expect(parseCopyTypesParam(new URLSearchParams("copyTypes=copy"))).toEqual(["copy"]);
+    expect(parseCopyTypesParam(new URLSearchParams("copyTypes=original"))).toEqual(["original"]);
+    expect(parseCopyTypesParam(new URLSearchParams("copyTypes=copy,original"))).toEqual([
+      "copy",
+      "original",
+    ]);
+    expect(parseCopyTypesParam(new URLSearchParams("copyTypes=original,copy"))).toEqual([
+      "original",
+      "copy",
+    ]);
+    expect(parseCopyTypesParam(new URLSearchParams("copyType=copy"))).toEqual(["copy"]);
+    expect(parseCopyTypesParam(new URLSearchParams(""))).toEqual(["original"]);
+  });
+
+  it("round-trips server render payload copyTypes through the export URL parser", () => {
+    for (const copyTypes of [["original"], ["copy"], ["original", "copy"], ["copy", "original"]]) {
+      const params = new URLSearchParams({ export: "pdf" });
+      params.set("copyTypes", copyTypes.join(","));
+      params.set("interleave", "1");
+      const target = parsePrintExportTarget("/documents/doc-1/print", `?${params.toString()}`);
+      expect(target).toEqual({ documentId: "doc-1", copyTypes, interleave: true });
+    }
   });
 
   it("ignores normal preview pages and unrelated routes", () => {

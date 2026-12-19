@@ -17,7 +17,7 @@ import { Modal } from "../../../components/ui/Modal";
 import { buildCompanyDataWorkbook } from "../../../lib/companyDataXlsx";
 import { downloadBlob, datedFilename } from "../../../lib/download/download";
 import { buildZipBlob, safeZipSegment } from "../../../lib/download/zip";
-import { fetchDocumentPdfs } from "../../../lib/download/pdfBatch";
+import { fetchDocumentPdfs, type PdfCopyType } from "../../../lib/download/pdfBatch";
 import {
   DOWNLOAD_COPY_OPTIONS,
   canMergeSelection,
@@ -55,6 +55,14 @@ interface BuilderDoc {
   issue_date: string | null;
   /** Customer code/name feed the export filename (code first, name fallback). */
   customer?: { code?: string | null; name?: string | null } | null;
+}
+
+/** Selection/format state snapshotted per job so retry repeats the same output. */
+interface DocumentsJobOptions {
+  copyType: CopyType;
+  copyTypes: PdfCopyType[];
+  mergePdf: boolean;
+  zipGrouping: boolean;
 }
 
 type ConfirmAction =
@@ -195,6 +203,7 @@ export default function DownloadCenterPage() {
   const lastDocsJobRef = useRef<{
     docs: BuilderDoc[];
     meta: { kind: string; params: Record<string, unknown>; artifactLabel: string };
+    options: DocumentsJobOptions;
   } | null>(null);
 
   const [copyType, setCopyType] = useState<CopyType>("original");
@@ -386,14 +395,28 @@ export default function DownloadCenterPage() {
   }, [userId, applyBuilderFilters]);
 
   // --- document job engine ---
+  const currentDocumentsJobOptions = (): DocumentsJobOptions => ({
+    copyType,
+    copyTypes: copyTypesForSelection(copyType),
+    mergePdf,
+    zipGrouping,
+  });
+
   const runDocumentsJob = async (
     docs: BuilderDoc[],
     meta: { kind: string; params: Record<string, unknown>; artifactLabel: string },
+    options?: DocumentsJobOptions,
   ) => {
     if (!userId || !clientProfile) return;
-    const copyTypes = copyTypesForSelection(copyType);
+    const jobOptions = options ?? currentDocumentsJobOptions();
+    const {
+      copyType: jobCopyType,
+      copyTypes,
+      mergePdf: jobMergePdf,
+      zipGrouping: jobZipGrouping,
+    } = jobOptions;
     const docTypeById = new Map(docs.map((d) => [d.id, d.doc_type]));
-    lastDocsJobRef.current = { docs, meta };
+    lastDocsJobRef.current = { docs, meta, options: jobOptions };
     await docsJob.run(async ({ signal, onProgress }) => {
       const results = await fetchDocumentPdfs(docs, {
         copyTypes,
@@ -403,7 +426,7 @@ export default function DownloadCenterPage() {
       if (signal.aborted) throw new DOMException("Aborted", "AbortError");
       const ok = results.filter((r) => r.ok && r.blob);
       const failed = results.filter((r) => !r.ok);
-      const canMerge = mergePdf && canMergeSelection(copyType);
+      const canMerge = jobMergePdf && canMergeSelection(jobCopyType);
 
       let artifact = "";
       let format = "pdf_zip";
@@ -415,7 +438,7 @@ export default function DownloadCenterPage() {
         format = "pdf";
       } else if (ok.length > 0) {
         const entries = ok.map((r) => ({
-          path: zipGrouping
+          path: jobZipGrouping
             ? `${safeZipSegment(docTypeLabel(docTypeById.get(r.id)))}/${r.filename}`
             : r.filename,
           blob: r.blob as Blob,
@@ -431,8 +454,8 @@ export default function DownloadCenterPage() {
         format,
         params: {
           ...meta.params,
-          copyType,
-          grouping: zipGrouping,
+          copyType: jobCopyType,
+          grouping: jobZipGrouping,
           merge: canMerge,
           artifactLabel: meta.artifactLabel,
         },
@@ -461,7 +484,7 @@ export default function DownloadCenterPage() {
     );
     const retryDocs = last.docs.filter((doc) => failedIds.has(doc.id));
     if (retryDocs.length === 0) return;
-    void runDocumentsJob(retryDocs, last.meta);
+    void runDocumentsJob(retryDocs, last.meta, last.options);
   };
 
   const handlePresetDownload = async (presetKey: string) => {

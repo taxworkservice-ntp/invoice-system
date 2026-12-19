@@ -51,9 +51,9 @@ function isRetryablePdfError(error: unknown): boolean {
   }
   // fetch() network failures surface as TypeError ("Failed to fetch" /
   // "NetworkError when attempting to fetch resource") rather than an HTTP
-  // status; those are worth retrying too.
+  // status; those are worth retrying too. A non-network TypeError (programming
+  // or malformed-response error) is not retried.
   if (!(error instanceof Error)) return false;
-  if (error.name === "TypeError") return true;
   return /failed to fetch|network\s*error|network request failed|load failed|fetch failed/i.test(
     error.message,
   );

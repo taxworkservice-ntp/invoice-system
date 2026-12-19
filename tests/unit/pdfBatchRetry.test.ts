@@ -118,6 +118,13 @@ describe("fetchDocumentPdfs retry", () => {
     expect(results[0].ok).toBe(true);
   });
 
+  it("does not retry a non-network TypeError", async () => {
+    mockApiFetchBlob.mockRejectedValueOnce(new TypeError("Cannot read properties of undefined"));
+    const results = await fetchDocumentPdfs([SOURCE], { concurrency: 1 });
+    expect(mockApiFetchBlob).toHaveBeenCalledTimes(1);
+    expect(results[0].ok).toBe(false);
+  });
+
   it("does not retry a non-retryable 404", async () => {
     mockApiFetchBlob.mockRejectedValueOnce(new ApiRequestError(404, "Document not found"));
     const results = await fetchDocumentPdfs([SOURCE], { concurrency: 1 });

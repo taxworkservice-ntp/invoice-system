@@ -69,6 +69,16 @@ export function retryResetDelayMs(deadline, now = Date.now(), delayMs = 600) {
   return Math.max(0, Math.min(delayMs, deadline - now));
 }
 
+/**
+ * Shared-browser maintenance (recycle/reset) is only safe inside the render
+ * deadline. A late continuation after a hard-deadline timeout belongs to an
+ * abandoned request and must not mutate the browser a newer request now uses.
+ */
+export function canMaintainSharedBrowser(deadline, now = Date.now()) {
+  if (typeof deadline !== "number" || !Number.isFinite(deadline)) return true;
+  return now < deadline;
+}
+
 export class RenderHardDeadlineError extends Error {
   constructor() {
     super("PDF render exceeded the hard render deadline.");
