@@ -187,8 +187,14 @@ export async function launchChromium() {
 
 // --- shared warm browser (PDF renders) -----------------------------------
 
+// A warm browser on a long-lived serverless instance can accumulate renderer
+// memory/processes across renders; recycle it after a bounded number of
+// successful renders so the next render starts from a fresh Chromium.
+export const MAX_SHARED_BROWSER_RENDERS = 10;
+
 let sharedBrowserPromise = null;
 let sharedBrowser = null;
+let sharedBrowserRenderCount = 0;
 let exitHookInstalled = false;
 
 function ensureExitHook() {
@@ -218,7 +224,10 @@ function startSharedBrowser() {
     ensureExitHook();
     browser.on("disconnected", () => {
       if (sharedBrowserPromise === promise) sharedBrowserPromise = null;
-      if (sharedBrowser === browser) sharedBrowser = null;
+      if (sharedBrowser === browser) {
+        sharedBrowser = null;
+        sharedBrowserRenderCount = 0;
+      }
     });
     return browser;
   })();
@@ -230,6 +239,7 @@ function startSharedBrowser() {
       // orphan so no browser instance leaks.
       if (sharedBrowserPromise === promise) {
         sharedBrowser = browser;
+        sharedBrowserRenderCount = 0;
       } else {
         browser.close().catch(() => undefined);
       }
@@ -279,6 +289,7 @@ export async function resetSharedChromiumBrowser() {
   const known = sharedBrowser;
   sharedBrowserPromise = null;
   sharedBrowser = null;
+  sharedBrowserRenderCount = 0;
 
   let browser = known;
   if (!browser && pending) {
@@ -294,6 +305,25 @@ export async function resetSharedChromiumBrowser() {
       // ignore — best effort; a timed-out close cannot be awaited further
     }
   }
+}
+
+/**
+ * Count a completed render and recycle the shared browser once it reaches its
+ * render budget. The memo is cleared by resetSharedChromiumBrowser so the next
+ * render launches a fresh browser. Returns true when a recycle happened.
+ */
+export async function recycleSharedChromiumBrowserAfterRender(
+  limit = MAX_SHARED_BROWSER_RENDERS,
+) {
+  if (!Number.isFinite(limit) || limit < 1) return false;
+  sharedBrowserRenderCount += 1;
+  if (sharedBrowserRenderCount < limit) return false;
+  console.log(
+    "[chromium] recycling shared browser",
+    JSON.stringify({ renders: sharedBrowserRenderCount, limit }),
+  );
+  await resetSharedChromiumBrowser();
+  return true;
 }
 
 export async function closeSharedChromiumBrowser() {

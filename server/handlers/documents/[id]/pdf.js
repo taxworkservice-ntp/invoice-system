@@ -2,6 +2,7 @@ import { requireUser } from "../../_lib/auth.js";
 import {
   getChromiumLaunchOptions,
   getSharedChromiumBrowser,
+  recycleSharedChromiumBrowserAfterRender,
   resetSharedChromiumBrowser,
 } from "../../_lib/chromium.js";
 import { ApiError, readJsonBody, sendError, sendJson } from "../../_lib/http.js";
@@ -21,6 +22,7 @@ import {
   boundedTimeout,
   isTransientRenderError,
   raceHardDeadline,
+  retryResetDelayMs,
   shouldRetryRender,
 } from "../../_lib/renderRetry.js";
 
@@ -176,6 +178,9 @@ const RENDER_BUDGET_MS = 120_000;
 const BACKFILL_BUDGET_MS = 10_000;
 const QUEUE_MAX_PENDING = 4;
 const MIN_RETRY_REMAINING_MS = 15_000;
+// Short bounded pause after dropping a failed browser so the old Chromium
+// process has time to release memory before the single retry launches fresh.
+const RETRY_RESET_DELAY_MS = 600;
 const RENDER_TIMEOUTS = {
   // Cold executable extraction happens once per instance and is separately
   // bounded so launch retries never re-extract (launch options are memoized).
@@ -525,6 +530,9 @@ async function renderPdfWithRetry(params, { deadline }) {
           consoleErrors: result.consoleErrors.length,
         }),
       );
+      // Proactively recycle the shared browser after a bounded number of
+      // successful renders so memory/processes never accumulate indefinitely.
+      await recycleSharedChromiumBrowserAfterRender().catch(() => undefined);
       return { buffer: result.buffer, attempt };
     } catch (error) {
       lastError = error;
@@ -555,8 +563,13 @@ async function renderPdfWithRetry(params, { deadline }) {
       if (!willRetry) break;
       attempt += 1;
       // A fresh browser/page for the retry: ERR_INSUFFICIENT_RESOURCES and
-      // disconnected/crashed browsers are instance-level failures.
-      await resetSharedChromiumBrowser();
+      // disconnected/crashed browsers are instance-level failures. Pause
+      // briefly (bounded by the deadline) so the old process releases memory.
+      await resetSharedChromiumBrowser().catch(() => undefined);
+      const retryDelayMs = retryResetDelayMs(deadline, Date.now(), RETRY_RESET_DELAY_MS);
+      if (retryDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+      }
     }
   }
 

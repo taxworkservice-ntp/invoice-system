@@ -27,9 +27,16 @@ const NON_RETRYABLE_CODES = new Set([
 export function isTransientRenderError(error) {
   if (!error) return false;
   if (error.code && NON_RETRYABLE_CODES.has(error.code)) return false;
-  const text = [error.code, error.name, error.message]
-    .filter((part) => typeof part === "string" && part)
-    .join(" ");
+  const info = error.renderInfo || {};
+  const parts = [error.code, error.name, error.message];
+  // A render can fail with a generic Playwright error while the page itself
+  // already logged the real cause (e.g. ERR_INSUFFICIENT_RESOURCES in the
+  // console, or a pageerror when the renderer crashed). Classify using those
+  // signals too so instance-level resource failures are retried on a fresh
+  // browser instead of surfacing as a persistent 502.
+  if (Array.isArray(info.consoleErrors)) parts.push(...info.consoleErrors);
+  if (Array.isArray(info.pageErrors)) parts.push(...info.pageErrors);
+  const text = parts.filter((part) => typeof part === "string" && part).join(" ");
   return TRANSIENT_RENDER_PATTERNS.some((pattern) => pattern.test(text));
 }
 
@@ -54,6 +61,12 @@ export function shouldRetryRender({
 
 export function remainingMs(deadline, now = Date.now()) {
   return Math.max(0, deadline - now);
+}
+
+/** Bounded pause between dropping a failed browser and retrying, capped by the deadline. */
+export function retryResetDelayMs(deadline, now = Date.now(), delayMs = 600) {
+  if (typeof deadline !== "number" || !Number.isFinite(deadline)) return delayMs;
+  return Math.max(0, Math.min(delayMs, deadline - now));
 }
 
 export class RenderHardDeadlineError extends Error {

@@ -1,4 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+const chromiumLaunch = vi.hoisted(() => vi.fn());
+vi.mock("playwright-core", () => ({
+  default: { chromium: { launch: chromiumLaunch } },
+}));
+
 import {
   createSerialQueue,
   RenderDeadlineError,
@@ -12,9 +18,16 @@ import {
   raceHardDeadline,
   remainingMs,
   RenderHardDeadlineError,
+  retryResetDelayMs,
   shouldRetryRender,
 } from "../../server/handlers/_lib/renderRetry.js";
-import { mergeChromiumArgs } from "../../server/handlers/_lib/chromium.js";
+import {
+  MAX_SHARED_BROWSER_RENDERS,
+  getSharedChromiumBrowser,
+  mergeChromiumArgs,
+  recycleSharedChromiumBrowserAfterRender,
+  resetSharedChromiumBrowser,
+} from "../../server/handlers/_lib/chromium.js";
 import { parsePrintExportTarget } from "../../src/lib/printExportRoute";
 
 function deferred<T>() {
@@ -283,6 +296,70 @@ describe("render retry + deadlines", () => {
     );
   });
 
+  it("classifies transient console/page errors from renderInfo even with a generic error message", () => {
+    const consoleFailure = Object.assign(new Error("page.waitForSelector timed out"), {
+      renderInfo: {
+        consoleErrors: ["Failed to load resource: net::ERR_INSUFFICIENT_RESOURCES"],
+        pageErrors: [],
+      },
+    });
+    expect(isTransientRenderError(consoleFailure)).toBe(true);
+
+    const pageFailure = Object.assign(new Error("Protocol error"), {
+      renderInfo: {
+        consoleErrors: [],
+        pageErrors: ["Target crashed"],
+      },
+    });
+    expect(isTransientRenderError(pageFailure)).toBe(true);
+
+    const contentFailure = Object.assign(new Error("page.waitForSelector timed out"), {
+      renderInfo: {
+        consoleErrors: ["Uncaught TypeError: cannot read properties of undefined"],
+        pageErrors: [],
+      },
+    });
+    expect(isTransientRenderError(contentFailure)).toBe(false);
+
+    const queueFailure = Object.assign(new Error("busy"), {
+      code: "RENDER_QUEUE_SATURATED",
+      renderInfo: { consoleErrors: ["net::ERR_INSUFFICIENT_RESOURCES"] },
+    });
+    expect(isTransientRenderError(queueFailure)).toBe(false);
+  });
+
+  it("classifies the production selector failure from console errors", () => {
+    const productionFailure = Object.assign(
+      new Error("page.waitForSelector: Target page, context or browser has been closed"),
+      {
+        renderInfo: {
+          stage: "selector",
+          elapsed: 1855,
+          consoleErrors: ["Failed to load resource: net::ERR_INSUFFICIENT_RESOURCES"],
+          pageErrors: [],
+        },
+      },
+    );
+    expect(isTransientRenderError(productionFailure)).toBe(true);
+    expect(
+      shouldRetryRender({
+        error: productionFailure,
+        attempt: 0,
+        deadline: 100_000,
+        now: 50_000,
+        minRemainingMs: 15_000,
+      }),
+    ).toBe(true);
+  });
+
+  it("caps the post-reset retry pause by the remaining deadline", () => {
+    expect(retryResetDelayMs(100_000, 50_000)).toBe(600);
+    expect(retryResetDelayMs(50_300, 50_000)).toBe(300);
+    expect(retryResetDelayMs(50_000, 50_000)).toBe(0);
+    expect(retryResetDelayMs(49_000, 50_000)).toBe(0);
+    expect(retryResetDelayMs(Infinity, 0, 500)).toBe(500);
+  });
+
   it("retries once only when transient and enough time remains", () => {
     const transient = new Error("net::ERR_INSUFFICIENT_RESOURCES");
     expect(
@@ -353,6 +430,51 @@ describe("render retry + deadlines", () => {
       "--disable-dev-shm-usage",
       "--disable-gpu",
     ]);
+  });
+});
+
+describe("shared browser recycling", () => {
+  it("recycles the shared browser after the render budget and launches a fresh one", async () => {
+    const previousExecutable = process.env.CHROME_EXECUTABLE_PATH;
+    process.env.CHROME_EXECUTABLE_PATH = "C:/fake/chrome.exe";
+    const browsers: Array<{ close: ReturnType<typeof vi.fn>; isConnected: () => boolean }> = [];
+    chromiumLaunch.mockImplementation(async () => {
+      let connected = true;
+      const browser = {
+        isConnected: () => connected,
+        on: vi.fn(),
+        close: vi.fn(async () => {
+          connected = false;
+        }),
+      };
+      browsers.push(browser);
+      return browser;
+    });
+
+    try {
+      await resetSharedChromiumBrowser();
+      const first = await getSharedChromiumBrowser();
+      expect(chromiumLaunch).toHaveBeenCalledTimes(1);
+      expect(MAX_SHARED_BROWSER_RENDERS).toBeGreaterThanOrEqual(8);
+      expect(MAX_SHARED_BROWSER_RENDERS).toBeLessThanOrEqual(12);
+
+      for (let i = 0; i < MAX_SHARED_BROWSER_RENDERS - 1; i++) {
+        await expect(recycleSharedChromiumBrowserAfterRender()).resolves.toBe(false);
+      }
+      expect(browsers[0].close).not.toHaveBeenCalled();
+      await expect(recycleSharedChromiumBrowserAfterRender()).resolves.toBe(true);
+      expect(browsers[0].close).toHaveBeenCalledTimes(1);
+
+      const second = await getSharedChromiumBrowser();
+      expect(second).not.toBe(first);
+      expect(chromiumLaunch).toHaveBeenCalledTimes(2);
+      await resetSharedChromiumBrowser();
+      expect(browsers[1].close).toHaveBeenCalledTimes(1);
+    } finally {
+      await resetSharedChromiumBrowser().catch(() => undefined);
+      if (previousExecutable === undefined) delete process.env.CHROME_EXECUTABLE_PATH;
+      else process.env.CHROME_EXECUTABLE_PATH = previousExecutable;
+    }
   });
 });
 

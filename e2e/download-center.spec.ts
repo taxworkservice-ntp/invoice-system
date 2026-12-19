@@ -145,6 +145,24 @@ test.describe.serial("download center", () => {
     await confirmDownload(page, /รวมเป็น PDF ไฟล์เดียว/, "pdf");
   });
 
+  test("builder downloads a copy zip and confirms the สำเนา version", async ({ page }) => {
+    await stubPdfRoute(page);
+    await page.goto("/download-center");
+    await selectBuilderType(page, "receipt");
+    await page.getByRole("button", { name: "สำเนา", exact: true }).click();
+    const [download] = await Promise.all([
+      page.waitForEvent("download"),
+      (async () => {
+        await page.getByRole("button", { name: /ดาวน์โหลดเป็น ZIP/ }).click();
+        const confirm = confirmModal(page);
+        await expect(confirm).toBeVisible();
+        await expect(confirm.getByText(/สำเนา/).first()).toBeVisible();
+        await confirm.getByRole("button", { name: "ยืนยันดาวน์โหลด" }).click();
+      })(),
+    ]);
+    expect(download.suggestedFilename()).toMatch(/\.zip$/);
+  });
+
   test("financial report CSV exports lazily", async ({ page }) => {
     await page.goto("/download-center");
     // Financial card is first; switch it to CSV then download.

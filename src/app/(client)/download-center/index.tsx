@@ -18,6 +18,13 @@ import { buildCompanyDataWorkbook } from "../../../lib/companyDataXlsx";
 import { downloadBlob, datedFilename } from "../../../lib/download/download";
 import { buildZipBlob, safeZipSegment } from "../../../lib/download/zip";
 import { fetchDocumentPdfs } from "../../../lib/download/pdfBatch";
+import {
+  DOWNLOAD_COPY_OPTIONS,
+  canMergeSelection,
+  copySelectionLabel,
+  copyTypesForSelection,
+  type DownloadCopySelection,
+} from "../../../lib/download/copySelection";
 import { documentsCsvBlob, stockValuationCsvBlob } from "../../../lib/download/csvReports";
 import { logDownload } from "../../../lib/download/audit";
 import { useDownloadJob } from "../../../hooks/useDownloadJob";
@@ -36,7 +43,7 @@ import type {
   StockMovement,
 } from "../../../types";
 
-type CopyType = "original" | "both";
+type CopyType = DownloadCopySelection;
 
 type RangeMode = "thisMonth" | "prevMonth" | "thisQuarter" | "ytd" | "all" | "custom";
 type StatusFilter = "active" | "all" | "sent" | "paid" | "overdue";
@@ -384,8 +391,7 @@ export default function DownloadCenterPage() {
     meta: { kind: string; params: Record<string, unknown>; artifactLabel: string },
   ) => {
     if (!userId || !clientProfile) return;
-    const copyTypes: Array<"original" | "copy"> =
-      copyType === "both" ? ["original", "copy"] : ["original"];
+    const copyTypes = copyTypesForSelection(copyType);
     const docTypeById = new Map(docs.map((d) => [d.id, d.doc_type]));
     lastDocsJobRef.current = { docs, meta };
     await docsJob.run(async ({ signal, onProgress }) => {
@@ -397,7 +403,7 @@ export default function DownloadCenterPage() {
       if (signal.aborted) throw new DOMException("Aborted", "AbortError");
       const ok = results.filter((r) => r.ok && r.blob);
       const failed = results.filter((r) => !r.ok);
-      const canMerge = mergePdf && copyTypes.length === 1;
+      const canMerge = mergePdf && canMergeSelection(copyType);
 
       let artifact = "";
       let format = "pdf_zip";
@@ -896,21 +902,17 @@ export default function DownloadCenterPage() {
 
             <div>
               <div className="mb-2 text-label font-semibold text-ink-500">รูปแบบสำเนา</div>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => setCopyType("original")}
-                  className={chipClass(copyType === "original")}
-                >
-                  ต้นฉบับ
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCopyType("both")}
-                  className={chipClass(copyType === "both")}
-                >
-                  ต้นฉบับ + สำเนา
-                </button>
+              <div className="flex flex-wrap gap-2">
+                {DOWNLOAD_COPY_OPTIONS.map((option) => (
+                  <button
+                    key={option.key}
+                    type="button"
+                    onClick={() => setCopyType(option.key)}
+                    className={chipClass(copyType === option.key)}
+                  >
+                    {option.label}
+                  </button>
+                ))}
               </div>
             </div>
 
@@ -921,7 +923,7 @@ export default function DownloadCenterPage() {
                 className="flex-1"
               >
                 <Download className="mr-2 h-4 w-4" />
-                {mergePdf && copyType === "original"
+                {mergePdf && copyType !== "both"
                   ? "รวมเป็น PDF ไฟล์เดียว"
                   : "ดาวน์โหลดเป็น ZIP"}
                 {builderCount != null ? ` (${builderCount})` : ""}
@@ -1146,7 +1148,7 @@ export default function DownloadCenterPage() {
               </div>
               <div className="flex justify-between">
                 <span className="text-ink-500">รูปแบบ:</span>
-                <span>{copyType === "original" ? "ต้นฉบับ" : "ต้นฉบับ + สำเนา"}</span>
+                <span>{copySelectionLabel(copyType)}</span>
               </div>
             </div>
           </div>
@@ -1177,12 +1179,12 @@ export default function DownloadCenterPage() {
               <div className="flex justify-between">
                 <span className="text-ink-500">รูปแบบ:</span>
                 <span>
-                  {mergePdf && copyType === "original"
+                  {mergePdf && copyType !== "both"
                     ? "รวมเป็น PDF ไฟล์เดียว"
                     : zipGrouping
                       ? "ZIP (แยกโฟลเดอร์)"
                       : "ZIP"}
-                  {copyType === "both" ? " · ต้นฉบับ + สำเนา" : ""}
+                  {copyType !== "original" ? ` · ${copySelectionLabel(copyType)}` : ""}
                 </span>
               </div>
             </div>
