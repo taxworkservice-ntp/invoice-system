@@ -235,6 +235,7 @@ export function LineItemEditorModal({
         open={open}
         onClose={onClose}
         title={isNew ? "เพิ่มรายการ" : "แก้ไขรายการ"}
+        size="lg"
         sheetOnMobile
       >
         <div className="space-y-4">
