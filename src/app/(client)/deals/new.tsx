@@ -2995,51 +2995,16 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                   max={addDaysString(businessToday, 365)}
                 />
 
-                <DnOptionalDetails
-                  open={dnDetailsOpen}
-                  onToggle={() => setDnDetailsOpen((v) => !v)}
-                >
-                  {isClassicV2 && (
-                    <PoTaskFields
-                      taskName={taskName}
-                      onTaskNameChange={setTaskName}
-                      customerPo={customerPo}
-                      onCustomerPoChange={setCustomerPo}
-                      taskSuggestions={referenceHistory.taskValues}
-                      poSuggestions={referenceHistory.poValues}
-                    />
-                  )}
-                  {vatRegistered && (
-                    <Input label="อัตรา VAT (%)" type="number" step="0.01" value={vatRate} disabled />
-                  )}
-                  <Select
-                    label="หัก ณ ที่จ่าย"
-                    value={whtRate}
-                    onChange={(e) => setWhtRate(e.target.value as WhtRate)}
-                  >
-                    {WHT_RATE_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </Select>
-                  <div>
-                    <label
-                      htmlFor="dn-note"
-                      className="mb-1 block text-label font-medium text-ink-600"
-                    >
-                      หมายเหตุ
-                    </label>
-                    <textarea
-                      id="dn-note"
-                      value={note}
-                      onChange={(event) => setNote(event.target.value)}
-                      rows={3}
-                      placeholder="เช่น ชำระภายใน 30 วัน โอนก่อนส่งของ"
-                      className="w-full whitespace-pre-line rounded-control border border-card-border bg-white px-3 py-2 text-body focus:border-primary focus:outline-none"
-                    />
-                  </div>
-                </DnOptionalDetails>
+                {isClassicV2 && (
+                  <PoTaskFields
+                    taskName={taskName}
+                    onTaskNameChange={setTaskName}
+                    customerPo={customerPo}
+                    onCustomerPoChange={setCustomerPo}
+                    taskSuggestions={referenceHistory.taskValues}
+                    poSuggestions={referenceHistory.poValues}
+                  />
+                )}
 
                 <CustomerPickerModal
                   open={customerPickerOpen}
@@ -3366,6 +3331,42 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                     applyDnAmountDisplay(value);
                   }}
                 />
+                <DnOptionalDetails
+                  open={dnDetailsOpen}
+                  onToggle={() => setDnDetailsOpen((v) => !v)}
+                  title="ข้อมูลเพิ่มเติม (ภาษี / หมายเหตุ)"
+                >
+                  {vatRegistered && (
+                    <Input label="อัตรา VAT (%)" type="number" step="0.01" value={vatRate} disabled />
+                  )}
+                  <Select
+                    label="หัก ณ ที่จ่าย"
+                    value={whtRate}
+                    onChange={(e) => setWhtRate(e.target.value as WhtRate)}
+                  >
+                    {WHT_RATE_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </Select>
+                  <div>
+                    <label
+                      htmlFor="dn-note"
+                      className="mb-1 block text-label font-medium text-ink-600"
+                    >
+                      หมายเหตุ
+                    </label>
+                    <textarea
+                      id="dn-note"
+                      value={note}
+                      onChange={(event) => setNote(event.target.value)}
+                      rows={3}
+                      placeholder="เช่น ชำระภายใน 30 วัน โอนก่อนส่งของ"
+                      className="w-full whitespace-pre-line rounded-control border border-card-border bg-white px-3 py-2 text-body focus:border-primary focus:outline-none"
+                    />
+                  </div>
+                </DnOptionalDetails>
                 {!experience.isSimpleMode && (
                   <DnOptionalDetails
                     open={dnAdvancedOpen}
@@ -3521,7 +3522,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                       type="button"
                       onClick={() => {
                         setDnDetailsOpen(true);
-                        goToDnStep(1);
+                        goToDnStep(3);
                       }}
                       aria-label="แก้ไขข้อมูลเพิ่มเติม"
                       className="min-h-11 shrink-0 rounded-control px-2 py-1 text-label font-medium text-primary-deep hover:bg-primary-soft md:min-h-0"

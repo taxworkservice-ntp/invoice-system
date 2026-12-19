@@ -2033,29 +2033,21 @@ export function DeliveryNoteFromQuotationForm({
       }
               />
 
-              <DnOptionalDetails open={detailsOpen} onToggle={() => setDetailsOpen((v) => !v)}>
-                {isClassicV2 && (
-                  <PoTaskFields
-                    taskName={taskName}
-                    onTaskNameChange={setTaskName}
-                    customerPo={customerPo}
-                    onCustomerPoChange={setCustomerPo}
-                    taskSuggestions={referenceHistory.taskValues}
-                    poSuggestions={referenceHistory.poValues}
-                    sourceHint={
-                      taskName.trim() || customerPo.trim()
-                        ? `ใบเสนอราคา ${quotation?.doc_number || ""}`
-                        : null
-                    }
-                  />
-                )}
-                <Input
-                  label="หมายเหตุบนใบส่งของ"
-                  value={note}
-                  onChange={(event) => setNote(event.target.value)}
-                  placeholder="เช่น ส่งบางส่วนจากใบเสนอราคา"
+              {isClassicV2 && (
+                <PoTaskFields
+                  taskName={taskName}
+                  onTaskNameChange={setTaskName}
+                  customerPo={customerPo}
+                  onCustomerPoChange={setCustomerPo}
+                  taskSuggestions={referenceHistory.taskValues}
+                  poSuggestions={referenceHistory.poValues}
+                  sourceHint={
+                    taskName.trim() || customerPo.trim()
+                      ? `ใบเสนอราคา ${quotation?.doc_number || ""}`
+                      : null
+                  }
                 />
-              </DnOptionalDetails>
+              )}
             </div>
           </DeliveryNoteAccordionStep>
 
@@ -2252,6 +2244,18 @@ export function DeliveryNoteFromQuotationForm({
                 }}
               />
               <DnOptionalDetails
+                open={detailsOpen}
+                onToggle={() => setDetailsOpen((v) => !v)}
+                title="ข้อมูลเพิ่มเติม (หมายเหตุ)"
+              >
+                <Input
+                  label="หมายเหตุบนใบส่งของ"
+                  value={note}
+                  onChange={(event) => setNote(event.target.value)}
+                  placeholder="เช่น ส่งบางส่วนจากใบเสนอราคา"
+                />
+              </DnOptionalDetails>
+              <DnOptionalDetails
                 open={advancedOpen}
                 onToggle={() => setAdvancedOpen((v) => !v)}
                 title="ตัวเลือกเลขที่เอกสาร (ขั้นสูง)"
@@ -2422,7 +2426,7 @@ export function DeliveryNoteFromQuotationForm({
                     type="button"
                     onClick={() => {
                       setDetailsOpen(true);
-                      goToStep(1);
+                      goToStep(3);
                     }}
                     aria-label="แก้ไขข้อมูลเพิ่มเติม"
                     className="min-h-11 rounded-control px-2 py-1 text-label font-medium text-primary-deep hover:bg-primary-soft md:min-h-0"
