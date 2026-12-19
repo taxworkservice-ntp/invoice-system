@@ -4,9 +4,9 @@ import { ChevronRight } from "lucide-react";
 export const DN_OPTIONAL_DETAILS_TITLE = "ข้อมูลเพิ่มเติม (ไม่บังคับ)";
 
 /**
- * Collapsed optional-details block on the delivery-note customer step.
- * Closed by default so the required fields stay the focus; values remain
- * editable and the same payload fields are still sent.
+ * Collapsed optional-details block on the delivery-note wizard steps.
+ * Closed by default so required fields stay the focus; values remain editable
+ * and the same payload fields are still sent.
  */
 export function DnOptionalDetails({
   open,
