@@ -51,7 +51,6 @@ import {
 } from "../../lib/documentLine";
 import {
   focusDomId,
-  focusLineInput,
   focusLineRow,
   moveLine as moveLineInList,
   refocusLineInput,
@@ -73,6 +72,8 @@ import { Modal } from "../ui/Modal";
 import { PoTaskFields } from "./PoTaskFields";
 import { DnSectionMarkerRow } from "./DnSectionMarkerRow";
 import { DnSectionCard } from "./DnSectionCard";
+import { DnSectionHeadingModal } from "./DnSectionHeadingModal";
+import { normalizeDnSectionHeading } from "../../lib/dnSectionHeading";
 import { DeliveryNoteStepHeader } from "./DeliveryNoteStepHeader";
 import { DeliveryNoteAccordionStep } from "./DeliveryNoteAccordionStep";
 import { DeliveryNoteWizardFooter } from "./DeliveryNoteWizardFooter";
@@ -157,11 +158,11 @@ function blankDeliveryLine(): DeliveryLine {
   };
 }
 
-function deliverySectionMarker(): DeliveryLine {
+function deliverySectionMarker(header: string): DeliveryLine {
   return {
     ...blankDeliveryLine(),
     quantity: 0,
-    item_name: "",
+    item_name: header,
     unit: "",
     unit_price: 0,
     price_confirmed: true,
@@ -221,6 +222,12 @@ export function DeliveryNoteFromQuotationForm({
   const [hideCompleted, setHideCompleted] = useState(false);
   // Line currently open in the editor modal (null = modal closed).
   const [editingLineId, setEditingLineId] = useState<string | null>(null);
+  // Add-SO-heading panel: add (top-level) or insert directly above a line.
+  const [sectionHeadingPanel, setSectionHeadingPanel] = useState<
+    { mode: "add" } | { mode: "insert-above"; lineId: string } | null
+  >(null);
+  // Amber empty-section warning only after Next/Save was attempted with one.
+  const [sectionWarningAttempted, setSectionWarningAttempted] = useState(false);
   // Baseline of the line when its editor opened — Cancel restores it and drops
   // a still-blank new line (DN draft semantics).
   const lineEditSnapshotRef = useRef<{ id: string; line: DeliveryLine } | null>(null);
@@ -279,6 +286,11 @@ export function DeliveryNoteFromQuotationForm({
       previous.has(step) ? previous : new Set(previous).add(step),
     );
   }, [step]);
+
+  // a new heading/row edit clears the previous attempted-empty highlight.
+  useEffect(() => {
+    setSectionWarningAttempted(false);
+  }, [lines]);
 
   // Capture the editor's opening baseline once per opened line.
   useEffect(() => {
@@ -1015,31 +1027,41 @@ export function DeliveryNoteFromQuotationForm({
     return line.id;
   };
 
+  /** Open the add-SO-heading panel (nothing is inserted until confirmed). */
   const addSectionMarker = () => {
     setStepError(null);
     setSaveError("");
-    const marker = deliverySectionMarker();
-    setLines((current) => {
-      const index = findAddSectionMarkerIndex(current);
-      if (index == null) return current;
-      return [...current.slice(0, index), marker, ...current.slice(index)];
-    });
-    focusLineInput(marker.id);
+    setSectionHeadingPanel({ mode: "add" });
   };
 
-  /** Insert a blank header directly above a line — no append-then-shuffle. */
+  /** Open the panel to insert a heading directly above a line. */
   const insertSectionMarkerAbove = (lineId: string) => {
     setStepError(null);
     setSaveError("");
-    const marker = deliverySectionMarker();
+    setSectionHeadingPanel({ mode: "insert-above", lineId });
+  };
+
+  const confirmSectionHeading = (value: string) => {
+    const heading = normalizeDnSectionHeading(value);
+    const request = sectionHeadingPanel;
+    if (!heading || !request) return;
+    setSectionHeadingPanel(null);
+    setStepError(null);
+    setSaveError("");
+    const marker = deliverySectionMarker(heading);
     setLines((current) => {
-      const index = findInsertIndexAboveLine(current, lineId);
+      if (request.mode === "add") {
+        const index = findAddSectionMarkerIndex(current);
+        if (index == null) return current;
+        return [...current.slice(0, index), marker, ...current.slice(index)];
+      }
+      const index = findInsertIndexAboveLine(current, request.lineId);
       // Don't stack two blank headers — finish the current one first.
       const prevLine = current[index - 1];
       if (prevLine && prevLine.isSectionMarker && !prevLine.item_name.trim()) return current;
       return [...current.slice(0, index), marker, ...current.slice(index)];
     });
-    focusLineInput(marker.id);
+    focusDnSection(marker.id);
   };
 
   /** Append a blank item at the end of a marker's section, opened in the editor modal. */
@@ -1117,6 +1139,9 @@ export function DeliveryNoteFromQuotationForm({
     const result = validateDnWizardStep(step, wizardValidation);
     if (!result.ok) {
       setStepError(result.error);
+      if (result.code === "empty-section" || (step === 2 && emptyNamedSections.length > 0)) {
+        setSectionWarningAttempted(true);
+      }
       if (result.code === "print-mode") setAmountDisplaySubmitAttempted(true);
       if (result.code === "price-review" && pricePendingIds.length > 0) {
         setStepError(`กรุณายืนยันราคาอีก ${pricePendingIds.length} รายการก่อนไปขั้นตอนถัดไป`);
@@ -1149,6 +1174,9 @@ export function DeliveryNoteFromQuotationForm({
     const result = navigateDnWizardStep(step, target, wizardValidation);
     if (!result.ok) {
       setStepError(result.error);
+      if (result.code === "empty-section" || (result.step === 2 && emptyNamedSections.length > 0)) {
+        setSectionWarningAttempted(true);
+      }
       if (result.code === "print-mode") setAmountDisplaySubmitAttempted(true);
       if (result.code === "price-review" && pricePendingIds.length > 0) {
         setStepError(`กรุณายืนยันราคาอีก ${pricePendingIds.length} รายการก่อนไปขั้นตอนถัดไป`);
@@ -1170,6 +1198,7 @@ export function DeliveryNoteFromQuotationForm({
     if (!quotation || !userId || selectedLines.length === 0) return;
     setSaveError("");
     setStepError(null);
+    if (emptyNamedSections.length > 0) setSectionWarningAttempted(true);
     // No-default date: the officer must pick explicitly.
     if (!issueDate || !isValidIsoDate(issueDate)) {
       setStep(1);
@@ -1199,6 +1228,7 @@ export function DeliveryNoteFromQuotationForm({
     if (emptyNamedSections.length > 0) {
       setStep(2);
       setStepError(DN_WIZARD_ERRORS.emptySection(emptyNamedSections[0].name));
+      setSectionWarningAttempted(true);
       focusDnSection(emptyNamedSections[0].markerId);
       return;
     }
@@ -1486,7 +1516,7 @@ export function DeliveryNoteFromQuotationForm({
         onMoveDown={() => moveLine(line.id, "down")}
         canMoveUp={index > 0}
         canMoveDown={index < lines.length - 1}
-        warnEmpty={emptySectionIds.has(line.id)}
+        warnEmpty={emptySectionIds.has(line.id) && sectionWarningAttempted}
         sectionNumber={markerNumber ?? undefined}
         itemCount={countSectionItems(lines, line.id)}
         onAddItem={() => addItemToSection(line.id)}
@@ -1847,7 +1877,7 @@ export function DeliveryNoteFromQuotationForm({
         onMoveDown={() => moveSectionBlock(marker.id, "down")}
         canMoveUp={sectionIndex > 0}
         canMoveDown={sectionIndex >= 0 && sectionIndex < namedSections.length - 1}
-        warnEmpty={emptySectionIds.has(marker.id)}
+        warnEmpty={emptySectionIds.has(marker.id) && sectionWarningAttempted}
         duplicateName={duplicateSectionNames.get(marker.id) ?? null}
         sectionNumber={markerNumber ?? undefined}
         itemCount={itemCount}
@@ -2481,6 +2511,11 @@ export function DeliveryNoteFromQuotationForm({
           </Button>
         </div>
       </Modal>
+      <DnSectionHeadingModal
+        open={sectionHeadingPanel != null}
+        onClose={() => setSectionHeadingPanel(null)}
+        onConfirm={confirmSectionHeading}
+      />
       {(() => {
         const target = lines.find((line) => line.id === priceHistoryLineId) || null;
         const targetItem = target?.item_id
