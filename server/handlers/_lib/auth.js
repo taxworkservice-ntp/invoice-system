@@ -53,7 +53,7 @@ export async function requireAdmin(req) {
     throw new ApiError(403, "Admin access required");
   }
 
-  return { user, profile };
+  return { id: user.id, user, profile };
 }
 
 export async function requireLogoAccess(req, key) {
