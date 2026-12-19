@@ -24,6 +24,14 @@ function warmBody(callIndex: number) {
   return JSON.parse((mockApiFetch.mock.calls[callIndex][1] as RequestInit).body as string);
 }
 
+function stubPreferences(values: Record<string, string>) {
+  vi.stubGlobal("window", {
+    localStorage: {
+      getItem: (key: string) => (key in values ? values[key] : null),
+    },
+  });
+}
+
 describe("warmPdfCache", () => {
   beforeEach(() => {
     vi.unstubAllGlobals();
@@ -114,15 +122,114 @@ describe("warmPdfCache", () => {
     expect(mockApiFetch).toHaveBeenCalledTimes(3);
   });
 
-  it("warms original + copy after finalize (combined is warm-on-preview)", async () => {
+  it("ignores missing ids after finalize without calling the API", async () => {
+    warmPdfAfterFinalize(null);
+    warmPdfAfterFinalize(undefined);
+    warmPdfAfterFinalize("");
+    await flush();
+    expect(mockApiFetch).not.toHaveBeenCalled();
+  });
+
+  it("warms original, copy, and the default combined variant after finalize", async () => {
     warmPdfAfterFinalize("doc-7");
     await flush();
-    expect(mockApiFetch).toHaveBeenCalledTimes(2);
-    const bodies = [0, 1].map(warmBody);
+    expect(mockApiFetch).toHaveBeenCalledTimes(3);
+    const bodies = [0, 1, 2].map(warmBody);
     expect(bodies).toEqual([
       { copyTypes: ["original"], interleave: 1, layoutVersion: PRINT_LAYOUT_VERSION, warm: true },
       { copyTypes: ["copy"], interleave: 1, layoutVersion: PRINT_LAYOUT_VERSION, warm: true },
+      {
+        copyTypes: ["original", "copy"],
+        interleave: 1,
+        layoutVersion: PRINT_LAYOUT_VERSION,
+        warm: true,
+      },
     ]);
+    expect(
+      warmVariantKey({ copyTypes: ["original", "copy"], interleave: 1 }),
+    ).toBe("both-original-copy-il1");
+  });
+
+  it("dedupes repeated finalize warms and overlaps with print-preview warms", async () => {
+    warmPdfAfterFinalize("doc-11");
+    warmPdfAfterFinalize("doc-11");
+    warmPdfCache("doc-11", "original");
+    warmPdfCache("doc-11", "copy");
+    warmPdfVariant("doc-11", { copyTypes: ["original", "copy"], interleave: 1 });
+    await flush();
+    expect(mockApiFetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("skips the preference variant when the default preference is selected", async () => {
+    stubPreferences({
+      "invoice-system.copy-order": "original-first",
+      "invoice-system.interleave-copies": "1",
+    });
+    warmPdfAfterFinalize("doc-12");
+    await flush();
+    expect(mockApiFetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("adds the copy-first preference combined variant (capped at four)", async () => {
+    stubPreferences({ "invoice-system.copy-order": "copy-first" });
+    warmPdfAfterFinalize("doc-13");
+    await flush();
+    expect(mockApiFetch).toHaveBeenCalledTimes(4);
+    const bodies = [0, 1, 2, 3].map(warmBody);
+    expect(bodies[2]).toEqual({
+      copyTypes: ["original", "copy"],
+      interleave: 1,
+      layoutVersion: PRINT_LAYOUT_VERSION,
+      warm: true,
+    });
+    expect(bodies[3]).toEqual({
+      copyTypes: ["copy", "original"],
+      interleave: 1,
+      layoutVersion: PRINT_LAYOUT_VERSION,
+      warm: true,
+    });
+  });
+
+  it("adds the non-interleaved preference combined variant", async () => {
+    stubPreferences({ "invoice-system.interleave-copies": "0" });
+    warmPdfAfterFinalize("doc-14");
+    await flush();
+    expect(mockApiFetch).toHaveBeenCalledTimes(4);
+    expect(warmBody(3)).toEqual({
+      copyTypes: ["original", "copy"],
+      interleave: 0,
+      layoutVersion: PRINT_LAYOUT_VERSION,
+      warm: true,
+    });
+  });
+
+  it("adds the copy-first non-interleaved preference combined variant", async () => {
+    stubPreferences({
+      "invoice-system.copy-order": "copy-first",
+      "invoice-system.interleave-copies": "0",
+    });
+    warmPdfAfterFinalize("doc-15");
+    await flush();
+    expect(mockApiFetch).toHaveBeenCalledTimes(4);
+    expect(warmBody(3)).toEqual({
+      copyTypes: ["copy", "original"],
+      interleave: 0,
+      layoutVersion: PRINT_LAYOUT_VERSION,
+      warm: true,
+    });
+  });
+
+  it("falls back to the three default variants when localStorage throws", async () => {
+    vi.stubGlobal("window", {
+      localStorage: {
+        getItem: () => {
+          throw new Error("storage blocked");
+        },
+      },
+    });
+    expect(() => warmPdfAfterFinalize("doc-16")).not.toThrow();
+    await flush();
+    expect(mockApiFetch).toHaveBeenCalledTimes(3);
   });
 
   it("warms combined variants with copy order + interleave matching the handler key", async () => {

@@ -28,6 +28,9 @@ export interface WarmPdfVariant {
 const WARM_TTL_MS = 5 * 60 * 1000;
 const MAX_TRACKED = 500;
 const WARM_RETRY_DELAY_MS = 2000;
+const COPY_ORDER_STORAGE_KEY = "invoice-system.copy-order";
+const INTERLEAVE_STORAGE_KEY = "invoice-system.interleave-copies";
+const MAX_FINALIZE_VARIANTS = 4;
 
 const warmedAt = new Map<string, number>();
 const inFlight = new Set<string>();
@@ -146,16 +149,49 @@ export function warmPdfCache(
 }
 
 /**
- * Warm the two single-copy variants a newly finalized document is most likely
- * to be downloaded as. The combined two-copy variant is warm-on-preview (the
- * print preview selects its exact copy order + interleave) rather than eager
- * here: keeping finalize to two low-priority jobs avoids filling the render
- * queue with warm work ahead of real downloads. Server-side warm renders are
- * low priority and skipped when a real download is active/waiting.
+ * The user's saved two-copy preference when it differs from the default
+ * (original first, interleaved). Guarded so SSR or blocked storage never
+ * throws; returns null when the default is already selected.
+ */
+function preferredCombinedVariant(): WarmPdfVariant | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const storage = window.localStorage;
+    if (!storage) return null;
+    const copyFirst = storage.getItem(COPY_ORDER_STORAGE_KEY) === "copy-first";
+    const interleave: 0 | 1 = storage.getItem(INTERLEAVE_STORAGE_KEY) === "0" ? 0 : 1;
+    if (!copyFirst && interleave === 1) return null;
+    return {
+      copyTypes: copyFirst ? ["copy", "original"] : ["original", "copy"],
+      interleave,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Warm the variants a newly finalized document is most likely to be
+ * downloaded as: original, copy, and the default combined two-copy PDF
+ * ("both-original-copy-il1", the primary "2 ฉบับ รวมไฟล์เดียว" action). When
+ * the browser has a non-default copy-order/interleave preference, warm that
+ * combined variant too (at most four jobs total). Server-side warm renders
+ * are low priority and skipped/queued when a real download is active or
+ * waiting, and the client retries a skipped warm once in the background.
  */
 export function warmPdfAfterFinalize(documentId: string | null | undefined): void {
-  warmPdfVariants(documentId, [
+  if (!documentId || typeof documentId !== "string") return;
+  const variants: WarmPdfVariant[] = [
     { copyTypes: ["original"], interleave: 1 },
     { copyTypes: ["copy"], interleave: 1 },
-  ]);
+    { copyTypes: ["original", "copy"], interleave: 1 },
+  ];
+  const preferred = preferredCombinedVariant();
+  if (preferred) {
+    const preferredKey = warmVariantKey(preferred);
+    if (!variants.some((variant) => warmVariantKey(variant) === preferredKey)) {
+      variants.push(preferred);
+    }
+  }
+  warmPdfVariants(documentId, variants.slice(0, MAX_FINALIZE_VARIANTS));
 }
