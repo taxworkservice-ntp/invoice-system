@@ -112,6 +112,7 @@ export function shouldSuppressVarianceForAppendix(data: PrintableDocumentDataBas
 }
 import { isRefSummaryLine } from "./refSummary";
 import { resolveSectionSoHeader } from "./dnGroups";
+import { acceptPrintReference, getPrintReferenceId } from "./printReference";
 import { prepareClientProfileForPrint, resolveHtmlPrintTemplate } from "./printProfile";
 import { paginateLineItems } from "./pagination";
 import { estimateLineItemHeight } from "./printRowHeight";
@@ -507,10 +508,7 @@ export async function getPrintableDocumentDataBase(
   let receiptOutstanding: number | undefined;
   let receiptPaymentNumber: number | undefined;
   let receiptCumulativePaid: number | undefined;
-  const referenceId =
-    document.doc_type === "billing_note" || document.doc_type === "receipt"
-      ? undefined
-      : document.converted_from_id || document.copied_from_id || undefined;
+  const referenceId = getPrintReferenceId(document);
 
   // Independent reads start together: reference document + deal documents
   // (the receipt/billing-note path) only depend on fields on `document`.
@@ -531,12 +529,7 @@ export async function getPrintableDocumentDataBase(
     const { data: referenceData } = await referenceDocPromise;
 
     if (referenceData) {
-      const refDeal = (referenceData as Document).deal_id;
-      // Skip references that point across deals — deal-clone copies should
-      // never print a reference to the old deal's document.
-      if (!refDeal || !document.deal_id || refDeal === document.deal_id) {
-        referenceDoc = referenceData as Document;
-      }
+      referenceDoc = acceptPrintReference(document, referenceData as Document);
     }
   }
 

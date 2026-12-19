@@ -4,6 +4,7 @@ import {
   resolvePrintTemplate,
   type PrintDocumentData,
 } from "./print";
+import { acceptPrintReference } from "./printReference";
 import {
   buildDealDocumentPayload,
   buildDealLineRecords,
@@ -78,6 +79,8 @@ export interface DealDnPreviewPrintInput {
   documentId?: string | null;
   /** Existing draft row when editing — update semantics preserve unposted cols. */
   baselineDocument?: Document | null;
+  /** Resolved reference doc (copied/converted draft) for the saved-print header. */
+  referenceDoc?: Document | null;
   docNumberOverride?: string | null;
   issueDate: string;
   vatRegistered: boolean;
@@ -154,6 +157,7 @@ export function buildDealDnPreviewPrintData(
     lineItems,
     customer: input.customer,
     clientProfile: input.clientProfile,
+    referenceDoc: acceptPrintReference(document, input.referenceDoc),
     invoiceDeliveryNotes: [],
   });
   return { ...base, template: resolvePrintTemplate(base) };
@@ -234,7 +238,7 @@ export function buildQuotationDnPreviewPrintData(
     lineItems,
     customer: input.customer,
     clientProfile: input.clientProfile,
-    referenceDoc: input.quotation,
+    referenceDoc: acceptPrintReference(document, input.quotation),
     sourceDocs: [input.quotation],
     invoiceDeliveryNotes: [],
   });

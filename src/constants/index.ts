@@ -376,7 +376,9 @@ export const PRINT_SHEET_HEIGHT_MM = 297;
 // 3: Classic V2 filler guard — never add a row that pushes the sheet past A4.
 // 6: single-copy copyTypes export parser fix — invalidate cached copy renders
 // that may have been backfilled with original bytes under the copy-* key.
-export const PRINT_LAYOUT_VERSION = 6;
+// 7: Modern delivery notes follow hide/blank/full price modes — retired CSS
+// that hid price columns and totals for every mode (cached PDFs must refresh).
+export const PRINT_LAYOUT_VERSION = 7;
 
 /** The sheet's vertical padding — the printable content box is the A4 height
  * minus these. */

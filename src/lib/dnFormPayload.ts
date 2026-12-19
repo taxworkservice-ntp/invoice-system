@@ -357,9 +357,9 @@ export function buildQuotationDnDocumentPayload(input: {
 }): QuotationDnDocumentPayload {
   const tax = calculateQuotationDnTax({
     lines: input.lines,
-    vatRegistered: input.quotation.vat_registered,
-    vatRate: input.quotation.vat_rate,
-    whtRate: Number(input.quotation.wht_rate) || 0,
+    vatRegistered: input.quotation.vat_registered ?? false,
+    vatRate: input.quotation.vat_rate ?? 7,
+    whtRate: input.quotation.wht_rate ?? 0,
   });
 
   return {

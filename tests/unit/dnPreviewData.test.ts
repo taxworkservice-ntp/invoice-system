@@ -25,6 +25,8 @@ import {
   fitPrintScale,
   isBlankFormDocument,
 } from "../../src/lib/printSheets";
+import { acceptPrintReference, getPrintReferenceId } from "../../src/lib/printReference";
+import { PRINT_LAYOUT_VERSION } from "../../src/constants";
 import { PrintDocumentSheet } from "../../src/components/print/PrintDocumentSheet";
 
 function makeProfile(overrides: Partial<ClientProfile> = {}): ClientProfile {
@@ -729,6 +731,136 @@ describe("shared print sheet plan", () => {
   });
 });
 
+describe("print reference resolution (copied/converted drafts)", () => {
+  it("selects converted_from_id before copied_from_id and skips billing/receipt", () => {
+    const base = {
+      converted_from_id: null as string | null,
+      copied_from_id: null as string | null,
+    };
+    expect(
+      getPrintReferenceId({ ...base, doc_type: "delivery_note" }),
+    ).toBeNull();
+    expect(
+      getPrintReferenceId({
+        ...base,
+        doc_type: "delivery_note",
+        copied_from_id: "orig-1",
+      }),
+    ).toBe("orig-1");
+    expect(
+      getPrintReferenceId({
+        ...base,
+        doc_type: "delivery_note",
+        converted_from_id: "quote-1",
+        copied_from_id: "orig-1",
+      }),
+    ).toBe("quote-1");
+    expect(
+      getPrintReferenceId({
+        ...base,
+        doc_type: "billing_note",
+        copied_from_id: "orig-1",
+      }),
+    ).toBeNull();
+    expect(
+      getPrintReferenceId({
+        ...base,
+        doc_type: "receipt",
+        converted_from_id: "bn-1",
+      }),
+    ).toBeNull();
+  });
+
+  it("applies the same-deal guard exactly (missing deal allowed, mismatch rejected)", () => {
+    const ref = { id: "orig", deal_id: "deal-2" };
+    expect(acceptPrintReference({ deal_id: "deal-1" }, ref)).toBeUndefined();
+    expect(acceptPrintReference({ deal_id: "deal-2" }, ref)).toBe(ref);
+    expect(acceptPrintReference({ deal_id: null }, ref)).toBe(ref);
+    expect(
+      acceptPrintReference({ deal_id: "deal-1" }, { id: "orig", deal_id: null }),
+    ).toEqual({ id: "orig", deal_id: null });
+    expect(acceptPrintReference({ deal_id: "deal-1" }, null)).toBeUndefined();
+  });
+
+  it("projects the copied draft reference into the standalone preview and blocks cross-deal references", () => {
+    const copiedBaseline = {
+      ...quotationDoc({
+        doc_type: "delivery_note",
+        id: "dn-copy-draft",
+        doc_number: null,
+        copied_from_id: "dn-orig",
+        deal_id: "deal-1",
+      }),
+    } as Document;
+    const reference = quotationDoc({
+      id: "dn-orig",
+      doc_type: "delivery_note",
+      doc_number: "DN-ORIG-001",
+      status: "sent",
+      deal_id: "deal-1",
+    });
+    const sameDeal = buildDealDnPreviewPrintData(
+      baseDealInput({
+        baselineDocument: copiedBaseline,
+        documentId: "dn-copy-draft",
+        referenceDoc: reference,
+      }),
+    );
+    expect(sameDeal.document.copied_from_id).toBe("dn-orig");
+    expect(sameDeal.referenceDoc).toBe(reference);
+
+    const crossDeal = buildDealDnPreviewPrintData(
+      baseDealInput({
+        baselineDocument: copiedBaseline,
+        documentId: "dn-copy-draft",
+        referenceDoc: { ...reference, deal_id: "other-deal" },
+      }),
+    );
+    expect(crossDeal.referenceDoc).toBeUndefined();
+
+    const convertedBaseline = {
+      ...baseDealInput().baselineDocument,
+      ...quotationDoc({
+        doc_type: "delivery_note",
+        id: "dn-converted-draft",
+        doc_number: null,
+        converted_from_id: "quote-1",
+        copied_from_id: null,
+        deal_id: "deal-1",
+      }),
+    } as Document;
+    const convertedRef = quotationDoc({ id: "quote-1", deal_id: "deal-1" });
+    const converted = buildDealDnPreviewPrintData(
+      baseDealInput({
+        baselineDocument: convertedBaseline,
+        documentId: "dn-converted-draft",
+        referenceDoc: convertedRef,
+      }),
+    );
+    expect(converted.document.converted_from_id).toBe("quote-1");
+    expect(converted.referenceDoc).toBe(convertedRef);
+  });
+
+  it("keeps PRINT_LAYOUT_VERSION bumped past the CSS change (v7)", () => {
+    expect(PRINT_LAYOUT_VERSION).toBe(7);
+  });
+
+  it("aligns from-quote tax fallbacks with the form when quotation fields are absent", () => {
+    const missingRates = quotationDoc({
+      vat_registered: true,
+      vat_rate: null as unknown as number,
+      wht_rate: null as unknown as number,
+    });
+    const data = buildQuotationDnPreviewPrintData(
+      baseQuoteInput({ quotation: missingRates }),
+    );
+    // Form fallback: vat_rate ?? 7, wht_rate ?? 0.
+    expect(data.document.vat_amount).toBe(0);
+    expect(data.document.total_amount).toBe(1177);
+    expect(data.document.wht_amount).toBe(0);
+  });
+});
+
 describe("print templates consume the preview data faithfully", () => {
   function renderFirstSheet(data: ReturnType<typeof buildDealDnPreviewPrintData>) {
     const entry = buildPrintSheetPlan(data, { copyTypes: ["original"] })[0];
@@ -805,6 +937,60 @@ describe("print templates consume the preview data faithfully", () => {
     );
     expect(classicBlank).not.toContain("200.00");
     expect(classicBlank).toContain("ราคา/หน่วย");
+  });
+
+  it("renders the reference block for copied/converted standalone drafts in both templates", () => {
+    const copiedBaseline = {
+      ...quotationDoc({
+        doc_type: "delivery_note",
+        id: "dn-copy-draft",
+        doc_number: null,
+        copied_from_id: "dn-orig",
+        deal_id: "deal-1",
+      }),
+    } as Document;
+    const reference = quotationDoc({
+      id: "dn-orig",
+      doc_type: "delivery_note",
+      doc_number: "DN-ORIG-001",
+      status: "sent",
+      deal_id: "deal-1",
+    });
+    const classic = renderFirstSheet(
+      buildDealDnPreviewPrintData(
+        baseDealInput({
+          baselineDocument: copiedBaseline,
+          documentId: "dn-copy-draft",
+          referenceDoc: reference,
+        }),
+      ),
+    );
+    expect(classic).toContain("เอกสารอ้างอิง");
+    expect(classic).toContain("DN-ORIG-001");
+
+    const modern = renderFirstSheet(
+      buildDealDnPreviewPrintData(
+        baseDealInput({
+          clientProfile: makeProfile({ pdf_template: "modern" }),
+          baselineDocument: copiedBaseline,
+          documentId: "dn-copy-draft",
+          referenceDoc: reference,
+        }),
+      ),
+    );
+    expect(modern).toContain("เอกสารอ้างอิง");
+    expect(modern).toContain("DN-ORIG-001");
+
+    const crossDeal = renderFirstSheet(
+      buildDealDnPreviewPrintData(
+        baseDealInput({
+          baselineDocument: copiedBaseline,
+          documentId: "dn-copy-draft",
+          referenceDoc: { ...reference, deal_id: "other-deal" },
+        }),
+      ),
+    );
+    expect(crossDeal).not.toContain("DN-ORIG-001");
   });
 
   it("renders the draft placeholder / typed override in the document header", () => {

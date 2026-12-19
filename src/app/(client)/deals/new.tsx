@@ -71,6 +71,10 @@ import {
   calculateDealFormTax,
 } from "../../../lib/dnFormPayload";
 import { buildDealDnPreviewPrintData } from "../../../lib/dnPreviewData";
+import {
+  getPrintReferenceId,
+  loadPrintReferenceDocument,
+} from "../../../lib/printReference";
 import { DnPrintPreviewFallback } from "../../../components/documents/DnPrintPreviewFallback";
 import {
   DN_SECTION_TAG,
@@ -804,6 +808,38 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   // Loaded draft row for edit mode — the preview merges it the same way an
   // UPDATE preserves columns the form never posts (font scale, due date, …).
   const draftPreviewBaselineRef = useRef<Document | null>(null);
+  // Read-only reference document for copied/converted draft previews (only
+  // fetched while the preview is open; mirrors the saved print loader).
+  const [previewReferenceDoc, setPreviewReferenceDoc] = useState<Document | null>(null);
+  const [previewReferenceStatus, setPreviewReferenceStatus] = useState<
+    "idle" | "loading" | "ready"
+  >("idle");
+  const previewReferenceId = draftPreviewBaselineRef.current
+    ? getPrintReferenceId(draftPreviewBaselineRef.current)
+    : null;
+
+  useEffect(() => {
+    if (!dnPreviewOpen) {
+      setPreviewReferenceStatus("idle");
+      return;
+    }
+    if (!previewReferenceId) {
+      setPreviewReferenceDoc(null);
+      setPreviewReferenceStatus("ready");
+      return;
+    }
+    let cancelled = false;
+    setPreviewReferenceDoc(null);
+    setPreviewReferenceStatus("loading");
+    void loadPrintReferenceDocument(previewReferenceId).then((doc) => {
+      if (cancelled) return;
+      setPreviewReferenceDoc(doc);
+      setPreviewReferenceStatus("ready");
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [dnPreviewOpen, previewReferenceId, documentId]);
 
   const [saving, setSaving] = useState(false);
   const [showConfirmModal, setShowConfirmModal] = useState(false);
@@ -841,6 +877,9 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
     async function loadDraftInvoice() {
       setEditLoading(true);
       setError(null);
+      draftPreviewBaselineRef.current = null;
+      setPreviewReferenceDoc(null);
+      setPreviewReferenceStatus("idle");
       try {
         const [{ data: documentData, error: documentError }, { data: lineData, error: lineError }] =
           await Promise.all([
@@ -3547,35 +3586,40 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
         </div>
 
         {dnPreviewOpen && canOpenDnPreview && clientProfile && selectedCustomer && amountDisplay ? (
-          <Suspense fallback={<DnPrintPreviewFallback />}>
-            <LazyDnPrintPreviewModal
-              open
-              onClose={() => setDnPreviewOpen(false)}
-              data={buildDealDnPreviewPrintData({
-                clientProfile,
-                customer: selectedCustomer,
-                userId,
-                dealId: editingDealId,
-                documentId,
-                baselineDocument: draftPreviewBaselineRef.current,
-                docNumberOverride,
-                issueDate,
-                vatRegistered,
-                vatRate,
-                whtRate: parseFloat(whtRate),
-                documentDiscountPercent,
-                amountDisplay,
-                showFullTotals:
-                  documentId && frozenShowFullTotals.current != null
-                    ? frozenShowFullTotals.current
-                    : clientProfile.delivery_note_show_full_totals === true,
-                customerPoNumber: customerPo,
-                taskName,
-                note,
-                lines: lineItems,
-              })}
-            />
-          </Suspense>
+          !previewReferenceId || previewReferenceStatus === "ready" ? (
+            <Suspense fallback={<DnPrintPreviewFallback />}>
+              <LazyDnPrintPreviewModal
+                open
+                onClose={() => setDnPreviewOpen(false)}
+                data={buildDealDnPreviewPrintData({
+                  clientProfile,
+                  customer: selectedCustomer,
+                  userId,
+                  dealId: editingDealId,
+                  documentId,
+                  baselineDocument: draftPreviewBaselineRef.current,
+                  referenceDoc: previewReferenceDoc,
+                  docNumberOverride,
+                  issueDate,
+                  vatRegistered,
+                  vatRate,
+                  whtRate: parseFloat(whtRate),
+                  documentDiscountPercent,
+                  amountDisplay,
+                  showFullTotals:
+                    documentId && frozenShowFullTotals.current != null
+                      ? frozenShowFullTotals.current
+                      : clientProfile.delivery_note_show_full_totals === true,
+                  customerPoNumber: customerPo,
+                  taskName,
+                  note,
+                  lines: lineItems,
+                })}
+              />
+            </Suspense>
+          ) : (
+            <DnPrintPreviewFallback />
+          )
         ) : null}
 
         <Modal
