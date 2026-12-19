@@ -2,6 +2,7 @@ import { requireUser } from "../../_lib/auth.js";
 import {
   getChromiumLaunchOptions,
   getSharedChromiumBrowser,
+  recycleSharedChromiumBrowserAfterRender,
   resetSharedChromiumBrowser,
 } from "../../_lib/chromium.js";
 import { ApiError, readJsonBody, sendError, sendJson } from "../../_lib/http.js";
@@ -19,8 +20,10 @@ import {
 import { createSingleFlight, renderFlightKey } from "../../_lib/singleFlight.js";
 import {
   boundedTimeout,
+  canMaintainSharedBrowser,
   isTransientRenderError,
   raceHardDeadline,
+  retryResetDelayMs,
   shouldRetryRender,
 } from "../../_lib/renderRetry.js";
 
@@ -176,6 +179,9 @@ const RENDER_BUDGET_MS = 120_000;
 const BACKFILL_BUDGET_MS = 10_000;
 const QUEUE_MAX_PENDING = 4;
 const MIN_RETRY_REMAINING_MS = 15_000;
+// Short bounded pause after dropping a failed browser so the old Chromium
+// process has time to release memory before the single retry launches fresh.
+const RETRY_RESET_DELAY_MS = 600;
 const RENDER_TIMEOUTS = {
   // Cold executable extraction happens once per instance and is separately
   // bounded so launch retries never re-extract (launch options are memoized).
@@ -254,13 +260,22 @@ async function describeRenderPage(page) {
   }
 }
 
-function makeRenderError(error, info) {
+function makeRenderError(error, info, browser) {
   const original = error instanceof Error ? error : new Error(String(error));
   const wrapped = new Error(original.message);
   wrapped.name = original.name || "Error";
   if (original.code !== undefined) wrapped.code = original.code;
   wrapped.cause = original;
   wrapped.renderInfo = info;
+  // Keep the browser reference non-enumerable so structured logs never try to
+  // serialize it, while the retry loop can still reset only that instance.
+  if (browser) {
+    Object.defineProperty(wrapped, "renderBrowser", {
+      value: browser,
+      enumerable: false,
+      configurable: true,
+    });
+  }
   return wrapped;
 }
 
@@ -275,6 +290,7 @@ async function renderPdfAttempt({
   deadline,
 }) {
   let page;
+  let browser;
   let stage = "launch";
   const startedAt = Date.now();
   const timings = { extract: 0, launch: 0, goto: 0, selector: 0, assets: 0, pdf: 0 };
@@ -300,7 +316,7 @@ async function renderPdfAttempt({
     );
     timings.extract = Date.now() - extractStart;
     const launchTimeout = stageTimeout(stage, RENDER_TIMEOUTS.launchMs, deadline);
-    const browser = await withTimeout(
+    browser = await withTimeout(
       getSharedChromiumBrowser(),
       launchTimeout,
       "Chromium launch timed out",
@@ -465,7 +481,7 @@ async function renderPdfAttempt({
       `PDF generation exceeded ${pdfTimeout}ms`,
     );
     timings.pdf = Date.now() - pdfStart;
-    return { buffer, timings, pageErrors, consoleErrors, stage, attempt };
+    return { buffer, timings, pageErrors, consoleErrors, stage, attempt, browser };
   } catch (error) {
     const pageState = page
       ? await withTimeout(
@@ -483,7 +499,7 @@ async function renderPdfAttempt({
       elapsed: Date.now() - startedAt,
       attempt,
     };
-    throw makeRenderError(error, info);
+    throw makeRenderError(error, info, browser);
   } finally {
     if (page) {
       try {
@@ -494,8 +510,11 @@ async function renderPdfAttempt({
         );
       } catch {
         // A page that cannot close may have wedged the single-process browser:
-        // drop the shared browser so the next render starts clean.
-        await resetSharedChromiumBrowser().catch(() => undefined);
+        // drop the shared browser so the next render starts clean (bounded
+        // identity/deadline guard keeps late continuations off newer browsers).
+        if (canMaintainSharedBrowser(deadline)) {
+          await resetSharedChromiumBrowser(browser).catch(() => undefined);
+        }
       }
     }
   }
@@ -525,6 +544,16 @@ async function renderPdfWithRetry(params, { deadline }) {
           consoleErrors: result.consoleErrors.length,
         }),
       );
+      // Proactively recycle the shared browser after a bounded number of
+      // successful renders so memory/processes never accumulate indefinitely.
+      // Detach the close from the response path so it can never push a
+      // near-deadline render past the hard deadline; skip it entirely when the
+      // render already finished late (reset/recycle must not touch a newer
+      // shared browser). The recycle clears the memo synchronously before it
+      // awaits the old browser's close.
+      if (canMaintainSharedBrowser(deadline)) {
+        void recycleSharedChromiumBrowserAfterRender(result.browser).catch(() => undefined);
+      }
       return { buffer: result.buffer, attempt };
     } catch (error) {
       lastError = error;
@@ -555,16 +584,27 @@ async function renderPdfWithRetry(params, { deadline }) {
       if (!willRetry) break;
       attempt += 1;
       // A fresh browser/page for the retry: ERR_INSUFFICIENT_RESOURCES and
-      // disconnected/crashed browsers are instance-level failures.
-      await resetSharedChromiumBrowser();
+      // disconnected/crashed browsers are instance-level failures. Pause
+      // briefly (bounded by the deadline) so the old process releases memory.
+      // Only the failed attempt's browser can be reset here.
+      if (canMaintainSharedBrowser(deadline)) {
+        await resetSharedChromiumBrowser(error?.renderBrowser).catch(() => undefined);
+      }
+      const retryDelayMs = retryResetDelayMs(deadline, Date.now(), RETRY_RESET_DELAY_MS);
+      if (retryDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+      }
     }
   }
 
   // A transient failure (or a launch timeout) leaves the browser suspect:
   // drop it so the next request starts from a clean instance.
   const failedInfo = lastError?.renderInfo || {};
-  if (isTransientRenderError(lastError) || failedInfo.stage === "launch") {
-    await resetSharedChromiumBrowser().catch(() => undefined);
+  if (
+    canMaintainSharedBrowser(deadline) &&
+    (isTransientRenderError(lastError) || failedInfo.stage === "launch")
+  ) {
+    await resetSharedChromiumBrowser(lastError?.renderBrowser).catch(() => undefined);
   }
 
   const info = lastError?.renderInfo || {};

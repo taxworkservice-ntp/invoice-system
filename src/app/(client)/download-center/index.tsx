@@ -17,7 +17,14 @@ import { Modal } from "../../../components/ui/Modal";
 import { buildCompanyDataWorkbook } from "../../../lib/companyDataXlsx";
 import { downloadBlob, datedFilename } from "../../../lib/download/download";
 import { buildZipBlob, safeZipSegment } from "../../../lib/download/zip";
-import { fetchDocumentPdfs } from "../../../lib/download/pdfBatch";
+import { fetchDocumentPdfs, type PdfCopyType } from "../../../lib/download/pdfBatch";
+import {
+  DOWNLOAD_COPY_OPTIONS,
+  canMergeSelection,
+  copySelectionLabel,
+  copyTypesForSelection,
+  type DownloadCopySelection,
+} from "../../../lib/download/copySelection";
 import { documentsCsvBlob, stockValuationCsvBlob } from "../../../lib/download/csvReports";
 import { logDownload } from "../../../lib/download/audit";
 import { useDownloadJob } from "../../../hooks/useDownloadJob";
@@ -36,7 +43,7 @@ import type {
   StockMovement,
 } from "../../../types";
 
-type CopyType = "original" | "both";
+type CopyType = DownloadCopySelection;
 
 type RangeMode = "thisMonth" | "prevMonth" | "thisQuarter" | "ytd" | "all" | "custom";
 type StatusFilter = "active" | "all" | "sent" | "paid" | "overdue";
@@ -48,6 +55,14 @@ interface BuilderDoc {
   issue_date: string | null;
   /** Customer code/name feed the export filename (code first, name fallback). */
   customer?: { code?: string | null; name?: string | null } | null;
+}
+
+/** Selection/format state snapshotted per job so retry repeats the same output. */
+interface DocumentsJobOptions {
+  copyType: CopyType;
+  copyTypes: PdfCopyType[];
+  mergePdf: boolean;
+  zipGrouping: boolean;
 }
 
 type ConfirmAction =
@@ -188,6 +203,7 @@ export default function DownloadCenterPage() {
   const lastDocsJobRef = useRef<{
     docs: BuilderDoc[];
     meta: { kind: string; params: Record<string, unknown>; artifactLabel: string };
+    options: DocumentsJobOptions;
   } | null>(null);
 
   const [copyType, setCopyType] = useState<CopyType>("original");
@@ -379,15 +395,28 @@ export default function DownloadCenterPage() {
   }, [userId, applyBuilderFilters]);
 
   // --- document job engine ---
+  const currentDocumentsJobOptions = (): DocumentsJobOptions => ({
+    copyType,
+    copyTypes: copyTypesForSelection(copyType),
+    mergePdf,
+    zipGrouping,
+  });
+
   const runDocumentsJob = async (
     docs: BuilderDoc[],
     meta: { kind: string; params: Record<string, unknown>; artifactLabel: string },
+    options?: DocumentsJobOptions,
   ) => {
     if (!userId || !clientProfile) return;
-    const copyTypes: Array<"original" | "copy"> =
-      copyType === "both" ? ["original", "copy"] : ["original"];
+    const jobOptions = options ?? currentDocumentsJobOptions();
+    const {
+      copyType: jobCopyType,
+      copyTypes,
+      mergePdf: jobMergePdf,
+      zipGrouping: jobZipGrouping,
+    } = jobOptions;
     const docTypeById = new Map(docs.map((d) => [d.id, d.doc_type]));
-    lastDocsJobRef.current = { docs, meta };
+    lastDocsJobRef.current = { docs, meta, options: jobOptions };
     await docsJob.run(async ({ signal, onProgress }) => {
       const results = await fetchDocumentPdfs(docs, {
         copyTypes,
@@ -397,7 +426,7 @@ export default function DownloadCenterPage() {
       if (signal.aborted) throw new DOMException("Aborted", "AbortError");
       const ok = results.filter((r) => r.ok && r.blob);
       const failed = results.filter((r) => !r.ok);
-      const canMerge = mergePdf && copyTypes.length === 1;
+      const canMerge = jobMergePdf && canMergeSelection(jobCopyType);
 
       let artifact = "";
       let format = "pdf_zip";
@@ -409,7 +438,7 @@ export default function DownloadCenterPage() {
         format = "pdf";
       } else if (ok.length > 0) {
         const entries = ok.map((r) => ({
-          path: zipGrouping
+          path: jobZipGrouping
             ? `${safeZipSegment(docTypeLabel(docTypeById.get(r.id)))}/${r.filename}`
             : r.filename,
           blob: r.blob as Blob,
@@ -425,8 +454,8 @@ export default function DownloadCenterPage() {
         format,
         params: {
           ...meta.params,
-          copyType,
-          grouping: zipGrouping,
+          copyType: jobCopyType,
+          grouping: jobZipGrouping,
           merge: canMerge,
           artifactLabel: meta.artifactLabel,
         },
@@ -455,7 +484,7 @@ export default function DownloadCenterPage() {
     );
     const retryDocs = last.docs.filter((doc) => failedIds.has(doc.id));
     if (retryDocs.length === 0) return;
-    void runDocumentsJob(retryDocs, last.meta);
+    void runDocumentsJob(retryDocs, last.meta, last.options);
   };
 
   const handlePresetDownload = async (presetKey: string) => {
@@ -896,21 +925,17 @@ export default function DownloadCenterPage() {
 
             <div>
               <div className="mb-2 text-label font-semibold text-ink-500">รูปแบบสำเนา</div>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => setCopyType("original")}
-                  className={chipClass(copyType === "original")}
-                >
-                  ต้นฉบับ
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCopyType("both")}
-                  className={chipClass(copyType === "both")}
-                >
-                  ต้นฉบับ + สำเนา
-                </button>
+              <div className="flex flex-wrap gap-2">
+                {DOWNLOAD_COPY_OPTIONS.map((option) => (
+                  <button
+                    key={option.key}
+                    type="button"
+                    onClick={() => setCopyType(option.key)}
+                    className={chipClass(copyType === option.key)}
+                  >
+                    {option.label}
+                  </button>
+                ))}
               </div>
             </div>
 
@@ -921,7 +946,7 @@ export default function DownloadCenterPage() {
                 className="flex-1"
               >
                 <Download className="mr-2 h-4 w-4" />
-                {mergePdf && copyType === "original"
+                {mergePdf && copyType !== "both"
                   ? "รวมเป็น PDF ไฟล์เดียว"
                   : "ดาวน์โหลดเป็น ZIP"}
                 {builderCount != null ? ` (${builderCount})` : ""}
@@ -1146,7 +1171,7 @@ export default function DownloadCenterPage() {
               </div>
               <div className="flex justify-between">
                 <span className="text-ink-500">รูปแบบ:</span>
-                <span>{copyType === "original" ? "ต้นฉบับ" : "ต้นฉบับ + สำเนา"}</span>
+                <span>{copySelectionLabel(copyType)}</span>
               </div>
             </div>
           </div>
@@ -1177,12 +1202,12 @@ export default function DownloadCenterPage() {
               <div className="flex justify-between">
                 <span className="text-ink-500">รูปแบบ:</span>
                 <span>
-                  {mergePdf && copyType === "original"
+                  {mergePdf && copyType !== "both"
                     ? "รวมเป็น PDF ไฟล์เดียว"
                     : zipGrouping
                       ? "ZIP (แยกโฟลเดอร์)"
                       : "ZIP"}
-                  {copyType === "both" ? " · ต้นฉบับ + สำเนา" : ""}
+                  {copyType !== "original" ? ` · ${copySelectionLabel(copyType)}` : ""}
                 </span>
               </div>
             </div>

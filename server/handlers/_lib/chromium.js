@@ -187,8 +187,14 @@ export async function launchChromium() {
 
 // --- shared warm browser (PDF renders) -----------------------------------
 
+// A warm browser on a long-lived serverless instance can accumulate renderer
+// memory/processes across renders; recycle it after a bounded number of
+// successful renders so the next render starts from a fresh Chromium.
+export const MAX_SHARED_BROWSER_RENDERS = 10;
+
 let sharedBrowserPromise = null;
 let sharedBrowser = null;
+let sharedBrowserRenderCount = 0;
 let exitHookInstalled = false;
 
 function ensureExitHook() {
@@ -218,7 +224,10 @@ function startSharedBrowser() {
     ensureExitHook();
     browser.on("disconnected", () => {
       if (sharedBrowserPromise === promise) sharedBrowserPromise = null;
-      if (sharedBrowser === browser) sharedBrowser = null;
+      if (sharedBrowser === browser) {
+        sharedBrowser = null;
+        sharedBrowserRenderCount = 0;
+      }
     });
     return browser;
   })();
@@ -230,6 +239,7 @@ function startSharedBrowser() {
       // orphan so no browser instance leaks.
       if (sharedBrowserPromise === promise) {
         sharedBrowser = browser;
+        sharedBrowserRenderCount = 0;
       } else {
         browser.close().catch(() => undefined);
       }
@@ -271,14 +281,20 @@ export async function getSharedChromiumBrowser() {
  * bounded wait so a hung close cannot wedge the caller. Any launch that was
  * still in flight when reset ran closes itself when it eventually resolves.
  *
+ * When `expectedBrowser` is given, the reset only runs while that exact
+ * browser is still the shared instance — a late continuation from an
+ * abandoned request can never reset a newer browser. Returns whether it acted.
+ *
  * Launch options (`launchOptionsPromise`) deliberately survive: a reset must
  * not re-extract the Chromium binary.
  */
-export async function resetSharedChromiumBrowser() {
+export async function resetSharedChromiumBrowser(expectedBrowser) {
+  if (expectedBrowser !== undefined && sharedBrowser !== expectedBrowser) return false;
   const pending = sharedBrowserPromise;
   const known = sharedBrowser;
   sharedBrowserPromise = null;
   sharedBrowser = null;
+  sharedBrowserRenderCount = 0;
 
   let browser = known;
   if (!browser && pending) {
@@ -294,6 +310,32 @@ export async function resetSharedChromiumBrowser() {
       // ignore — best effort; a timed-out close cannot be awaited further
     }
   }
+  return true;
+}
+
+/**
+ * Count a completed render and recycle the shared browser once it reaches its
+ * render budget. The memo is cleared by resetSharedChromiumBrowser so the next
+ * render launches a fresh browser. Returns true when a recycle happened.
+ *
+ * `expectedBrowser` ties the credit/reset to the browser that rendered this
+ * document: if the shared browser has already been replaced (hard-deadline
+ * reset), the late credit is ignored and the newer browser is untouched.
+ */
+export async function recycleSharedChromiumBrowserAfterRender(
+  expectedBrowser,
+  limit = MAX_SHARED_BROWSER_RENDERS,
+) {
+  if (expectedBrowser !== undefined && sharedBrowser !== expectedBrowser) return false;
+  if (!Number.isFinite(limit) || limit < 1) return false;
+  sharedBrowserRenderCount += 1;
+  if (sharedBrowserRenderCount < limit) return false;
+  console.log(
+    "[chromium] recycling shared browser",
+    JSON.stringify({ renders: sharedBrowserRenderCount, limit }),
+  );
+  await resetSharedChromiumBrowser(expectedBrowser);
+  return true;
 }
 
 export async function closeSharedChromiumBrowser() {

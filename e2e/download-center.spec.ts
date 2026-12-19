@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { readFile } from "node:fs/promises";
 import { PDFDocument } from "pdf-lib";
 import { admin } from "./helpers/env";
 import {
@@ -19,12 +20,23 @@ function confirmModal(page: Page) {
   });
 }
 
-async function stubPdfRoute(page: Page) {
+async function stubPdfRoute(
+  page: Page,
+  onRequest?: (payload: Record<string, unknown>) => void,
+) {
   // The PDF API is a separate dev server; serve a real (parseable) PDF so the
   // flow — including pdf-lib merge — runs without it.
-  await page.route("**/api/documents/**", (route) =>
-    route.fulfill({ status: 200, contentType: "application/pdf", body: VALID_PDF }),
-  );
+  await page.route("**/api/documents/**", async (route) => {
+    const request = route.request();
+    if (request.method() === "POST" && onRequest) {
+      try {
+        onRequest(JSON.parse(request.postData() || "{}") as Record<string, unknown>);
+      } catch {
+        // ignore non-JSON bodies from unrelated requests in the stub
+      }
+    }
+    await route.fulfill({ status: 200, contentType: "application/pdf", body: VALID_PDF });
+  });
 }
 
 async function selectBuilderType(page: Page, docType: string) {
@@ -143,6 +155,75 @@ test.describe.serial("download center", () => {
     await selectBuilderType(page, "receipt");
     await page.getByLabel(/รวมเป็น PDF ไฟล์เดียว/).check();
     await confirmDownload(page, /รวมเป็น PDF ไฟล์เดียว/, "pdf");
+  });
+
+  test("builder downloads a copy zip, requests copyTypes=copy, and names entries สำเนา", async ({
+    page,
+  }) => {
+    const pdfRequests: Array<Record<string, unknown>> = [];
+    await stubPdfRoute(page, (payload) => pdfRequests.push(payload));
+    await page.goto("/download-center");
+    await selectBuilderType(page, "receipt");
+    await page.getByRole("button", { name: "สำเนา", exact: true }).click();
+    await expect(page.getByLabel(/รวมเป็น PDF ไฟล์เดียว/)).toBeEnabled();
+    const [download] = await Promise.all([
+      page.waitForEvent("download"),
+      (async () => {
+        await page.getByRole("button", { name: /ดาวน์โหลดเป็น ZIP/ }).click();
+        const confirm = confirmModal(page);
+        await expect(confirm).toBeVisible();
+        await expect(confirm.getByText(/สำเนา/).first()).toBeVisible();
+        await confirm.getByRole("button", { name: "ยืนยันดาวน์โหลด" }).click();
+      })(),
+    ]);
+    expect(download.suggestedFilename()).toMatch(/\.zip$/);
+    expect(pdfRequests.length).toBeGreaterThan(0);
+    for (const payload of pdfRequests) {
+      expect(payload.copyTypes).toEqual(["copy"]);
+    }
+    const zipPath = await download.path();
+    expect(zipPath).toBeTruthy();
+    const { default: JSZip } = await import("jszip");
+    const zip = await JSZip.loadAsync(await readFile(zipPath as string));
+    const entries = Object.values(zip.files)
+      .filter((entry) => !entry.dir)
+      .map((entry) => entry.name);
+    expect(entries.length).toBeGreaterThan(0);
+    for (const entry of entries) {
+      expect(entry).toMatch(/_สำเนา\.pdf$/);
+    }
+  });
+
+  test("merge option follows copy selection and both confirm summary shows both copies", async ({
+    page,
+  }) => {
+    await page.goto("/download-center");
+    await selectBuilderType(page, "receipt");
+    const merge = page.getByLabel(/รวมเป็น PDF ไฟล์เดียว/);
+    await expect(merge).toBeEnabled();
+    await page.getByRole("button", { name: "สำเนา", exact: true }).click();
+    await expect(merge).toBeEnabled();
+
+    const buildButton = page.getByRole("button", { name: /ดาวน์โหลดเป็น ZIP/ });
+    await expect(buildButton).toBeEnabled({ timeout: 15_000 });
+    await buildButton.click();
+    let confirm = confirmModal(page);
+    await expect(confirm).toBeVisible();
+    await expect(confirm.getByText(/สำเนา/).first()).toBeVisible();
+    await confirm.getByRole("button", { name: "ยกเลิก" }).click();
+    await expect(confirm).toBeHidden();
+
+    await page.getByRole("button", { name: "ต้นฉบับ + สำเนา", exact: true }).click();
+    await expect(merge).toBeDisabled();
+    await buildButton.click();
+    confirm = confirmModal(page);
+    await expect(confirm).toBeVisible();
+    await expect(confirm.getByText(/ต้นฉบับ \+ สำเนา/).first()).toBeVisible();
+    await confirm.getByRole("button", { name: "ยกเลิก" }).click();
+    await expect(confirm).toBeHidden();
+
+    await page.getByRole("button", { name: "ต้นฉบับ", exact: true }).click();
+    await expect(merge).toBeEnabled();
   });
 
   test("financial report CSV exports lazily", async ({ page }) => {

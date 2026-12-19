@@ -27,22 +27,36 @@ export interface PdfBatchResult {
 
 export interface PdfBatchOptions {
   copyTypes?: PdfCopyType[];
-  /** Parallel server renders. Kept low so a big batch doesn't stampede the API. */
+  /**
+   * Parallel server renders. Defaults to 1 (sequential) so one browser tab
+   * never triggers multiple concurrent serverless Chromium renders; callers can
+   * still opt into more parallelism explicitly.
+   */
   concurrency?: number;
   signal?: AbortSignal;
   onProgress?: (completed: number, total: number) => void;
 }
 
-// Server-side PDF renders are cold-start heavy; a transient 5xx (or a network
-// blip / request timeout) is worth one retry before reporting the file as
-// failed.
-const PDF_RETRY_ATTEMPTS = 2;
+// Server-side PDF renders are cold-start heavy and a warm serverless Chromium
+// can be momentarily short on memory. A transient 5xx (or a network blip /
+// request timeout) is worth two spaced retries before reporting the file as
+// failed: 3 total attempts with 1.5s then 3s backoff.
+const PDF_RETRY_ATTEMPTS = 3;
 const PDF_RETRY_DELAY_MS = 1500;
 
 function isRetryablePdfError(error: unknown): boolean {
   if (isTimeoutError(error)) return true;
-  if (!(error instanceof ApiRequestError)) return false;
-  return error.status === 408 || error.status === 429 || error.status >= 500;
+  if (error instanceof ApiRequestError) {
+    return error.status === 408 || error.status === 429 || error.status >= 500;
+  }
+  // fetch() network failures surface as TypeError ("Failed to fetch" /
+  // "NetworkError when attempting to fetch resource") rather than an HTTP
+  // status; those are worth retrying too. A non-network TypeError (programming
+  // or malformed-response error) is not retried.
+  if (!(error instanceof Error)) return false;
+  return /failed to fetch|network\s*error|network request failed|load failed|fetch failed/i.test(
+    error.message,
+  );
 }
 
 function delay(ms: number, signal?: AbortSignal): Promise<void> {
@@ -110,7 +124,7 @@ export async function fetchDocumentPdfs(
   sources: readonly PdfSource[],
   options: PdfBatchOptions = {},
 ): Promise<PdfBatchResult[]> {
-  const { copyTypes = ["original"], concurrency = 2, signal, onProgress } = options;
+  const { copyTypes = ["original"], concurrency = 1, signal, onProgress } = options;
   const total = sources.length;
   const results: PdfBatchResult[] = new Array(total);
   // "Both copies in one render" is a distinct output, so its name says so —

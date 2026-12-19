@@ -30,6 +30,7 @@ import {
 import { useToast } from "../../../hooks/useToast";
 import { PRINT_LAYOUT_VERSION, PRINT_SHEET_HEIGHT_PX } from "../../../constants";
 import { useWorkspaceFeatures } from "../../../hooks/useAuth";
+import { parseCopyTypesParam } from "../../../lib/printExportRoute";
 
 type CopyOrder = "original-first" | "copy-first";
 
@@ -129,11 +130,7 @@ export default function DocumentPrintPreviewPage() {
   );
   const blankForm = data?.document.is_blank_form === true;
   const exportMode = searchParams.get("export") === "pdf";
-  const exportCopyTypes = searchParams.get("copyTypes") === "copy,original"
-    ? ["copy", "original"] as CopyType[]
-    : searchParams.get("copyTypes") === "original,copy"
-      ? ["original", "copy"] as CopyType[]
-      : [searchParams.get("copyType") === "copy" ? "copy" : "original"] as CopyType[];
+  const exportCopyTypes = parseCopyTypesParam(searchParams) as CopyType[];
   // โหมดอ้างอิง (ref mode — one printed line per delivery note) is chosen when
   // the invoice is created, on the create form, and saved into its lines: a
   // summary invoice cannot be expanded back into item detail, so it must not be

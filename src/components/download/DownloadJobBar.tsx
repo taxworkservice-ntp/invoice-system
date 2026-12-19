@@ -54,14 +54,21 @@ export function DownloadJobBar({ state, onCancel, onRetry, onDismiss }: Download
                 : `ดาวน์โหลด ${state.result.succeeded} ไฟล์เรียบร้อย`
               : "ดาวน์โหลดเรียบร้อย"}
             {state.result?.failures && state.result.failures.length > 0 && (
-              <ul className="mt-1 list-inside list-disc text-label text-warning-text">
-                {state.result.failures.slice(0, 5).map((failure, index) => (
-                  <li key={`${failure.label}-${index}`}>
-                    {failure.label}
-                    {failure.error ? ` — ${failure.error}` : ""}
-                  </li>
-                ))}
-              </ul>
+              <>
+                <ul className="mt-1 list-inside list-disc text-label text-warning-text">
+                  {state.result.failures.slice(0, 5).map((failure, index) => (
+                    <li key={`${failure.label}-${index}`}>
+                      {failure.label}
+                      {failure.error ? ` — ${failure.error}` : ""}
+                    </li>
+                  ))}
+                </ul>
+                {onRetry && (
+                  <div className="mt-1 text-label text-ink-400">
+                    กดปุ่มลองใหม่เพื่อสร้างเฉพาะไฟล์ที่ล้มเหลวอีกครั้ง
+                  </div>
+                )}
+              </>
             )}
           </div>
           <div className="flex shrink-0 items-center gap-1">

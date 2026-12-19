@@ -1,4 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+const chromiumLaunch = vi.hoisted(() => vi.fn());
+vi.mock("playwright-core", () => ({
+  default: { chromium: { launch: chromiumLaunch } },
+}));
+
 import {
   createSerialQueue,
   RenderDeadlineError,
@@ -8,14 +14,22 @@ import {
 import { createSingleFlight, renderFlightKey } from "../../server/handlers/_lib/singleFlight.js";
 import {
   boundedTimeout,
+  canMaintainSharedBrowser,
   isTransientRenderError,
   raceHardDeadline,
   remainingMs,
   RenderHardDeadlineError,
+  retryResetDelayMs,
   shouldRetryRender,
 } from "../../server/handlers/_lib/renderRetry.js";
-import { mergeChromiumArgs } from "../../server/handlers/_lib/chromium.js";
-import { parsePrintExportTarget } from "../../src/lib/printExportRoute";
+import {
+  MAX_SHARED_BROWSER_RENDERS,
+  getSharedChromiumBrowser,
+  mergeChromiumArgs,
+  recycleSharedChromiumBrowserAfterRender,
+  resetSharedChromiumBrowser,
+} from "../../server/handlers/_lib/chromium.js";
+import { parseCopyTypesParam, parsePrintExportTarget } from "../../src/lib/printExportRoute";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -283,6 +297,78 @@ describe("render retry + deadlines", () => {
     );
   });
 
+  it("classifies transient console/page errors from renderInfo even with a generic error message", () => {
+    const consoleFailure = Object.assign(new Error("page.waitForSelector timed out"), {
+      renderInfo: {
+        consoleErrors: ["Failed to load resource: net::ERR_INSUFFICIENT_RESOURCES"],
+        pageErrors: [],
+      },
+    });
+    expect(isTransientRenderError(consoleFailure)).toBe(true);
+
+    const pageFailure = Object.assign(new Error("Protocol error"), {
+      renderInfo: {
+        consoleErrors: [],
+        pageErrors: ["Target crashed"],
+      },
+    });
+    expect(isTransientRenderError(pageFailure)).toBe(true);
+
+    const contentFailure = Object.assign(new Error("page.waitForSelector timed out"), {
+      renderInfo: {
+        consoleErrors: ["Uncaught TypeError: cannot read properties of undefined"],
+        pageErrors: [],
+      },
+    });
+    expect(isTransientRenderError(contentFailure)).toBe(false);
+
+    const queueFailure = Object.assign(new Error("busy"), {
+      code: "RENDER_QUEUE_SATURATED",
+      renderInfo: { consoleErrors: ["net::ERR_INSUFFICIENT_RESOURCES"] },
+    });
+    expect(isTransientRenderError(queueFailure)).toBe(false);
+  });
+
+  it("classifies the production selector failure from console errors", () => {
+    const productionFailure = Object.assign(
+      new Error("page.waitForSelector: Target page, context or browser has been closed"),
+      {
+        renderInfo: {
+          stage: "selector",
+          elapsed: 1855,
+          consoleErrors: ["Failed to load resource: net::ERR_INSUFFICIENT_RESOURCES"],
+          pageErrors: [],
+        },
+      },
+    );
+    expect(isTransientRenderError(productionFailure)).toBe(true);
+    expect(
+      shouldRetryRender({
+        error: productionFailure,
+        attempt: 0,
+        deadline: 100_000,
+        now: 50_000,
+        minRemainingMs: 15_000,
+      }),
+    ).toBe(true);
+  });
+
+  it("caps the post-reset retry pause by the remaining deadline", () => {
+    expect(retryResetDelayMs(100_000, 50_000)).toBe(600);
+    expect(retryResetDelayMs(50_300, 50_000)).toBe(300);
+    expect(retryResetDelayMs(50_000, 50_000)).toBe(0);
+    expect(retryResetDelayMs(49_000, 50_000)).toBe(0);
+    expect(retryResetDelayMs(Infinity, 0, 500)).toBe(500);
+  });
+
+  it("allows shared-browser maintenance only before the render deadline", () => {
+    expect(canMaintainSharedBrowser(100_000, 50_000)).toBe(true);
+    expect(canMaintainSharedBrowser(100_000, 100_000)).toBe(false);
+    expect(canMaintainSharedBrowser(100_000, 100_001)).toBe(false);
+    expect(canMaintainSharedBrowser(Infinity, 50_000)).toBe(true);
+    expect(canMaintainSharedBrowser(undefined, 50_000)).toBe(true);
+  });
+
   it("retries once only when transient and enough time remains", () => {
     const transient = new Error("net::ERR_INSUFFICIENT_RESOURCES");
     expect(
@@ -356,6 +442,95 @@ describe("render retry + deadlines", () => {
   });
 });
 
+describe("shared browser recycling", () => {
+  it("recycles the shared browser after the render budget and launches a fresh one", async () => {
+    const previousExecutable = process.env.CHROME_EXECUTABLE_PATH;
+    process.env.CHROME_EXECUTABLE_PATH = "C:/fake/chrome.exe";
+    const browsers: Array<{ close: ReturnType<typeof vi.fn>; isConnected: () => boolean }> = [];
+    chromiumLaunch.mockImplementation(async () => {
+      let connected = true;
+      const browser = {
+        isConnected: () => connected,
+        on: vi.fn(),
+        close: vi.fn(async () => {
+          connected = false;
+        }),
+      };
+      browsers.push(browser);
+      return browser;
+    });
+
+    try {
+      await resetSharedChromiumBrowser();
+      const first = await getSharedChromiumBrowser();
+      expect(chromiumLaunch).toHaveBeenCalledTimes(1);
+      expect(MAX_SHARED_BROWSER_RENDERS).toBeGreaterThanOrEqual(8);
+      expect(MAX_SHARED_BROWSER_RENDERS).toBeLessThanOrEqual(12);
+
+      for (let i = 0; i < MAX_SHARED_BROWSER_RENDERS - 1; i++) {
+        await expect(recycleSharedChromiumBrowserAfterRender(first)).resolves.toBe(false);
+      }
+      expect(browsers[0].close).not.toHaveBeenCalled();
+      await expect(recycleSharedChromiumBrowserAfterRender(first)).resolves.toBe(true);
+      expect(browsers[0].close).toHaveBeenCalledTimes(1);
+
+      const second = await getSharedChromiumBrowser();
+      expect(second).not.toBe(first);
+      expect(chromiumLaunch).toHaveBeenCalledTimes(2);
+      await resetSharedChromiumBrowser();
+      expect(browsers[1].close).toHaveBeenCalledTimes(1);
+    } finally {
+      await resetSharedChromiumBrowser().catch(() => undefined);
+      if (previousExecutable === undefined) delete process.env.CHROME_EXECUTABLE_PATH;
+      else process.env.CHROME_EXECUTABLE_PATH = previousExecutable;
+    }
+  });
+
+  it("ignores stale late recycle/reset calls after the shared browser was replaced", async () => {
+    const previousExecutable = process.env.CHROME_EXECUTABLE_PATH;
+    process.env.CHROME_EXECUTABLE_PATH = "C:/fake/chrome.exe";
+    chromiumLaunch.mockReset();
+    const browsers: Array<{ close: ReturnType<typeof vi.fn>; isConnected: () => boolean }> = [];
+    chromiumLaunch.mockImplementation(async () => {
+      let connected = true;
+      const browser = {
+        isConnected: () => connected,
+        on: vi.fn(),
+        close: vi.fn(async () => {
+          connected = false;
+        }),
+      };
+      browsers.push(browser);
+      return browser;
+    });
+
+    try {
+      await resetSharedChromiumBrowser();
+      const first = await getSharedChromiumBrowser();
+      await expect(resetSharedChromiumBrowser()).resolves.toBe(true);
+      const second = await getSharedChromiumBrowser();
+      expect(second).not.toBe(first);
+      expect(chromiumLaunch).toHaveBeenCalledTimes(2);
+      expect(browsers[1].close).not.toHaveBeenCalled();
+
+      // A late continuation from the old render cannot recycle or reset the
+      // newer browser, and its stale credits do not count toward the new cap.
+      for (let i = 0; i < MAX_SHARED_BROWSER_RENDERS + 2; i++) {
+        await expect(recycleSharedChromiumBrowserAfterRender(first)).resolves.toBe(false);
+      }
+      await expect(resetSharedChromiumBrowser(first)).resolves.toBe(false);
+      expect(browsers[1].close).not.toHaveBeenCalled();
+      expect(await getSharedChromiumBrowser()).toBe(second);
+      await expect(recycleSharedChromiumBrowserAfterRender(second)).resolves.toBe(false);
+      expect(browsers[1].close).not.toHaveBeenCalled();
+    } finally {
+      await resetSharedChromiumBrowser().catch(() => undefined);
+      if (previousExecutable === undefined) delete process.env.CHROME_EXECUTABLE_PATH;
+      else process.env.CHROME_EXECUTABLE_PATH = previousExecutable;
+    }
+  });
+});
+
 describe("print export route detection", () => {
   it("matches the export route and parses copy types + interleave", () => {
     expect(
@@ -372,6 +547,55 @@ describe("print export route detection", () => {
       copyTypes: ["copy"],
       interleave: true,
     });
+  });
+
+  it("parses single copyTypes values instead of falling back to original", () => {
+    expect(
+      parsePrintExportTarget("/documents/doc-1/print", "?export=pdf&copyTypes=copy"),
+    ).toEqual({
+      documentId: "doc-1",
+      copyTypes: ["copy"],
+      interleave: true,
+    });
+    expect(
+      parsePrintExportTarget("/documents/doc-1/print", "?export=pdf&copyTypes=original"),
+    ).toEqual({
+      documentId: "doc-1",
+      copyTypes: ["original"],
+      interleave: true,
+    });
+    expect(
+      parsePrintExportTarget(
+        "/documents/doc-1/print",
+        "?export=pdf&copyTypes=garbage&copyType=copy",
+      ),
+    ).toEqual({
+      documentId: "doc-1",
+      copyTypes: ["copy"],
+      interleave: true,
+    });
+    expect(parseCopyTypesParam(new URLSearchParams("copyTypes=copy"))).toEqual(["copy"]);
+    expect(parseCopyTypesParam(new URLSearchParams("copyTypes=original"))).toEqual(["original"]);
+    expect(parseCopyTypesParam(new URLSearchParams("copyTypes=copy,original"))).toEqual([
+      "copy",
+      "original",
+    ]);
+    expect(parseCopyTypesParam(new URLSearchParams("copyTypes=original,copy"))).toEqual([
+      "original",
+      "copy",
+    ]);
+    expect(parseCopyTypesParam(new URLSearchParams("copyType=copy"))).toEqual(["copy"]);
+    expect(parseCopyTypesParam(new URLSearchParams(""))).toEqual(["original"]);
+  });
+
+  it("round-trips server render payload copyTypes through the export URL parser", () => {
+    for (const copyTypes of [["original"], ["copy"], ["original", "copy"], ["copy", "original"]]) {
+      const params = new URLSearchParams({ export: "pdf" });
+      params.set("copyTypes", copyTypes.join(","));
+      params.set("interleave", "1");
+      const target = parsePrintExportTarget("/documents/doc-1/print", `?${params.toString()}`);
+      expect(target).toEqual({ documentId: "doc-1", copyTypes, interleave: true });
+    }
   });
 
   it("ignores normal preview pages and unrelated routes", () => {
