@@ -99,6 +99,10 @@ import {
 import { DnSectionCard } from "../../../components/documents/DnSectionCard";
 import { DnSectionHeadingModal } from "../../../components/documents/DnSectionHeadingModal";
 import { normalizeDnSectionHeading } from "../../../lib/dnSectionHeading";
+import {
+  isClassicV2Template,
+  shouldShowDnReferenceField,
+} from "../../../lib/dnTemplateFields";
 import { CustomerPickerModal } from "../../../components/customers/CustomerPickerModal";
 import { Spinner } from "../../../components/ui/Spinner";
 import { supabase } from "../../../lib/supabase";
@@ -526,6 +530,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
   });
   const userId = profile?.id;
   const { clientProfile } = useClientProfile(userId);
+  const isClassicV2 = isClassicV2Template(clientProfile);
   const { hasFeature } = useClientFeatures(userId);
   const { customers, loading: customersLoading, addCustomer } = useCustomers(userId);
   const { items, addItem, refetch: refetchItems } = useItems(userId);
@@ -3000,6 +3005,52 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                   max={addDaysString(businessToday, 365)}
                 />
 
+                <DnOptionalDetails
+                  open={dnDetailsOpen}
+                  onToggle={() => setDnDetailsOpen((v) => !v)}
+                >
+                  {isClassicV2 && (
+                    <PoTaskFields
+                      taskName={taskName}
+                      onTaskNameChange={setTaskName}
+                      customerPo={customerPo}
+                      onCustomerPoChange={setCustomerPo}
+                      taskSuggestions={referenceHistory.taskValues}
+                      poSuggestions={referenceHistory.poValues}
+                    />
+                  )}
+                  {vatRegistered && (
+                    <Input label="อัตรา VAT (%)" type="number" step="0.01" value={vatRate} disabled />
+                  )}
+                  <Select
+                    label="หัก ณ ที่จ่าย"
+                    value={whtRate}
+                    onChange={(e) => setWhtRate(e.target.value as WhtRate)}
+                  >
+                    {WHT_RATE_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </Select>
+                  <div>
+                    <label
+                      htmlFor="dn-note"
+                      className="mb-1 block text-label font-medium text-ink-600"
+                    >
+                      หมายเหตุ
+                    </label>
+                    <textarea
+                      id="dn-note"
+                      value={note}
+                      onChange={(event) => setNote(event.target.value)}
+                      rows={3}
+                      placeholder="เช่น ชำระภายใน 30 วัน โอนก่อนส่งของ"
+                      className="w-full whitespace-pre-line rounded-control border border-card-border bg-white px-3 py-2 text-body focus:border-primary focus:outline-none"
+                    />
+                  </div>
+                </DnOptionalDetails>
+
                 <CustomerPickerModal
                   open={customerPickerOpen}
                   customers={customers}
@@ -3125,7 +3176,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                       </Button>
                     </div>
                     <p className="text-label text-ink-400">
-                      หรือเริ่มด้วยหัวข้อ SO เพื่อแบ่งรายการตามเลข SO / ชื่องาน
+                      หรือเริ่มด้วยหัวข้อ SO — ใช้เมื่อส่งหลายงานในใบส่งของเดียว
                     </p>
                   </div>
                 )}
@@ -3325,49 +3376,23 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                     applyDnAmountDisplay(value);
                   }}
                 />
-                <DnOptionalDetails
-                  open={dnDetailsOpen}
-                  onToggle={() => setDnDetailsOpen((v) => !v)}
-                >
-                  <PoTaskFields
-                    taskName={taskName}
-                    onTaskNameChange={setTaskName}
-                    customerPo={customerPo}
-                    onCustomerPoChange={setCustomerPo}
-                    taskSuggestions={referenceHistory.taskValues}
-                    poSuggestions={referenceHistory.poValues}
-                  />
-                  {vatRegistered && (
-                    <Input label="อัตรา VAT (%)" type="number" step="0.01" value={vatRate} disabled />
-                  )}
-                  <Select
-                    label="หัก ณ ที่จ่าย"
-                    value={whtRate}
-                    onChange={(e) => setWhtRate(e.target.value as WhtRate)}
+                {!experience.isSimpleMode && (
+                  <DnOptionalDetails
+                    open={dnAdvancedOpen}
+                    onToggle={() => setDnAdvancedOpen((v) => !v)}
+                    title="ตัวเลือกเลขที่เอกสาร (ขั้นสูง)"
                   >
-                    {WHT_RATE_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </Select>
-                  <div>
-                    <label
-                      htmlFor="dn-note"
-                      className="mb-1 block text-label font-medium text-ink-600"
-                    >
-                      หมายเหตุ
-                    </label>
-                    <textarea
-                      id="dn-note"
-                      value={note}
-                      onChange={(event) => setNote(event.target.value)}
-                      rows={3}
-                      placeholder="เช่น ชำระภายใน 30 วัน โอนก่อนส่งของ"
-                      className="w-full whitespace-pre-line rounded-control border border-card-border bg-white px-3 py-2 text-body focus:border-primary focus:outline-none"
+                    <EditableDocNumber
+                      forceEnabled
+                      quiet
+                      ariaLabel="เลขที่เอกสาร"
+                      value={docNumberOverride}
+                      onChange={setDocNumberOverride}
+                      placeholder="เลขที่เอกสาร (เว้นว่าง = สร้างอัตโนมัติ)"
+                      autoGenerate={async () => await resolveDocNumber(userId!, type, issueDate)}
                     />
-                  </div>
-                </DnOptionalDetails>
+                  </DnOptionalDetails>
+                )}
               </div>
             </DeliveryNoteAccordionStep>
 
@@ -3506,7 +3531,7 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                       type="button"
                       onClick={() => {
                         setDnDetailsOpen(true);
-                        goToDnStep(3);
+                        goToDnStep(1);
                       }}
                       aria-label="แก้ไขข้อมูลเพิ่มเติม"
                       className="min-h-11 shrink-0 rounded-control px-2 py-1 text-label font-medium text-primary-deep hover:bg-primary-soft md:min-h-0"
@@ -3515,18 +3540,22 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                     </button>
                   </div>
                   <div className="mt-2 grid gap-x-4 gap-y-1.5 sm:grid-cols-2">
-                    <div className="flex justify-between gap-2 text-label">
-                      <span className="text-ink-500">ชื่อโครงการ</span>
-                      <span className="text-right font-medium text-ink-900">
-                        {taskName.trim() || "ไม่มี"}
-                      </span>
-                    </div>
-                    <div className="flex justify-between gap-2 text-label">
-                      <span className="text-ink-500">เลขที่ใบสั่งซื้อ (PO)</span>
-                      <span className="text-right font-medium text-ink-900">
-                        {customerPo.trim() || "ไม่มี"}
-                      </span>
-                    </div>
+                    {shouldShowDnReferenceField(isClassicV2, taskName) && (
+                      <div className="flex justify-between gap-2 text-label">
+                        <span className="text-ink-500">ชื่อโครงการ</span>
+                        <span className="text-right font-medium text-ink-900">
+                          {taskName.trim() || "ไม่มี"}
+                        </span>
+                      </div>
+                    )}
+                    {shouldShowDnReferenceField(isClassicV2, customerPo) && (
+                      <div className="flex justify-between gap-2 text-label">
+                        <span className="text-ink-500">เลขที่ใบสั่งซื้อ (PO)</span>
+                        <span className="text-right font-medium text-ink-900">
+                          {customerPo.trim() || "ไม่มี"}
+                        </span>
+                      </div>
+                    )}
                     <div className="flex justify-between gap-2 text-label">
                       <span className="text-ink-500">VAT</span>
                       <span className="text-right font-medium text-ink-900">
@@ -3547,24 +3576,6 @@ export default function NewDealPage({ documentId, initialType }: NewDealPageProp
                     </div>
                   </div>
                 </div>
-
-                {!experience.isSimpleMode && (
-                  <DnOptionalDetails
-                    open={dnAdvancedOpen}
-                    onToggle={() => setDnAdvancedOpen((v) => !v)}
-                    title="ตัวเลือกเลขที่เอกสาร (ขั้นสูง)"
-                  >
-                    <EditableDocNumber
-                      forceEnabled
-                      quiet
-                      ariaLabel="เลขที่เอกสาร"
-                      value={docNumberOverride}
-                      onChange={setDocNumberOverride}
-                      placeholder="เลขที่เอกสาร (เว้นว่าง = สร้างอัตโนมัติ)"
-                      autoGenerate={async () => await resolveDocNumber(userId!, type, issueDate)}
-                    />
-                  </DnOptionalDetails>
-                )}
               </div>
             </DeliveryNoteAccordionStep>
           </div>

@@ -308,6 +308,6 @@ describe("delivery-note amount-display copy", () => {
     );
     expect(DN_AMOUNT_LAST_HINT).toBe("ครั้งก่อนกับลูกค้านี้");
     expect(DN_AMOUNT_REQUIRED_ERROR).toBe("กรุณาเลือกรูปแบบใบส่งของก่อนบันทึก");
-    expect(DN_OPTIONAL_DETAILS_TITLE).toBe("ข้อมูลเพิ่มเติม (PO / ชื่องาน / หมายเหตุ)");
+    expect(DN_OPTIONAL_DETAILS_TITLE).toBe("ข้อมูลเพิ่มเติม (ไม่บังคับ)");
   });
 });

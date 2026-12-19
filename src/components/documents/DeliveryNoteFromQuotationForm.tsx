@@ -74,6 +74,10 @@ import { DnSectionMarkerRow } from "./DnSectionMarkerRow";
 import { DnSectionCard } from "./DnSectionCard";
 import { DnSectionHeadingModal } from "./DnSectionHeadingModal";
 import { normalizeDnSectionHeading } from "../../lib/dnSectionHeading";
+import {
+  isClassicV2Template,
+  shouldShowDnReferenceField,
+} from "../../lib/dnTemplateFields";
 import { DeliveryNoteStepHeader } from "./DeliveryNoteStepHeader";
 import { DeliveryNoteAccordionStep } from "./DeliveryNoteAccordionStep";
 import { DeliveryNoteWizardFooter } from "./DeliveryNoteWizardFooter";
@@ -191,6 +195,7 @@ export function DeliveryNoteFromQuotationForm({
   const { profile } = useAuth();
   const userId = profile?.id;
   const { clientProfile } = useClientProfile(userId);
+  const isClassicV2 = isClassicV2Template(clientProfile);
   // Catalog creation is an owner/manager action — officers pick from the catalog.
   const { workspaceRole, workspacePermissions } = useWorkspaceRole();
   const permissions = getWorkspacePermissions(workspaceRole, workspacePermissions);
@@ -2037,6 +2042,30 @@ export function DeliveryNoteFromQuotationForm({
         stepError && !isValidIsoDate(issueDate) ? stepError : undefined
       }
               />
+
+              <DnOptionalDetails open={detailsOpen} onToggle={() => setDetailsOpen((v) => !v)}>
+                {isClassicV2 && (
+                  <PoTaskFields
+                    taskName={taskName}
+                    onTaskNameChange={setTaskName}
+                    customerPo={customerPo}
+                    onCustomerPoChange={setCustomerPo}
+                    taskSuggestions={referenceHistory.taskValues}
+                    poSuggestions={referenceHistory.poValues}
+                    sourceHint={
+                      taskName.trim() || customerPo.trim()
+                        ? `ใบเสนอราคา ${quotation?.doc_number || ""}`
+                        : null
+                    }
+                  />
+                )}
+                <Input
+                  label="หมายเหตุบนใบส่งของ"
+                  value={note}
+                  onChange={(event) => setNote(event.target.value)}
+                  placeholder="เช่น ส่งบางส่วนจากใบเสนอราคา"
+                />
+              </DnOptionalDetails>
             </div>
           </DeliveryNoteAccordionStep>
 
@@ -2232,25 +2261,29 @@ export function DeliveryNoteFromQuotationForm({
                   applyAmountDisplay(value);
                 }}
               />
-              <DnOptionalDetails open={detailsOpen} onToggle={() => setDetailsOpen((v) => !v)}>
-                <PoTaskFields
-                  taskName={taskName}
-                  onTaskNameChange={setTaskName}
-                  customerPo={customerPo}
-                  onCustomerPoChange={setCustomerPo}
-                  taskSuggestions={referenceHistory.taskValues}
-                  poSuggestions={referenceHistory.poValues}
-                  sourceHint={
-                    taskName.trim() || customerPo.trim()
-                      ? `ใบเสนอราคา ${quotation?.doc_number || ""}`
-                      : null
+              <DnOptionalDetails
+                open={advancedOpen}
+                onToggle={() => setAdvancedOpen((v) => !v)}
+                title="ตัวเลือกเลขที่เอกสาร (ขั้นสูง)"
+              >
+                <EditableDocNumber
+                  forceEnabled
+                  quiet
+                  ariaLabel="เลขที่ใบส่งของ"
+                  value={docNumberOverride}
+                  onChange={setDocNumberOverride}
+                  placeholder="เลขที่ใบส่งของ (เว้นว่าง = สร้างอัตโนมัติ)"
+                  autoGenerate={async () =>
+                    userId
+                      ? await resolveDocNumber(
+                          userId,
+                          "delivery_note",
+                          issueDate,
+                          undefined,
+                          documentId,
+                        )
+                      : ""
                   }
-                />
-                <Input
-                  label="หมายเหตุบนใบส่งของ"
-                  value={note}
-                  onChange={(event) => setNote(event.target.value)}
-                  placeholder="เช่น ส่งบางส่วนจากใบเสนอราคา"
                 />
               </DnOptionalDetails>
             </div>
@@ -2399,7 +2432,7 @@ export function DeliveryNoteFromQuotationForm({
                     type="button"
                     onClick={() => {
                       setDetailsOpen(true);
-                      goToStep(3);
+                      goToStep(1);
                     }}
                     aria-label="แก้ไขข้อมูลเพิ่มเติม"
                     className="min-h-11 rounded-control px-2 py-1 text-label font-medium text-primary-deep hover:bg-primary-soft md:min-h-0"
@@ -2408,18 +2441,22 @@ export function DeliveryNoteFromQuotationForm({
                   </button>
                 </div>
                 <div className="mt-2 grid gap-x-4 gap-y-1.5 sm:grid-cols-2">
-                  <div className="flex justify-between gap-2 text-label">
-                    <span className="text-ink-500">ชื่อโครงการ</span>
-                    <span className="text-right font-medium text-ink-900">
-                      {taskName.trim() || "ไม่มี"}
-                    </span>
-                  </div>
-                  <div className="flex justify-between gap-2 text-label">
-                    <span className="text-ink-500">เลขที่ใบสั่งซื้อ (PO)</span>
-                    <span className="text-right font-medium text-ink-900">
-                      {customerPo.trim() || "ไม่มี"}
-                    </span>
-                  </div>
+                  {shouldShowDnReferenceField(isClassicV2, taskName) && (
+                    <div className="flex justify-between gap-2 text-label">
+                      <span className="text-ink-500">ชื่อโครงการ</span>
+                      <span className="text-right font-medium text-ink-900">
+                        {taskName.trim() || "ไม่มี"}
+                      </span>
+                    </div>
+                  )}
+                  {shouldShowDnReferenceField(isClassicV2, customerPo) && (
+                    <div className="flex justify-between gap-2 text-label">
+                      <span className="text-ink-500">เลขที่ใบสั่งซื้อ (PO)</span>
+                      <span className="text-right font-medium text-ink-900">
+                        {customerPo.trim() || "ไม่มี"}
+                      </span>
+                    </div>
+                  )}
                   <div className="flex justify-between gap-2 text-label">
                     <span className="text-ink-500">VAT</span>
                     <span className="text-right font-medium text-ink-900">
@@ -2440,32 +2477,6 @@ export function DeliveryNoteFromQuotationForm({
                   </div>
                 </div>
               </div>
-
-              <DnOptionalDetails
-                open={advancedOpen}
-                onToggle={() => setAdvancedOpen((v) => !v)}
-                title="ตัวเลือกเลขที่เอกสาร (ขั้นสูง)"
-              >
-                <EditableDocNumber
-                  forceEnabled
-                  quiet
-                  ariaLabel="เลขที่ใบส่งของ"
-                  value={docNumberOverride}
-                  onChange={setDocNumberOverride}
-                  placeholder="เลขที่ใบส่งของ (เว้นว่าง = สร้างอัตโนมัติ)"
-                  autoGenerate={async () =>
-                    userId
-                      ? await resolveDocNumber(
-                          userId,
-                          "delivery_note",
-                          issueDate,
-                          undefined,
-                          documentId,
-                        )
-                      : ""
-                  }
-                />
-              </DnOptionalDetails>
             </div>
           </DeliveryNoteAccordionStep>
         </div>
