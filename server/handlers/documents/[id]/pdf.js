@@ -1,9 +1,7 @@
 import { requireUser } from "../../_lib/auth.js";
 import {
   getChromiumLaunchOptions,
-  getSharedChromiumBrowser,
-  recycleSharedChromiumBrowserAfterRender,
-  resetSharedChromiumBrowser,
+  launchChromium,
 } from "../../_lib/chromium.js";
 import { ApiError, readJsonBody, sendError, sendJson } from "../../_lib/http.js";
 import { getR2ObjectBytes, putR2Object } from "../../_lib/r2.js";
@@ -20,7 +18,6 @@ import {
 import { createSingleFlight, renderFlightKey } from "../../_lib/singleFlight.js";
 import {
   boundedTimeout,
-  canMaintainSharedBrowser,
   isTransientRenderError,
   raceHardDeadline,
   retryResetDelayMs,
@@ -223,6 +220,28 @@ function withTimeout(promise, ms, message) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
+// A dedicated Chromium is launched for every PDF render (never reused across
+// requests): the single-process serverless binary retains renderer memory
+// after a page closes, and a warmed instance eventually fails newPage/goto
+// with ERR_INSUFFICIENT_RESOURCES or a wedged target. One process at a time is
+// guaranteed by the serial render queue; this points at the current attempt so
+// the hard-deadline path can still close a wedged browser.
+let activeRenderBrowser = null;
+
+async function closeRenderBrowser(browser) {
+  if (!browser) return;
+  if (activeRenderBrowser === browser) activeRenderBrowser = null;
+  try {
+    await withTimeout(
+      browser.close().catch(() => undefined),
+      RENDER_TIMEOUTS.cleanupMs,
+      "Chromium close timed out",
+    );
+  } catch {
+    // best effort — a timed-out close cannot be awaited further
+  }
+}
+
 class StageDeadlineError extends Error {
   constructor(stage) {
     super(`Render deadline exceeded at stage=${stage}`);
@@ -260,22 +279,13 @@ async function describeRenderPage(page) {
   }
 }
 
-function makeRenderError(error, info, browser) {
+function makeRenderError(error, info) {
   const original = error instanceof Error ? error : new Error(String(error));
   const wrapped = new Error(original.message);
   wrapped.name = original.name || "Error";
   if (original.code !== undefined) wrapped.code = original.code;
   wrapped.cause = original;
   wrapped.renderInfo = info;
-  // Keep the browser reference non-enumerable so structured logs never try to
-  // serialize it, while the retry loop can still reset only that instance.
-  if (browser) {
-    Object.defineProperty(wrapped, "renderBrowser", {
-      value: browser,
-      enumerable: false,
-      configurable: true,
-    });
-  }
   return wrapped;
 }
 
@@ -317,10 +327,11 @@ async function renderPdfAttempt({
     timings.extract = Date.now() - extractStart;
     const launchTimeout = stageTimeout(stage, RENDER_TIMEOUTS.launchMs, deadline);
     browser = await withTimeout(
-      getSharedChromiumBrowser(),
+      launchChromium(),
       launchTimeout,
       "Chromium launch timed out",
     );
+    activeRenderBrowser = browser;
     timings.launch = Date.now() - launchStart;
     if (!browser?.isConnected?.()) {
       throw new Error("Chromium browser is not connected");
@@ -481,7 +492,7 @@ async function renderPdfAttempt({
       `PDF generation exceeded ${pdfTimeout}ms`,
     );
     timings.pdf = Date.now() - pdfStart;
-    return { buffer, timings, pageErrors, consoleErrors, stage, attempt, browser };
+    return { buffer, timings, pageErrors, consoleErrors, stage, attempt };
   } catch (error) {
     const pageState = page
       ? await withTimeout(
@@ -499,7 +510,7 @@ async function renderPdfAttempt({
       elapsed: Date.now() - startedAt,
       attempt,
     };
-    throw makeRenderError(error, info, browser);
+    throw makeRenderError(error, info);
   } finally {
     if (page) {
       try {
@@ -509,13 +520,11 @@ async function renderPdfAttempt({
           "page close timed out",
         );
       } catch {
-        // A page that cannot close may have wedged the single-process browser:
-        // drop the shared browser so the next render starts clean (bounded
-        // identity/deadline guard keeps late continuations off newer browsers).
-        if (canMaintainSharedBrowser(deadline)) {
-          await resetSharedChromiumBrowser(browser).catch(() => undefined);
-        }
+        // The browser is dedicated to this attempt and is closed below.
       }
+    }
+    if (browser) {
+      await closeRenderBrowser(browser);
     }
   }
 }
@@ -544,16 +553,6 @@ async function renderPdfWithRetry(params, { deadline }) {
           consoleErrors: result.consoleErrors.length,
         }),
       );
-      // Proactively recycle the shared browser after a bounded number of
-      // successful renders so memory/processes never accumulate indefinitely.
-      // Detach the close from the response path so it can never push a
-      // near-deadline render past the hard deadline; skip it entirely when the
-      // render already finished late (reset/recycle must not touch a newer
-      // shared browser). The recycle clears the memo synchronously before it
-      // awaits the old browser's close.
-      if (canMaintainSharedBrowser(deadline)) {
-        void recycleSharedChromiumBrowserAfterRender(result.browser).catch(() => undefined);
-      }
       return { buffer: result.buffer, attempt };
     } catch (error) {
       lastError = error;
@@ -583,28 +582,14 @@ async function renderPdfWithRetry(params, { deadline }) {
       );
       if (!willRetry) break;
       attempt += 1;
-      // A fresh browser/page for the retry: ERR_INSUFFICIENT_RESOURCES and
-      // disconnected/crashed browsers are instance-level failures. Pause
-      // briefly (bounded by the deadline) so the old process releases memory.
-      // Only the failed attempt's browser can be reset here.
-      if (canMaintainSharedBrowser(deadline)) {
-        await resetSharedChromiumBrowser(error?.renderBrowser).catch(() => undefined);
-      }
+      // The failed attempt already closed its dedicated browser in `finally`;
+      // pause briefly (bounded by the deadline) so the process can release
+      // memory before the retry launches a fresh Chromium.
       const retryDelayMs = retryResetDelayMs(deadline, Date.now(), RETRY_RESET_DELAY_MS);
       if (retryDelayMs > 0) {
         await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
       }
     }
-  }
-
-  // A transient failure (or a launch timeout) leaves the browser suspect:
-  // drop it so the next request starts from a clean instance.
-  const failedInfo = lastError?.renderInfo || {};
-  if (
-    canMaintainSharedBrowser(deadline) &&
-    (isTransientRenderError(lastError) || failedInfo.stage === "launch")
-  ) {
-    await resetSharedChromiumBrowser(lastError?.renderBrowser).catch(() => undefined);
   }
 
   const info = lastError?.renderInfo || {};
@@ -654,9 +639,10 @@ async function renderPdfQueued(params, deadline, { priority = "normal" } = {}) {
       return await raceHardDeadline(renderPdfWithRetry(params, { deadline }), deadline);
     } catch (error) {
       if (error?.code === "RENDER_HARD_DEADLINE") {
-        // A wedged Playwright await must not keep the single-process browser
-        // (or the serial queue slot) occupied: reset it before releasing.
-        await resetSharedChromiumBrowser().catch(() => undefined);
+        // A wedged Playwright await must not keep the dedicated browser (or
+        // the serial queue slot) occupied: close it before releasing.
+        const wedgedBrowser = activeRenderBrowser;
+        await closeRenderBrowser(wedgedBrowser);
         throw new ApiError(504, "PDF render exceeded the hard render deadline.");
       }
       throw error;

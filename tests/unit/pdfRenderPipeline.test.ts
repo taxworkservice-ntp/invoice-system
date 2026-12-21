@@ -285,6 +285,7 @@ describe("render retry + deadlines", () => {
     expect(isTransientRenderError(new Error("net::ERR_INSUFFICIENT_RESOURCES at page.goto"))).toBe(
       true,
     );
+    expect(isTransientRenderError(new Error("Creating print page timed out"))).toBe(true);
     expect(isTransientRenderError(new Error("Target closed"))).toBe(true);
     expect(isTransientRenderError(new Error("browser has disconnected"))).toBe(true);
     expect(isTransientRenderError(new Error("Page crashed!"))).toBe(true);

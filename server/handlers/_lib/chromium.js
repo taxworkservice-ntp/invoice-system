@@ -177,8 +177,11 @@ async function launchWithRetry(options) {
  * concurrent PDF renders hit on a shared serverless instance. Each attempt
  * reuses the memoized executable path, so retries never re-extract the binary.
  *
- * Kept for callers that want an isolated browser (WHT certificate render).
- * PDF renders should use getSharedChromiumBrowser() below.
+ * The PDF render handler intentionally launches one browser per render and
+ * closes it in `finally` (reusing a single-process serverless browser across
+ * renders leaked renderer memory until newPage/goto failed with
+ * ERR_INSUFFICIENT_RESOURCES); the shared-browser helpers below remain for
+ * explicit reuse outside that path.
  */
 export async function launchChromium() {
   const options = await getChromiumLaunchOptions();

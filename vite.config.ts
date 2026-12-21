@@ -43,6 +43,14 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
+          // Virtual Vite helpers have no package path. Left to Rollup they
+          // merged into the `pdf` (jspdf) chunk, which made the entry module
+          // statically load the whole 342 kB jspdf bundle on every page —
+          // including the lean server-side PDF export root. Pin them to a
+          // small, always-needed chunk instead.
+          if (id.includes("vite/preload-helper") || id.includes("vite/modulepreload-polyfill")) {
+            return "react-vendor";
+          }
           const pkg = packageName(id);
           if (!pkg) return undefined;
           if (pkg === "exceljs") return "excel-export";

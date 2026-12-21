@@ -2,6 +2,7 @@
 
 const TRANSIENT_RENDER_PATTERNS = [
   /ERR_INSUFFICIENT_RESOURCES/i,
+  /Creating print page timed out/i,
   /Target closed/i,
   /Target page, context or browser has been closed/i,
   /Browser closed/i,
