@@ -5,14 +5,12 @@ import { AppShell } from "../layout/AppShell";
 import { Button } from "../ui/Button";
 import { Input, Select } from "../ui/Input";
 import { DateInput } from "../ui/DateInput";
-import { DocumentOptionRow } from "./DocumentOptions";
 import { InvoiceCreateConfirmModal, type InvoiceConfirmWarning } from "./InvoiceCreateConfirmModal";
 import { FormStepHeader } from "./FormStepHeader";
 import { FormAccordionStep } from "./FormAccordionStep";
 import { FormWizardFooter } from "./FormWizardFooter";
 import { LineGridHeaderRow, numericInputClass } from "./lineGrid";
 import { NumericInput } from "../ui/NumericInput";
-import { useWorkspaceFeatures } from "../../hooks/useAuth";
 import { Spinner } from "../ui/Spinner";
 import { EmptyState } from "../ui/EmptyState";
 import { CustomerPickerModal } from "../customers/CustomerPickerModal";
@@ -157,8 +155,6 @@ export function InvoiceFromDeliveryNotesForm() {
   const userId = profile?.id;
   const { clientProfile } = useClientProfile(userId);
   const businessToday = businessTodayString(clientProfile);
-  const { hasFeature } = useWorkspaceFeatures(userId);
-  const dnAppendixEnabled = hasFeature("dn_appendix");
   const { customers, loading: customersLoading, addCustomer } = useCustomers(userId);
   const toast = useToast();
 
@@ -211,16 +207,6 @@ export function InvoiceFromDeliveryNotesForm() {
   const [error, setError] = useState("");
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [pendingMode, setPendingMode] = useState<InvoicePresentationMode>("detail");
-
-  // Appendix: attach per-DN delivered-vs-billed breakdown after the invoice pages.
-  const [dnAppendix, setDnAppendix] = useState(() => {
-    if (typeof window === "undefined") return false;
-    return window.localStorage.getItem("invoice-system.dnAppendix") === "true";
-  });
-
-  useEffect(() => {
-    window.localStorage.setItem("invoice-system.dnAppendix", String(dnAppendix));
-  }, [dnAppendix]);
 
   useEffect(() => {
     if (clientProfile) {
@@ -954,7 +940,6 @@ export function InvoiceFromDeliveryNotesForm() {
             note: note || null,
             customer_po_number: customerPo.trim() || null,
             task_name: taskName.trim() || null,
-            dn_appendix: dnAppendix,
             show_dn_variance: mode === "detail" && showDnVariance,
             // Explicit attestation required by the server for any positive
             // reference-mode row (only reachable when referenceEligibility
@@ -1109,9 +1094,7 @@ export function InvoiceFromDeliveryNotesForm() {
     billableLines.length,
     formatCurrency(tax.total),
   );
-  const step4Summary = invoiceFromDeliveryNotesOptionsSummary({
-    appendixSelected: dnAppendixEnabled && selectedDeliveryNotes.length > 0 && dnAppendix,
-  });
+  const step4Summary = invoiceFromDeliveryNotesOptionsSummary();
   const step5Summary = invoiceFromDeliveryNotesSummaryStepSummary(
     billableLines.length,
     formatCurrency(tax.netPayable),
@@ -1815,18 +1798,6 @@ export function InvoiceFromDeliveryNotesForm() {
                     <span className="text-label text-ink-400">เลือกตอนยืนยัน</span>
                   </div>
                 </div>
-                {dnAppendixEnabled && selectedDeliveryNotes.length > 0 && (
-                  <DocumentOptionRow
-                    label="แนบภาคผนวกรายละเอียดการส่งของ"
-                    badge="ใบส่งของ"
-                    description="PDF แสดงรายการแบบกระชับ และแนบตารางเปรียบเทียบ ส่งแล้ว vs เรียกเก็บ ตามใบส่งของท้ายเอกสาร"
-                    checked={dnAppendix}
-                    onChange={(checked) => {
-                      clearStepMessages();
-                      setDnAppendix(checked);
-                    }}
-                  />
-                )}
               </div>
             </FormAccordionStep>
 
@@ -1965,7 +1936,6 @@ export function InvoiceFromDeliveryNotesForm() {
           poNumber: customerPo.trim() || null,
           taskName: taskName.trim() || null,
           note: note.trim() || null,
-          appendix: dnAppendixEnabled && dnAppendix,
         }}
         detailPreview={detailPreview}
         referencePreview={referencePreview}

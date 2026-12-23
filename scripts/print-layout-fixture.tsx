@@ -3,8 +3,7 @@ import { createRoot } from "react-dom/client";
 import "../src/index.css";
 import { PrintDocument } from "../src/components/print/PrintDocument";
 import { PrintDocumentClassicV2 } from "../src/components/print/PrintDocumentClassicV2";
-import { PrintAppendix } from "../src/components/print/PrintAppendix";
-import { applyAppendixToData, collapseDeliveryNoteGroups } from "../src/lib/print";
+import { collapseDeliveryNoteGroups } from "../src/lib/print";
 import { formatBuddhistDate } from "../src/lib/dates";
 import type { CopyType } from "../src/components/print/PrintDocument";
 import type { HtmlPrintTemplate, PrintDocumentData } from "../src/lib/print";
@@ -749,7 +748,6 @@ const docVariant =
   : params.get("doc") === "delivery" ? "delivery"
   : params.get("doc") === "project" ? "project"
   : "base";
-const appendixOn = params.get("appendix") === "1";
 const fontScalePreset = params.get("fontScale");
 const pageModeParam = params.get("pageMode");
 const pageMode =
@@ -874,10 +872,6 @@ if (params.get("wht") === "1") {
     net_payable: total - whtAmount,
   };
 }
-const activeData = appendixOn
-  ? { ...activeBaseData, document: { ...activeBaseData.document, dn_appendix: true } }
-  : activeBaseData;
-
 document.documentElement.classList.add("print-export-document");
 document.body.classList.add("print-export-document");
 document.documentElement.dataset.accentMode = "element";
@@ -887,10 +881,10 @@ document.documentElement.dataset.accentMode = "element";
 (window as unknown as { __printFixture?: unknown }).__printFixture = {
   template,
   pageMode,
-  document: activeData.document,
-  clientProfile: activeData.clientProfile,
-  lineItems: activeData.lineItems,
-  lineDeliveryNoteMap: activeData.lineDeliveryNoteMap,
+  document: activeBaseData.document,
+  clientProfile: activeBaseData.clientProfile,
+  lineItems: activeBaseData.lineItems,
+  lineDeliveryNoteMap: activeBaseData.lineDeliveryNoteMap,
 };
 
 createRoot(document.getElementById("root")!).render(
@@ -898,19 +892,11 @@ createRoot(document.getElementById("root")!).render(
     <div className="print-export-stack">
       <div className="print-export-page">
         {template === "classic_v2" ? (
-          <PrintDocumentClassicV2 data={activeData} copyType={copyType} pageMode={pageMode} />
+          <PrintDocumentClassicV2 data={activeBaseData} copyType={copyType} pageMode={pageMode} />
         ) : (
-          <PrintDocument data={activeData} copyType={copyType} />
+          <PrintDocument data={activeBaseData} copyType={copyType} />
         )}
       </div>
-      {(() => {
-        const { appendix } = applyAppendixToData(activeData);
-        return appendix.enabled ? (
-          <div className="print-export-page">
-            <PrintAppendix data={appendix} template={template} />
-          </div>
-        ) : null;
-      })()}
     </div>
   </React.StrictMode>,
 );

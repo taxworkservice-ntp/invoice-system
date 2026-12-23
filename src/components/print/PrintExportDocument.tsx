@@ -1,8 +1,7 @@
 import { useEffect } from "react";
 import { PrintDocumentSheet } from "./PrintDocumentSheet";
 import { PrintErrorBoundary } from "./PrintErrorBoundary";
-import { PrintAppendix } from "./PrintAppendix";
-import { applyAppendixToData, type PrintDocumentData } from "../../lib/print";
+import type { PrintDocumentData } from "../../lib/print";
 import { buildPrintSheetPlan } from "../../lib/printSheets";
 import type { CopyType } from "./PrintDocument";
 
@@ -47,19 +46,13 @@ export function PrintExportDocument({
   copyTypes,
   interleave,
   blankForm = false,
-  dnAppendix = data.document.dn_appendix,
 }: {
   data: PrintDocumentData;
   copyTypes: CopyType[];
   interleave: boolean;
   blankForm?: boolean;
-  dnAppendix?: boolean;
 }) {
   const entries = buildPrintSheetPlan(data, { copyTypes, interleave, blankForm });
-  const { appendix } = applyAppendixToData({
-    ...data,
-    document: { ...data.document, dn_appendix: dnAppendix },
-  });
 
   useEffect(() => {
     let cancelled = false;
@@ -109,11 +102,6 @@ export function PrintExportDocument({
             <PrintDocumentSheet data={data} entry={entry} />
           </div>
         ))}
-        {appendix.enabled && (
-          <div className="print-export-page">
-            <PrintAppendix data={appendix} template={data.template} />
-          </div>
-        )}
       </PrintErrorBoundary>
     </div>
   );

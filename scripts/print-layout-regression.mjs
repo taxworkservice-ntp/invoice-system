@@ -41,7 +41,6 @@ const variants = [
   { template: "modern", copyType: "original", printTitle: "tax_invoice_delivery_invoice" },
   { template: "classic_v2", copyType: "original", doc: "qt", wht: true },
   { template: "modern", copyType: "original", doc: "qt", wht: true },
-  { template: "modern", copyType: "original", doc: "many", appendix: true },
 ];
 
 /** The print layout version the code is at (src/constants/index.ts). */
@@ -51,7 +50,7 @@ function currentPrintLayoutVersion() {
   return Number.isFinite(parsed) ? parsed : 1;
 }
 
-function nameFor({ template, copyType, doc, appendix, fontScale, compactDn, printTitle, wht }) {
+function nameFor({ template, copyType, doc, fontScale, compactDn, printTitle, wht }) {
   const parts = [];
   if (doc === "many") parts.push("many");
   if (doc === "delivery") parts.push("delivery");
@@ -63,7 +62,6 @@ function nameFor({ template, copyType, doc, appendix, fontScale, compactDn, prin
   if (compactDn) parts.push("compact-dn");
   if (printTitle) parts.push("title-combined");
   if (wht) parts.push("wht");
-  if (appendix) parts.push("appendix");
   return `${parts.join("-")}.png`;
 }
 
@@ -154,7 +152,6 @@ async function renderVariant(page, baseUrl, variant) {
   url.searchParams.set("template", variant.template);
   url.searchParams.set("copyType", variant.copyType);
   if (variant.doc) url.searchParams.set("doc", variant.doc);
-  if (variant.appendix) url.searchParams.set("appendix", "1");
   if (variant.fontScale) url.searchParams.set("fontScale", variant.fontScale);
   if (variant.compactDn) url.searchParams.set("compactDn", "1");
   if (variant.printTitle) url.searchParams.set("printTitle", variant.printTitle);

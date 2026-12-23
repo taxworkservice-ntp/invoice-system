@@ -434,6 +434,7 @@ export interface Document {
     cheque_bank?: string | null;
     cheque_date?: string | null;
   } | null;
+  /** @deprecated DN appendix feature removed — stored value is ignored on print. */
   dn_appendix?: boolean;
   wht_certificate_no: string | null;
   paid_at: string | null;

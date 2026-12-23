@@ -152,12 +152,8 @@ export function invoiceFromDeliveryNotesItemsSummary(
   return `${billableItemCount} รายการ · ยอดรวม ฿${formattedTotal}`;
 }
 
-export function invoiceFromDeliveryNotesOptionsSummary(input: {
-  appendixSelected?: boolean;
-}): string {
-  return input.appendixSelected
-    ? "แนบภาคผนวกรายละเอียดการส่งของ · รูปแบบเอกสารเลือกตอนยืนยัน"
-    : "รูปแบบเอกสารเลือกตอนยืนยัน";
+export function invoiceFromDeliveryNotesOptionsSummary(): string {
+  return "รูปแบบเอกสารเลือกตอนยืนยัน";
 }
 
 export function invoiceFromDeliveryNotesSummaryStepSummary(

@@ -283,10 +283,7 @@ describe("invoice-from-delivery-notes wizard helpers", () => {
     expect(invoiceFromDeliveryNotesSourcesSummary({ selectedCount: 2 })).toBe("2 ใบส่งของ");
     expect(invoiceFromDeliveryNotesItemsSummary(0, "0.00")).toBe("ยังไม่มีรายการที่จะออกบิล");
     expect(invoiceFromDeliveryNotesItemsSummary(1, "500.00")).toBe("1 รายการ · ยอดรวม ฿500.00");
-    expect(invoiceFromDeliveryNotesOptionsSummary({})).toBe("รูปแบบเอกสารเลือกตอนยืนยัน");
-    expect(invoiceFromDeliveryNotesOptionsSummary({ appendixSelected: true })).toBe(
-      "แนบภาคผนวกรายละเอียดการส่งของ · รูปแบบเอกสารเลือกตอนยืนยัน",
-    );
+    expect(invoiceFromDeliveryNotesOptionsSummary()).toBe("รูปแบบเอกสารเลือกตอนยืนยัน");
     expect(invoiceFromDeliveryNotesSummaryStepSummary(0, "0.00")).toBe("ยังไม่มีรายการที่จะออกบิล");
     expect(invoiceFromDeliveryNotesSummaryStepSummary(1, "500.00")).toBe(
       "1 รายการ · ยอดสุทธิ ฿500.00",

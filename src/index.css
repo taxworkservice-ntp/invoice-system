@@ -307,14 +307,6 @@ body.print-export-document #root {
   line-height: var(--print-line-height);
 }
 
-/* The appendix renders directly inside .print-export-page (no .print-sheet
-   wrapper), so it needs the frozen print base to stay immune to UI type
-   changes. */
-.print-appendix {
-  font-size: var(--print-font-size);
-  line-height: var(--print-line-height);
-}
-
 /* Modern template: stack regions as a flex column so the signature/terms
    footer is pinned to the bottom and never overlaps the line items. */
 .print-theme-modern.print-sheet {

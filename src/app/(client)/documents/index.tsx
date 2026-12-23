@@ -54,7 +54,9 @@ import {
 } from "../../../lib/savedDocumentViews";
 import { businessTodayString } from "../../../lib/devDate";
 import { buildCsvBlob, datedFilename, downloadBlob } from "../../../lib/download/download";
-import { documentPdfFilename } from "../../../lib/download/filename";
+import { fetchDocumentPdfs, type PdfSource } from "../../../lib/download/pdfBatch";
+import { buildZipBlob, safeZipSegment } from "../../../lib/download/zip";
+import { logDownload } from "../../../lib/download/audit";
 import { DOC_TYPE_LABELS, STATUS_LABELS } from "../../../constants";
 import { formatCurrency } from "../../../lib/format";
 import {
@@ -697,60 +699,72 @@ export default function DocumentsPage() {
 
   const handleBulkDownloadPDF = async () => {
     if (selectedDocIds.size === 0 || !profile?.id) return;
-    setBulkDownloading(true);
-    setBulkProgress({ current: 0, total: selectedDocIds.size });
     const ids = Array.from(selectedDocIds);
+    const docsById = new Map(documents.map((doc) => [doc.id, doc]));
+    const sources: PdfSource[] = ids.map((id) => {
+      const doc = docsById.get(id);
+      return {
+        id,
+        doc_number: doc?.doc_number ?? null,
+        issue_date: doc?.issue_date ?? null,
+        customer: doc?.customer
+          ? {
+              code: doc.customer.code ?? null,
+              name: doc.customer.name ?? null,
+            }
+          : null,
+      };
+    });
+    setBulkDownloading(true);
+    setBulkProgress({ current: 0, total: ids.length });
     try {
-      const { data: clientProfile } = await supabase
-        .from("client_profiles")
-        .select("*")
-        .eq("user_id", profile.id)
-        .single();
-      if (!clientProfile) {
-        toast.error("ไม่พบข้อมูลโปรไฟล์");
+      // Every PDF comes from the cached server render (the same
+      // POST /api/documents/:id/pdf path the preview and Download Center use),
+      // so bulk downloads share the exact Classic V2 / Modern pagination and
+      // styling instead of a parallel client-side renderer.
+      const results = await fetchDocumentPdfs(sources, {
+        onProgress: (current, total) => setBulkProgress({ current, total }),
+      });
+      const ok = results.filter(
+        (result): result is typeof result & { blob: Blob } =>
+          result.ok && Boolean(result.blob),
+      );
+      const failed = results.filter((result) => !result.ok);
+      if (ok.length === 0) {
+        const firstError = failed[0]?.error;
+        toast.error(
+          firstError
+            ? `ดาวน์โหลด PDF ไม่สำเร็จ (${firstError})`
+            : "ดาวน์โหลด PDF ไม่สำเร็จ",
+        );
         return;
       }
 
-      const JSZip = (await import("jszip")).default;
-      const { getPrintableDocumentDataBase, generatePDFBlob, isHtmlPrintTemplate } =
-        await import("../../../lib/print");
-      const generateFile = async (docId: string) => {
-        const data = await getPrintableDocumentDataBase(docId);
-        const template = isHtmlPrintTemplate(clientProfile.pdf_template)
-          ? clientProfile.pdf_template
-          : "modern";
-        const blob = await generatePDFBlob({
-          ...data,
-          template,
-        } as Parameters<typeof generatePDFBlob>[0]);
-        const filename = documentPdfFilename({
-          docNumber: data.document.doc_number,
-          customerCode: data.customer?.code,
-          customerName: data.customer?.name,
-          issueDate: data.document.issue_date,
-        });
-        return { blob, filename };
-      };
-
-      const zip = new JSZip();
-      for (let i = 0; i < ids.length; i++) {
-        setBulkProgress({ current: i + 1, total: ids.length });
-        const { blob, filename } = await generateFile(ids[i]);
-        if (!blob) continue;
-        zip.file(filename, blob, { binary: true });
+      const zipBlob = await buildZipBlob(
+        ok.map((result) => ({
+          path: safeZipSegment(result.filename),
+          blob: result.blob,
+        })),
+      );
+      downloadBlob(zipBlob, datedFilename("documents", "zip"));
+      await logDownload({
+        workspaceUserId: profile.workspace_user_id ?? profile.id,
+        actorUserId: profile.auth_user_id ?? profile.id,
+        kind: "documents",
+        format: "pdf_zip",
+        params: { source: "documents_list", requested: ids.length },
+        fileCount: ok.length,
+        status: failed.length === 0 ? "success" : "partial",
+        error: failed.length > 0 ? `${failed.length} ไฟล์ล้มเหลว` : undefined,
+      });
+      if (failed.length === 0) {
+        toast.success(`ดาวน์โหลด ${ok.length} ไฟล์เรียบร้อย`);
+        clearSelection();
+      } else {
+        toast.error(
+          `ดาวน์โหลด ${ok.length}/${results.length} ไฟล์ — ${failed.length} ไฟล์ล้มเหลว`,
+        );
       }
-
-      const zipBlob = await zip.generateAsync({ type: "blob" });
-      const url = URL.createObjectURL(zipBlob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = datedFilename("documents", "zip");
-      document.body.appendChild(anchor);
-      anchor.click();
-      document.body.removeChild(anchor);
-      URL.revokeObjectURL(url);
-      toast.success(`ดาวน์โหลด ${selectedDocIds.size} ไฟล์เรียบร้อย`);
-      clearSelection();
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : "เกิดข้อผิดพลาดในการสร้าง PDF");
     } finally {

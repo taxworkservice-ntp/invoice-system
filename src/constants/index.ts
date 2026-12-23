@@ -383,7 +383,10 @@ export const PRINT_SHEET_HEIGHT_MM = 297;
 // continuation-header typography/scales, DN reference table once on the last
 // page (with final-section fallback), adaptive summary fillers and the dead
 // billing-note cheque-strip reserve removed.
-export const PRINT_LAYOUT_VERSION = 9;
+// 10: Classic V2 phase 3 — documents-list bulk downloads use the server PDF
+// pipeline (no legacy client renderer) and the dead DN appendix is removed
+// (old documents with dn_appendix=true print normally, ignoring the flag).
+export const PRINT_LAYOUT_VERSION = 10;
 
 /** The sheet's vertical padding — the printable content box is the A4 height
  * minus these. */

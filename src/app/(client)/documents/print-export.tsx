@@ -58,7 +58,6 @@ export function PrintExportRoot({ target }: { target: PrintExportTarget }) {
       copyTypes={target.copyTypes}
       interleave={target.interleave}
       blankForm={data.document.is_blank_form === true}
-      dnAppendix={false}
     />
   );
 }

@@ -1,5 +1,5 @@
 import type { PrintDocumentData } from "./print";
-import { applyAppendixToData, isDnMarkerLine } from "./print";
+import { isDnMarkerLine } from "./print";
 import {
   buildDnBlocks,
   buildDnSectionPlan,
@@ -60,9 +60,7 @@ export type PrintBatch =
 export function getPrintBatches(
   data: PrintDocumentData,
   blankForm = false,
-  dnAppendix = data.document.dn_appendix,
 ): PrintBatch[] {
-  const { filteredLineItems } = applyAppendixToData({ ...data, document: { ...data.document, dn_appendix: dnAppendix } });
   const isClassicV2 = data.template === "classic_v2";
   const sectionScales = data.clientProfile.pdf_section_font_scales ?? data.clientProfile.classic_v2_section_font_scales;
   const typeFontScales = (data.clientProfile.pdf_type_font_scales ?? data.clientProfile.classic_v2_type_font_scales)?.[data.document.doc_type];
@@ -347,8 +345,8 @@ export function getPrintBatches(
   // to plain line batches. Classic V1 still renders marker rows; modern
   // renders plain lines.
   const itemsForPagination = isClassicV2
-    ? filteredLineItems.filter((item) => !isDnMarkerLine(item))
-    : filteredLineItems;
+    ? data.lineItems.filter((item) => !isDnMarkerLine(item))
+    : data.lineItems;
 
   if (isClassicV2) {
     // Same SO-group precedence as the renderer: an explicitly typed header
@@ -361,7 +359,7 @@ export function getPrintBatches(
     // Legacy single header: markers never render as rows, so the plan must be
     // built from render-filtered lines or the header attaches to a marker and
     // the 1.x numbering skips. Section plans still need their markers.
-    const soHeaderRenderLines = filterDnRenderLines(filteredLineItems);
+    const soHeaderRenderLines = filterDnRenderLines(data.lineItems);
     const rowPlan = soGroupHeader
       ? buildDnSoHeaderPlan(soHeaderRenderLines, soGroupHeader)
       : data.document.doc_type === "delivery_note"

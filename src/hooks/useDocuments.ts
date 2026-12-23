@@ -26,7 +26,7 @@ export function useDocuments(userId: string | undefined) {
       docs = (await fetchAllRows<Record<string, unknown>>((from, to) =>
         supabase
           .from("documents")
-          .select("*, customer:customer_id(name)")
+          .select("*, customer:customer_id(code, name)")
           .eq("user_id", userId)
           .order("created_at", { ascending: false })
           .order("id")

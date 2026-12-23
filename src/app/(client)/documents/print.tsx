@@ -4,7 +4,6 @@ import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Button } from "../../../components/ui/Button";
 import { Spinner } from "../../../components/ui/Spinner";
 import { SectionCard } from "../../../components/ui/SectionCard";
-import { Switch } from "../../../components/ui/Switch";
 import { StatusBadge } from "../../../components/ui/StatusBadge";
 import { PrintDocumentSheet } from "../../../components/print/PrintDocumentSheet";
 import type { CopyType } from "../../../components/print/PrintDocument";
@@ -28,7 +27,6 @@ import {
 } from "../../../lib/pdfRequest";
 import { useToast } from "../../../hooks/useToast";
 import { PRINT_LAYOUT_VERSION } from "../../../constants";
-import { useWorkspaceFeatures } from "../../../hooks/useAuth";
 import { parseCopyTypesParam } from "../../../lib/printExportRoute";
 
 type CopyOrder = "original-first" | "copy-first";
@@ -93,8 +91,6 @@ export default function DocumentPrintPreviewPage() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const [data, setData] = useState<PrintDocumentData | null>(null);
-  const { hasFeature } = useWorkspaceFeatures(data?.document.user_id);
-  const dnAppendixFeatureEnabled = hasFeature("dn_appendix");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [pdfError, setPdfError] = useState("");
@@ -124,9 +120,6 @@ export default function DocumentPrintPreviewPage() {
   const [lastFailedCopyType, setLastFailedCopyType] = useState<CopyType>("original");
   const abortRef = useRef<AbortController | null>(null);
   const toast = useToast();
-  const [dnAppendix, setDnAppendix] = useState(
-    data?.document.dn_appendix === true && (data?.invoiceDeliveryNotes.length ?? 0) > 0,
-  );
   const blankForm = data?.document.is_blank_form === true;
   const exportMode = searchParams.get("export") === "pdf";
   const exportCopyTypes = parseCopyTypesParam(searchParams) as CopyType[];
@@ -563,13 +556,10 @@ export default function DocumentPrintPreviewPage() {
         copyTypes={exportCopyTypes}
         interleave={searchParams.get("interleave") !== "0"}
         blankForm={blankForm}
-        dnAppendix={dnAppendix}
       />
     );
   }
 
-  const showDnAppendixOption = dnAppendixFeatureEnabled && data.invoiceDeliveryNotes.length > 0;
-  const hasDocumentOptions = showDnAppendixOption;
   const headerDescription = blankForm
     ? `${data.document.doc_number || "เอกสาร"} · ฟอร์มเปล่า — ให้พนักงานกรอกจำนวนและราคาด้วยมือ`
     : data.document.doc_number || "เอกสาร";
@@ -591,20 +581,7 @@ return (
             </div>
           }
         >
-          {hasDocumentOptions ? (
-            <div className="flex flex-col gap-2 border-b border-line pb-3 sm:flex-row sm:items-center sm:gap-4">
-              <span className="shrink-0 text-label font-medium text-ink-400 sm:w-[180px]">เนื้อหาเอกสาร</span>
-              <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
-                {showDnAppendixOption ? (
-                  <InlineControl label="แนบภาคผนวกการส่งของ">
-                    <Switch checked={dnAppendix} onChange={setDnAppendix} />
-                  </InlineControl>
-                ) : null}
-              </div>
-            </div>
-          ) : null}
-
-          <div className={`flex flex-col gap-3 ${hasDocumentOptions ? "pt-3" : ""}`}>
+          <div className="flex flex-col gap-3">
             {overflowPages.length > 0 ? (
               <div
                 role="status"

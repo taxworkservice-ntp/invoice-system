@@ -26,7 +26,6 @@ export interface InvoiceConfirmSummary {
   poNumber?: string | null;
   taskName?: string | null;
   note?: string | null;
-  appendix?: boolean;
 }
 
 export interface InvoiceConfirmTotals {
@@ -406,7 +405,6 @@ export function InvoiceCreateConfirmModal({
           {summary.taskName ? (
             <Field label="งาน / โปรเจกต์" value={summary.taskName} title={summary.taskName} />
           ) : null}
-          {summary.appendix ? <Field label="ภาคผนวก" value="แนบมาพร้อมเอกสาร" /> : null}
           {summary.note ? (
             <Field
               label="หมายเหตุ"

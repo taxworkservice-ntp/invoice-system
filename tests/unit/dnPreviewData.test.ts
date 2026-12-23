@@ -847,8 +847,8 @@ describe("print reference resolution (copied/converted drafts)", () => {
     expect(converted.referenceDoc).toBe(convertedRef);
   });
 
-  it("keeps PRINT_LAYOUT_VERSION bumped past the CSS change (v9)", () => {
-    expect(PRINT_LAYOUT_VERSION).toBe(9);
+  it("keeps PRINT_LAYOUT_VERSION bumped past the phase 3 print changes (v10)", () => {
+    expect(PRINT_LAYOUT_VERSION).toBe(10);
   });
 
   it("aligns from-quote tax fallbacks with the form when quotation fields are absent", () => {
