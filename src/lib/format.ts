@@ -42,17 +42,26 @@ export interface PaymentDetailLike {
 /**
  * Payment-method text for printed documents, including cheque reference
  * details when present: "เช็คธนาคาร · เลขที่ 0098765 · ธ.กรุงไทย · ลงวันที่ ..."
+ * Cheque dates are formatted in the workspace era like the receipt payment
+ * rows (raw non-ISO values pass through untouched).
  */
 export function paymentMethodText(
   methodLabel: string,
   doc: PaymentDetailLike,
+  era: YearEra = "be",
 ): string {
   const detail = doc.payment_detail;
   if (doc.payment_method !== "cheque" || !detail?.cheque_no) return methodLabel;
+  const rawChequeDate = (detail.cheque_date || "").trim();
+  const chequeDate = rawChequeDate
+    ? isIsoDate(rawChequeDate)
+      ? formatDocDate(rawChequeDate, era)
+      : rawChequeDate
+    : null;
   const parts = [
     `${methodLabel} ${detail.cheque_no}`,
     detail.cheque_bank || null,
-    detail.cheque_date ? `ลงวันที่ ${detail.cheque_date}` : null,
+    chequeDate ? `ลงวันที่ ${chequeDate}` : null,
   ].filter(Boolean);
   return parts.join(" · ");
 }

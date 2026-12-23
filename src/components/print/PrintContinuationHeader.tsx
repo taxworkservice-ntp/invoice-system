@@ -5,10 +5,13 @@ export function PrintContinuationHeader({
   data,
   pageIndex,
   totalPages,
+  showPageNumber = true,
 }: {
   data: PrintDocumentData;
   pageIndex: number;
   totalPages: number;
+  /** Classic V2 prints the page number in the absolute per-sheet footer instead. */
+  showPageNumber?: boolean;
 }) {
   const { clientProfile, document, customer } = data;
   const label = printTitle(document);
@@ -26,16 +29,18 @@ export function PrintContinuationHeader({
           </div>
         </div>
         <div className="text-[calc(8px*var(--modern-fs-header-info))] text-[#1F2937] leading-tight min-w-0 truncate border-l-[0.5px] border-[#D3DAE6] pl-3">
-          <span className="text-[#475467]">BILL TO </span>
+          <span className="text-[#475467] print-en-label">BILL TO </span>
           {customer.name}
         </div>
       </div>
-      <div className="flex items-center gap-3 shrink-0 text-[calc(8px*var(--modern-fs-header-info))] text-[#1F2937]">
-        <div className="text-[#475467]">
-          <span className="text-[calc(9px*var(--modern-fs-header-info))] font-semibold text-[#378ADD]">หน้า {pageIndex}</span>
-          {" / "}{totalPages}
+      {showPageNumber ? (
+        <div className="flex items-center gap-3 shrink-0 text-[calc(8px*var(--modern-fs-header-info))] text-[#1F2937]">
+          <div className="text-[#475467]">
+            <span className="text-[calc(9px*var(--modern-fs-header-info))] font-semibold text-[#378ADD]">หน้า {pageIndex}</span>
+            {" / "}{totalPages}
+          </div>
         </div>
-      </div>
+      ) : null}
     </header>
   );
 }

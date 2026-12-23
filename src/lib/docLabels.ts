@@ -121,6 +121,8 @@ export function documentTypeLabel(
       return { thai: "ใบส่งของ", en: "Delivery Note" };
     case "credit_note":
       return { thai: "ใบลดหนี้", en: "Credit Note" };
+    case "debit_note":
+      return { thai: "ใบเพิ่มหนี้", en: "Debit Note" };
     default:
       return { thai: docType, en: docType };
   }

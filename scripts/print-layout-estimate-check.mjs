@@ -124,7 +124,11 @@ async function measureVariant(page, baseUrl, variant) {
     // planner depends on the doc type / SO-header opt-in, exactly as
     // PrintDocumentClassicV2 chooses it.
     const soGroupHeader = getDnSoHeaderText(doc.doc_type, doc.dn_so_header);
-    const planInput = filterDnRefMarkers(lineItems);
+    // Legacy single header plans from render-filtered lines (markers never
+    // render); section plans keep their markers to become group headers.
+    const planInput = soGroupHeader
+      ? filterDnRenderLines(lineItems)
+      : filterDnRefMarkers(lineItems);
     const plans = soGroupHeader
       ? buildDnSoHeaderPlan(planInput, soGroupHeader)
       : doc.doc_type === "delivery_note"

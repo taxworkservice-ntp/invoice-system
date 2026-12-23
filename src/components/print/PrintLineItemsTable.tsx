@@ -66,7 +66,11 @@ export function PrintLineItemsTable({
     ? Math.max(0, MIN_MODERN_RECEIPT_ROWS - receiptInvoices.length)
     : 0;
 
-  if (document.doc_type === "billing_note" && document.vat_registered) {
+  if (
+    document.doc_type === "billing_note" &&
+    (document.vat_registered || billingNoteInvoices.length > 0)
+  ) {
+    const showVat = document.vat_registered;
     return (
       <section className="print-block mt-3">
         <div className="mb-0.5">
@@ -96,12 +100,14 @@ export function PrintLineItemsTable({
                   SUBTOTAL
                 </div>
               </th>
-              <th className="px-2 py-1.5 text-right text-[calc(9px*var(--modern-fs-thead))] font-semibold tracking-[0.06em]">
-                ภาษีมูลค่าเพิ่ม
-                <div className="text-[calc(6.5px*var(--modern-fs-en))] font-normal text-[#475467]">
-                  VAT
-                </div>
-              </th>
+              {showVat ? (
+                <th className="px-2 py-1.5 text-right text-[calc(9px*var(--modern-fs-thead))] font-semibold tracking-[0.06em]">
+                  ภาษีมูลค่าเพิ่ม
+                  <div className="text-[calc(6.5px*var(--modern-fs-en))] font-normal text-[#475467]">
+                    VAT
+                  </div>
+                </th>
+              ) : null}
               <th className="px-2 py-1.5 text-right text-[calc(9px*var(--modern-fs-thead))] font-semibold tracking-[0.06em]">
                 รวม
                 <div className="text-[calc(6.5px*var(--modern-fs-en))] font-normal text-[#475467]">
@@ -122,9 +128,11 @@ export function PrintLineItemsTable({
                 <td className="px-2 py-1.5 text-right text-[calc(10px*var(--modern-fs-num))] text-[#111827] border-t-[0.5px] border-[#E6EBF2]">
                   {formatCurrency(invoice.subtotal)}
                 </td>
-                <td className="px-2 py-1.5 text-right text-[calc(10px*var(--modern-fs-num))] text-[#111827] border-t-[0.5px] border-[#E6EBF2]">
-                  {formatCurrency(invoice.vat_amount)}
-                </td>
+                {showVat ? (
+                  <td className="px-2 py-1.5 text-right text-[calc(10px*var(--modern-fs-num))] text-[#111827] border-t-[0.5px] border-[#E6EBF2]">
+                    {formatCurrency(invoice.vat_amount)}
+                  </td>
+                ) : null}
                 <td className="px-2 py-1.5 text-right text-[calc(10px*var(--modern-fs-num))] font-medium text-[#111827] border-t-[0.5px] border-[#E6EBF2]">
                   {formatCurrency(invoice.total_amount)}
                 </td>
@@ -144,9 +152,11 @@ export function PrintLineItemsTable({
                 <td className="px-2 py-1.5 text-[calc(10px*var(--modern-fs-num))] text-right border-t-[0.5px] border-[#E6EBF2]">
                   &nbsp;
                 </td>
-                <td className="px-2 py-1.5 text-[calc(10px*var(--modern-fs-num))] text-right border-t-[0.5px] border-[#E6EBF2]">
-                  &nbsp;
-                </td>
+                {showVat ? (
+                  <td className="px-2 py-1.5 text-[calc(10px*var(--modern-fs-num))] text-right border-t-[0.5px] border-[#E6EBF2]">
+                    &nbsp;
+                  </td>
+                ) : null}
                 <td className="px-2 py-1.5 text-[calc(10px*var(--modern-fs-num))] text-right border-t-[0.5px] border-[#E6EBF2]">
                   &nbsp;
                 </td>

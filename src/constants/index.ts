@@ -378,7 +378,10 @@ export const PRINT_SHEET_HEIGHT_MM = 297;
 // that may have been backfilled with original bytes under the copy-* key.
 // 7: Modern delivery notes follow hide/blank/full price modes — retired CSS
 // that hid price columns and totals for every mode (cached PDFs must refresh).
-export const PRINT_LAYOUT_VERSION = 7;
+// 8: Classic V2 phase 1 print fixes — debit note title, non-VAT billing note
+// invoice list, DN SO-header + section-marker plan, page-number dedupe,
+// hide-English completeness and era-formatted cheque dates.
+export const PRINT_LAYOUT_VERSION = 8;
 
 /** The sheet's vertical padding — the printable content box is the A4 height
  * minus these. */

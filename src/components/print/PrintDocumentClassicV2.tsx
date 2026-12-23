@@ -211,6 +211,7 @@ export function PrintDocumentClassicV2({
   } = data;
   const lineItems = batchLineItems ?? data.lineItems;
   const era = resolveYearEra(clientProfile);
+  const hideEn = clientProfile.classic_v2_hide_english_labels === true;
   // Classic V2 detail mode: qty-0 DN marker rows and DN section-header
   // lines never render. Numbering is hierarchical (BOQ-style: groups 1..n,
   // children 1.1..) derived from the FULL line list, so numbers stay
@@ -222,18 +223,20 @@ export function PrintDocumentClassicV2({
   // Empty/neither = existing path. Markers are DN-only — other doc types
   // always take the legacy plan.
   const soGroupHeader = getDnSoHeaderText(document.doc_type, document.dn_so_header);
-  // Plan input keeps section markers (they become headers); the rendered
-  // tableLines above drop them (they never render as rows).
+  // Plan input keeps section markers (they become headers) for the section
+  // plan; the legacy single-header plan must not see them — markers never
+  // render as rows, so letting them take a number drops the header and gaps
+  // the 1.x sequence. Build that plan from render-filtered lines only.
   const fullRenderLines = filterDnRefMarkers(data.lineItems);
+  const soHeaderRenderLines = filterDnRenderLines(data.lineItems);
   const dnRowPlanById = new Map(
     (soGroupHeader
-      ? buildDnSoHeaderPlan(fullRenderLines, soGroupHeader)
+      ? buildDnSoHeaderPlan(soHeaderRenderLines, soGroupHeader)
       : document.doc_type === "delivery_note"
         ? buildDnSectionPlan(fullRenderLines, lineDeliveryNoteMap)
         : planDnRows(buildDnBlocks(fullRenderLines, lineDeliveryNoteMap))
     ).map((p) => [p.item.id, p]),
   );
-  const billingRows = batchBillingNoteInvoices ?? billingNoteInvoices;
   const receiptRows = batchReceiptInvoices ?? receiptInvoices;
   // Collapsed reference batches contain NEW row objects — the caller passes
   // the batch's real start index because indexOf can't find them.
@@ -257,8 +260,15 @@ export function PrintDocumentClassicV2({
   const isReferenceMode = isReferenceModeInvoice(document, tableLines);
   const showFullTotals = isDeliveryNote && document.show_full_totals === true;
   const isBillingNote = document.doc_type === "billing_note";
-  const isReceiptOrBillingNoteTable =
-    (isBillingNote || (document.doc_type === "receipt" && receiptRows.length > 0)) && document.vat_registered;
+  const billingRows = batchBillingNoteInvoices ?? billingNoteInvoices;
+  // A billing note's content is its linked invoice list — regardless of VAT
+  // registration (a non-VAT workspace's billing note has billing_note_invoices
+  // links and no line items). Keep the legacy empty-table path only for a VAT
+  // note with no linked rows.
+  const showBillingNoteTable = isBillingNote && (document.vat_registered || billingRows.length > 0);
+  const showReceiptSummaryTable =
+    document.doc_type === "receipt" && receiptRows.length > 0 && document.vat_registered;
+  const isReceiptOrBillingNoteTable = showBillingNoteTable || showReceiptSummaryTable;
   // The bottom-row divider uses the 88/48 VAT-edge grid for the
   // billing-note/receipt summary tables and the 122/60 detail grid otherwise.
   const useSummaryGrid = isReceiptOrBillingNoteTable;
@@ -648,7 +658,7 @@ export function PrintDocumentClassicV2({
 
   const payInfo = [
     showPaymentMethod && document.payment_method
-      ? `วิธีชำระเงิน: ${paymentMethodText(PAYMENT_METHOD_LABELS[document.payment_method] || document.payment_method, document)}`
+      ? `วิธีชำระเงิน: ${paymentMethodText(PAYMENT_METHOD_LABELS[document.payment_method] || document.payment_method, document, era)}`
       : null,
     document.doc_type === "receipt" && document.amount_received != null
       ? `จำนวนเงินที่รับ: ${formatCurrency(document.amount_received)}`
@@ -686,7 +696,7 @@ export function PrintDocumentClassicV2({
       ref={sheetRef}
       className={
         `print-sheet print-theme-classic print-theme-classic-v2${isCopy ? " print-copy" : ""}${documentClass}`
-        + `${clientProfile.classic_v2_hide_english_labels ? " print-hide-en" : ""}`
+        + `${hideEn ? " print-hide-en" : ""}`
         + `${clientProfile.classic_v2_compact_signature ? " print-sig-compact" : ""}`
         + `${clientProfile.classic_v2_regular_item_font ? " print-regular-items" : ""}`
         + `${compactDn ? " print-dn-compact" : ""}`
@@ -718,6 +728,7 @@ export function PrintDocumentClassicV2({
           data={data}
           pageIndex={pageIndex}
           totalPages={totalPages}
+          showPageNumber={false}
         />
       )}
       {showHeader && (
@@ -908,17 +919,17 @@ export function PrintDocumentClassicV2({
 
       {/* ============== ITEMS TABLE ============== */}
       <section className="print-classic-items-wrap">
-        {isBillingNote && document.vat_registered ? (
+        {showBillingNoteTable ? (
           <div className="print-classic-items-title">
-            รายการใบแจ้งหนี้ (INVOICES)
+            รายการใบแจ้งหนี้{" "}
+            <span className="print-en-label">(INVOICES)</span>
           </div>
-        ) : document.doc_type === "receipt" &&
-          receiptRows.length > 0 &&
-          document.vat_registered ? (
+        ) : showReceiptSummaryTable ? (
           <div className="print-classic-items-title">
-            {data.receiptPaidViaBillingNote
-              ? "ใบวางบิลที่ชำระ (PAID BILLING NOTE)"
-              : "รายการที่ชำระ (PAID INVOICES)"}
+            {data.receiptPaidViaBillingNote ? "ใบวางบิลที่ชำระ" : "รายการที่ชำระ"}{" "}
+            <span className="print-en-label">
+              {data.receiptPaidViaBillingNote ? "(PAID BILLING NOTE)" : "(PAID INVOICES)"}
+            </span>
           </div>
         ) : (
           <div className="print-classic-items-title">
@@ -928,15 +939,15 @@ export function PrintDocumentClassicV2({
         )}
 
         <div className="print-classic-table-frame">
-          {isBillingNote && document.vat_registered ? (
+          {showBillingNoteTable ? (
             <table className="print-classic-items-table">
               <colgroup>
                 <col style={{ width: "12mm" }} />
                 <col style={{ width: "32mm" }} />
                 <col style={{ width: "20mm" }} />
                 <col style={{ width: "24mm" }} />
-                <col style={{ width: "24mm" }} />
-                <col style={{ width: "24mm" }} />
+                {document.vat_registered ? <col style={{ width: "24mm" }} /> : null}
+                <col style={{ width: document.vat_registered ? "24mm" : "48mm" }} />
               </colgroup>
               <thead>
                 <tr>
@@ -952,9 +963,11 @@ export function PrintDocumentClassicV2({
                   <th style={{ textAlign: "right" }}>
                     มูลค่า<span className="en">SUBTOTAL</span>
                   </th>
-                  <th style={{ textAlign: "right" }}>
-                    ภาษีมูลค่าเพิ่ม<span className="en">VAT</span>
-                  </th>
+                  {document.vat_registered ? (
+                    <th style={{ textAlign: "right" }}>
+                      ภาษีมูลค่าเพิ่ม<span className="en">VAT</span>
+                    </th>
+                  ) : null}
                   <th style={{ textAlign: "right" }}>
                     รวม<span className="en">AMOUNT</span>
                   </th>
@@ -967,7 +980,9 @@ export function PrintDocumentClassicV2({
                     <td>{inv.invoice_number}</td>
                     <td>{formatPrintDate(inv.issue_date, era)}</td>
                     <td className="right">{formatCurrency(inv.subtotal)}</td>
-                    <td className="right">{formatCurrency(inv.vat_amount)}</td>
+                    {document.vat_registered ? (
+                      <td className="right">{formatCurrency(inv.vat_amount)}</td>
+                    ) : null}
                     <td className="right bold">
                       {formatCurrency(inv.total_amount)}
                     </td>
@@ -982,15 +997,13 @@ export function PrintDocumentClassicV2({
                     <td>&nbsp;</td>
                     <td className="center">&nbsp;</td>
                     <td className="right">&nbsp;</td>
-                    <td className="right">&nbsp;</td>
+                    {document.vat_registered ? <td className="right">&nbsp;</td> : null}
                     <td className="right bold">&nbsp;</td>
                   </tr>
                 ))}
               </tbody>
             </table>
-          ) : document.doc_type === "receipt" &&
-            receiptRows.length > 0 &&
-            document.vat_registered ? (
+          ) : showReceiptSummaryTable ? (
             <table className="print-classic-items-table">
               <colgroup>
                 <col style={{ width: "12mm" }} />
@@ -1369,7 +1382,8 @@ export function PrintDocumentClassicV2({
                 {classicTerms.length > 0 ? (
                   <section className="print-classic-terms-section">
                     <div className="print-classic-terms-title">
-                      หมายเหตุ (REMARK)
+                      หมายเหตุ{" "}
+                      <span className="print-en-label">(REMARK)</span>
                     </div>
                     <ol className="print-classic-note-list">
                       {classicTerms.map((term, index) => (
@@ -1381,7 +1395,8 @@ export function PrintDocumentClassicV2({
                 {paymentLines.length > 0 && !isReceipt ? (
                   <section className="print-classic-terms-section print-classic-terms-section--payment">
                     <div className="print-classic-terms-title">
-                      รายละเอียดการชำระเงิน (PAYMENT)
+                      รายละเอียดการชำระเงิน{" "}
+                      <span className="print-en-label">(PAYMENT)</span>
                     </div>
                     <ul className="print-classic-payment-list">
                       {paymentLines.map((line) => (
@@ -1394,7 +1409,8 @@ export function PrintDocumentClassicV2({
                   <section className="print-classic-terms-section">
                     <div className="print-classic-settle-head">
                       <div className="print-classic-terms-title">
-                        สถานะการชำระเงิน (SETTLEMENT)
+                        สถานะการชำระเงิน{" "}
+                        <span className="print-en-label">(SETTLEMENT)</span>
                       </div>
                       {receiptPaidInFull ? (
                         <span className="print-classic-paid-badge">
@@ -1404,15 +1420,24 @@ export function PrintDocumentClassicV2({
                       ) : null}
                     </div>
                     <div className="print-classic-settle-row">
-                      <span>ยอดตามเอกสารอ้างอิง (REFERENCE AMOUNT)</span>
+                      <span>
+                        ยอดตามเอกสารอ้างอิง{" "}
+                        <span className="print-en-label">(REFERENCE AMOUNT)</span>
+                      </span>
                       <span>{formatCurrency(receiptReferenceAmount)}</span>
                     </div>
                     <div className="print-classic-settle-row">
-                      <span>ยอดชำระสะสมก่อนหักภาษี ณ ที่จ่าย (TOTAL SETTLED)</span>
+                      <span>
+                        ยอดชำระสะสมก่อนหักภาษี ณ ที่จ่าย{" "}
+                        <span className="print-en-label">(TOTAL SETTLED)</span>
+                      </span>
                       <span>{formatCurrency(receiptCumulativePaid ?? 0)}</span>
                     </div>
                     <div className="print-classic-settle-row">
-                      <span>ยอดคงเหลือค้างชำระ (BALANCE DUE)</span>
+                      <span>
+                        ยอดคงเหลือค้างชำระ{" "}
+                        <span className="print-en-label">(BALANCE DUE)</span>
+                      </span>
                       <span>{formatCurrency(receiptOutstanding ?? 0)}</span>
                     </div>
                   </section>
@@ -1420,7 +1445,8 @@ export function PrintDocumentClassicV2({
                 {(document.doc_type === "credit_note" || document.doc_type === "debit_note") && referenceDoc ? (
                   <section className="print-classic-terms-section">
                     <div className="print-classic-terms-title">
-                      อ้างอิงใบกำกับภาษีเดิม (ORIGINAL TAX INVOICE)
+                      อ้างอิงใบกำกับภาษีเดิม{" "}
+                      <span className="print-en-label">(ORIGINAL TAX INVOICE)</span>
                     </div>
                     <div className="print-classic-settle-row">
                       <span>เลขที่ / วันที่</span>
@@ -1590,7 +1616,7 @@ export function PrintDocumentClassicV2({
                     {isQuotation && document.wht_rate > 0 ? (
                       <div className="print-classic-quotation-wht-note">
                         ราคานี้ไม่รวมภาษีหัก ณ ที่จ่าย (ถ้ามี)
-                        <span className="print-classic-quotation-wht-note-en">
+                        <span className="print-classic-quotation-wht-note-en print-en-label">
                           Excluding withholding tax, if any.
                         </span>
                       </div>
@@ -1609,7 +1635,8 @@ export function PrintDocumentClassicV2({
           className="mt-1.5 text-center text-[#94a3b8] tracking-[0.08em] border-b-[0.5px] border-[#D3DAE6] pb-1"
           style={{ fontSize: "calc(8.5px * var(--classic-fs-items, 1))" }}
         >
-          รายการต่อไป… (CONTINUED)
+          รายการต่อไป…{" "}
+          <span className="print-en-label">(CONTINUED)</span>
         </div>
       )}
 
@@ -1697,7 +1724,8 @@ export function PrintDocumentClassicV2({
                   <>
                     <div className="print-classic-sig-cell print-classic-pay-cell">
                       <div className="print-classic-pay-title">
-                        รายละเอียดการชำระเงิน (PAYMENT)
+                        รายละเอียดการชำระเงิน{" "}
+                        <span className="print-en-label">(PAYMENT)</span>
                       </div>
                       {(() => {
                         const method = document.payment_method;
@@ -2000,7 +2028,7 @@ export function PrintDocumentClassicV2({
         <div className="print-copy-watermark">ฉบับสำเนา</div>
       )}
 
-      {totalPages > 1 && (
+      {totalPages > 1 && !showInitialsStrip && (
         <div className="print-classic-page-no">
           หน้า {pageIndex}/{totalPages}
         </div>

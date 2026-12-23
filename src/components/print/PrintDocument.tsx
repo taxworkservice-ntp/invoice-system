@@ -277,6 +277,7 @@ export function PrintDocument({
                     {paymentMethodText(
                       PAYMENT_METHOD_LABELS[data.document.payment_method] || data.document.payment_method,
                       data.document,
+                      era,
                     )}
                   </div>
                 ) : null}

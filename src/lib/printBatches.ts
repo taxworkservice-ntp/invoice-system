@@ -5,6 +5,7 @@ import {
   buildDnSectionPlan,
   buildDnSoHeaderPlan,
   dnHeaderLabel,
+  filterDnRenderLines,
   getDnSoHeaderText,
   planDnRows,
 } from "./dnGroups";
@@ -164,7 +165,12 @@ export function getPrintBatches(
   const stripReserveMm = isClassicV2 && data.clientProfile.classic_v2_sign_every_page === true
     ? CLASSIC_V2_SIG_STRIP_MM
     : 0;
-  if (data.document.doc_type === "billing_note" && data.document.vat_registered) {
+  // A billing note's rows are its linked invoice list for both VAT and
+  // non-VAT workspaces (mirrors PrintDocumentClassicV2 / PrintLineItemsTable).
+  if (
+    data.document.doc_type === "billing_note" &&
+    (data.document.vat_registered || data.billingNoteInvoices.length > 0)
+  ) {
     return paginateRows(
       data.billingNoteInvoices,
       data.template,
@@ -222,8 +228,12 @@ export function getPrintBatches(
     // lines only, so markers never paginate as rows. Pagination and
     // render share the predicates, so they can never disagree.
     const soGroupHeader = getDnSoHeaderText(data.document.doc_type, data.document.dn_so_header);
+    // Legacy single header: markers never render as rows, so the plan must be
+    // built from render-filtered lines or the header attaches to a marker and
+    // the 1.x numbering skips. Section plans still need their markers.
+    const soHeaderRenderLines = filterDnRenderLines(filteredLineItems);
     const rowPlan = soGroupHeader
-      ? buildDnSoHeaderPlan(itemsForPagination, soGroupHeader)
+      ? buildDnSoHeaderPlan(soHeaderRenderLines, soGroupHeader)
       : data.document.doc_type === "delivery_note"
         ? buildDnSectionPlan(itemsForPagination, data.lineDeliveryNoteMap)
         : planDnRows(buildDnBlocks(itemsForPagination, data.lineDeliveryNoteMap));
