@@ -19,6 +19,7 @@ import { getRowBudgets } from "../../lib/pagination";
 import { PRINT_SHEET_HEIGHT_MM, PRINT_SHEET_HEIGHT_PX, PRINT_SHEET_PADDING_Y_MM } from "../../constants";
 import {
   estimateClassicV2FullRowHeight,
+  estimateClassicV2TermsExtraReserveMm,
   estimateLineItemHeight,
   estimateSummaryRowHeight,
 } from "../../lib/printRowHeight";
@@ -373,19 +374,6 @@ export function PrintDocumentClassicV2({
   const reserveTotalsBlock =
     document.doc_type !== "delivery_note" ||
     (document.hide_amounts_on_print === false && !blankForm);
-  // At extreme scales the full-page header + totals + signature band cannot
-  // share the final page; the paginator falls back to the compact continuation
-  // header there. Mirror the same predicate here so preview/PDF match.
-  const fullHeaderFitsLast = classicV2FullHeaderLastFits({
-    profile: fixedProfile,
-    scales: classicBudgetScales,
-    reserveTotalsBlock,
-  });
-  const effectiveFullHeaderPerPage =
-    fullHeaderPerPage && (pageMode !== "last" || fullHeaderFitsLast);
-  const showHeader =
-    pageMode === "single" || pageMode === "first" || (effectiveFullHeaderPerPage && isContinuationPage);
-  const showContinuationHeader = isContinuationPage && !effectiveFullHeaderPerPage;
   const label = printTitle(document);
   const copyLabel = COPY_LABELS[copyType];
   const classicTerms = resolveTermsByType(clientProfile.classic_terms_by_type, clientProfile.classic_terms, document.doc_type);
@@ -481,9 +469,14 @@ export function PrintDocumentClassicV2({
             (compactDn ? CLASSIC_V2_COMPACT_DN_BONUS_MM.last : 0),
         }
       : undefined;
+  const termsExtraMm = estimateClassicV2TermsExtraReserveMm(
+    classicTerms,
+    totalsScaleMult,
+  );
   const baseExtraReserveMm =
     (document.customer_po_number ? metaRowReserveMm : 0) * headerScaleMult +
-    effectiveNoteRowMm;
+    effectiveNoteRowMm +
+    termsExtraMm;
   // Classic V2 invoice DN-reference table: same predicate/budget as
   // getPrintBatches. It renders once on the last/single page when it fits;
   // otherwise the plan appends dedicated dn_reference pages.
@@ -511,6 +504,23 @@ export function PrintDocumentClassicV2({
     });
   const dnRefReserveMm = hasDnRefTable && dnRefFitsLast ? dnRefHeightMm : 0;
   const totalExtraReserveMm = baseExtraReserveMm + dnRefReserveMm;
+  // At extreme scales the full-page header + totals + signature band cannot
+  // share the final page; the paginator falls back to the compact continuation
+  // header there. Mirror the same predicate here (including the footer reserve)
+  // so preview/PDF match.
+  const fullHeaderFitsLast = classicV2FullHeaderLastFits({
+    profile: fixedProfile,
+    scales: classicBudgetScales,
+    reserveTotalsBlock,
+    extraReserveMm: baseExtraReserveMm,
+  });
+  const effectiveFullHeaderPerPage =
+    fullHeaderPerPage && (pageMode !== "last" || fullHeaderFitsLast);
+  const showHeader =
+    pageMode === "single" ||
+    pageMode === "first" ||
+    (effectiveFullHeaderPerPage && isContinuationPage);
+  const showContinuationHeader = isContinuationPage && !effectiveFullHeaderPerPage;
 
   const sheetClassName =
     `print-sheet print-theme-classic print-theme-classic-v2${isCopy ? " print-copy" : ""}${documentClass}` +
@@ -555,9 +565,9 @@ export function PrintDocumentClassicV2({
   const modelledBlankRowMm = Math.max(
     1,
     isSummaryTable
-      ? // Summary cells use the numeric scale; the row estimator has no safety
-        // margin, so charge the same 0.8mm as the generic filler metric.
-        estimateSummaryRowHeight("classic_v2", itemsScaleMult, numScaleMult) + 0.8
+      ? // Summary cells use the numeric scale; estimateSummaryRowHeight now
+        // includes the real CSS metric + per-row safety margin.
+        estimateSummaryRowHeight("classic_v2", itemsScaleMult, numScaleMult)
       : // Charge a filler row what it really renders: the same single-line row
         // metric the paginator uses for content (text line + safety margin).
         // The bare base row under-counts by ~0.8mm per row, which is enough to
@@ -585,6 +595,7 @@ export function PrintDocumentClassicV2({
           // space we are about to fill.
           reserveTotalsBlock,
           fixedProfile,
+          fullHeaderReserveMm: baseExtraReserveMm,
         },
       );
       const budget = pageMode === "last" ? budgets.last : budgets.first;
@@ -669,7 +680,9 @@ export function PrintDocumentClassicV2({
 
     const MM_PER_PX = 25.4 / 96;
     // The content box, measured from the sheet's top edge: the page is A4
-    // tall and the sheet's padding sits above and below the content.
+    // tall and the sheet's padding sits above and below the content. `tableTop`
+    // below is also measured from the sheet's top edge (so it already includes
+    // the 10mm top padding); only the bottom padding is subtracted here.
     const contentBoxMm = PRINT_SHEET_HEIGHT_MM - PRINT_SHEET_PADDING_Y_MM;
 
     const measure = () => {
@@ -1804,7 +1817,7 @@ export function PrintDocumentClassicV2({
 
       {lineItems.length > 0 && pageMode !== "single" && pageMode !== "last" && (
         <div
-          className="mt-1.5 text-center text-[#94a3b8] tracking-[0.08em] border-b-[0.5px] border-[#D3DAE6] pb-1"
+          className="print-classic-continued-marker mt-1.5 text-center text-[#94a3b8] tracking-[0.08em] border-b-[0.5px] border-[#D3DAE6] pb-1"
           style={{ fontSize: "calc(8.5px * var(--classic-fs-items, 1))" }}
         >
           รายการต่อไป…{" "}

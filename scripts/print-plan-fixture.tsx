@@ -97,7 +97,28 @@ const receiptMode = param("receiptMode", "cash");
 const dnRefCount = num("dnRefCount", 0);
 const simple = flag("simple");
 const noNote = flag("noNote");
+const longNote = flag("longNote");
+const longTerms = flag("longTerms");
 const copyType: CopyType = param("copy", "original") === "copy" ? "copy" : "original";
+
+const LONG_NOTE =
+  "Deliver during business hours only. Contact accounting before collection. " +
+  "Goods remain company property until paid in full; keep the signed delivery receipt on file.\n" +
+  "For returns or discrepancies, notify us within seven days with the delivery note number and photos " +
+  "of the packaging and affected items so the warehouse team can trace the batch.\n" +
+  "Installation and training are scheduled separately; confirm the site access window at least two " +
+  "business days in advance and make sure a responsible representative is available to sign off.\n" +
+  "Any additional work outside the agreed scope, including weekend or after-hours visits, will be " +
+  "quoted separately and requires written approval before scheduling.";
+
+const LONG_TERMS = [
+  "Payment is due within the stated credit term from the issue date.",
+  "Goods remain company property until payment has been received in full.",
+  "Returns or claims must be notified within seven days with the delivery note.",
+  "Installation and training are scheduled separately by the project coordinator.",
+  "Late payment may suspend further deliveries until the balance is settled.",
+  "Please keep this document with the delivery note and tax invoice for records.",
+];
 
 const customer: Customer = {
   id: "customer-layout-baseline",
@@ -605,6 +626,35 @@ if (docType === "invoice") {
 if (noNote) {
   doc = { ...doc, note: null };
 }
+if (longNote) {
+  doc = { ...doc, note: LONG_NOTE };
+}
+if (longTerms) {
+  clientProfile.classic_terms = LONG_TERMS.join("\n");
+}
+// Optional per-section font scales (mirrors the settings UI slots).
+const sectionEntries: Record<string, string | null> = {
+  header: params.get("secHeader"),
+  header_company: params.get("secCompany"),
+  header_title: params.get("secTitle"),
+  header_info: params.get("secInfo"),
+  items: params.get("secItems"),
+  num: params.get("secNum"),
+  thead: params.get("secThead"),
+  totals: params.get("secTotals"),
+  totals_net: params.get("secNet"),
+  payment: params.get("secPayment"),
+  terms: params.get("secTerms"),
+  footer: params.get("secFooter"),
+  en: params.get("secEn"),
+};
+const sectionScales: Record<string, string> = {};
+for (const [key, value] of Object.entries(sectionEntries)) {
+  if (value && value !== "inherit") sectionScales[key] = value;
+}
+if (Object.keys(sectionScales).length > 0) {
+  clientProfile.pdf_section_font_scales = sectionScales;
+}
 
 const data: PrintDocumentData = {
   document: doc,
@@ -655,6 +705,9 @@ const entries = buildPrintSheetPlan(data, {
     receiptMode,
     dnRefCount,
     simple,
+    longNote,
+    longTerms,
+    sectionScales,
   },
   data,
   entries: entries.map((entry) => ({

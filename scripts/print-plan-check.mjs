@@ -221,6 +221,131 @@ addCase("invoice-60-hideEn-xlarge", { docType: "invoice", lines: 60, hideEn: tru
 addCase("invoice-60-compactSig-xlarge", { docType: "invoice", lines: 60, compactSig: true, scale: "xlarge" });
 addCase("invoice-60-signEveryPage-xlarge", { docType: "invoice", lines: 60, signEveryPage: true, scale: "xlarge" });
 
+/* ---------- custom pt grid (settings UI allows 2–13.5pt, 0.5pt steps) ---------- */
+for (const pt of ["8", "8.5", "9.5", "10", "11", "11.5", "12.5", "13.5"]) {
+  addCase(`billing-vat-100-pt${pt.replace(".", "")}`, {
+    docType: "billing_note",
+    summaryRows: 100,
+    scale: `pt:${pt}`,
+  });
+  addCase(`receipt-100-pt${pt.replace(".", "")}`, {
+    docType: "receipt",
+    summaryRows: 100,
+    receiptMode: "cash",
+    scale: `pt:${pt}`,
+  });
+  addCase(`delivery-soGroups-pt${pt.replace(".", "")}`, {
+    docType: "delivery_note",
+    lines: 6,
+    dnMode: "soGroups",
+    scale: `pt:${pt}`,
+  });
+}
+addCase("invoice-4-fullHeader-pt85", { docType: "invoice", lines: 4, fullHeader: true, scale: "pt:8.5" });
+addCase("invoice-4-fullHeader-pt95", { docType: "invoice", lines: 4, fullHeader: true, scale: "pt:9.5" });
+addCase("invoice-4-fullHeader-pt11", { docType: "invoice", lines: 4, fullHeader: true, scale: "pt:11" });
+addCase("invoice-4-fullHeader-pt115", { docType: "invoice", lines: 4, fullHeader: true, scale: "pt:11.5" });
+addCase("invoice-4-fullHeader-pt125", { docType: "invoice", lines: 4, fullHeader: true, scale: "pt:12.5" });
+addCase("invoice-4-fullHeader-pt135", { docType: "invoice", lines: 4, fullHeader: true, scale: "pt:13.5" });
+addCase("invoice-30-fullHeader-pt11", { docType: "invoice", lines: 30, fullHeader: true, scale: "pt:11" });
+
+/* ---------- credit / debit full-header at large scales ---------- */
+addCase("credit-4-fullHeader-xlarge", { docType: "credit_note", lines: 4, fullHeader: true, scale: "xlarge" });
+addCase("credit-30-fullHeader-xlarge", { docType: "credit_note", lines: 30, fullHeader: true, scale: "xlarge" });
+addCase("debit-4-fullHeader-xlarge", { docType: "debit_note", lines: 4, fullHeader: true, scale: "xlarge" });
+addCase("debit-30-fullHeader-xlarge", { docType: "debit_note", lines: 30, fullHeader: true, scale: "xlarge" });
+addCase("credit-4-fullHeader-pt11", { docType: "credit_note", lines: 4, fullHeader: true, scale: "pt:11" });
+addCase("debit-4-fullHeader-pt11", { docType: "debit_note", lines: 4, fullHeader: true, scale: "pt:11" });
+
+/* ---------- delivery soGroups at xxlarge / xxxlarge ---------- */
+addCase("delivery-soGroups-xxlarge", { docType: "delivery_note", lines: 6, dnMode: "soGroups", scale: "xxlarge" });
+addCase("delivery-soGroups-xxxlarge", { docType: "delivery_note", lines: 6, dnMode: "soGroups", scale: "xxxlarge" });
+addCase("delivery-soGroups-30-xxlarge", { docType: "delivery_note", lines: 30, dnMode: "soGroups", scale: "xxlarge" });
+
+/* ---------- DN reference table at max scale ---------- */
+addCase("invoice-dnref-4-pt125", { docType: "invoice", lines: 4, dnRefCount: 3, scale: "pt:12.5" });
+addCase("invoice-dnref-4-pt135", { docType: "invoice", lines: 4, dnRefCount: 3, scale: "pt:13.5" });
+addCase("invoice-dnref-30-pt135", { docType: "invoice", lines: 30, dnRefCount: 3, scale: "pt:13.5" });
+
+/* ---------- per-section font scales ---------- */
+addCase("invoice-30-section-scales", {
+  docType: "invoice",
+  lines: 30,
+  secHeader: "large",
+  secItems: "pt:11",
+  secTotals: "pt:10",
+  secFooter: "large",
+});
+addCase("invoice-4-fullHeader-section-scales", {
+  docType: "invoice",
+  lines: 4,
+  fullHeader: true,
+  secHeader: "pt:10",
+  secItems: "pt:11",
+  secTotals: "pt:11",
+  secFooter: "pt:9",
+});
+addCase("delivery-soGroups-section-scales", {
+  docType: "delivery_note",
+  lines: 6,
+  dnMode: "soGroups",
+  secHeader: "pt:10",
+  secItems: "pt:12.5",
+  secTerms: "pt:11",
+  secFooter: "pt:10",
+});
+addCase("billing-100-section-scales", {
+  docType: "billing_note",
+  summaryRows: 100,
+  secHeader: "pt:9.5",
+  secItems: "pt:9.5",
+  secNum: "pt:10",
+  secThead: "pt:10",
+  secTotals: "pt:9",
+  secFooter: "pt:9",
+});
+addCase("receipt-100-section-fullHeader", {
+  docType: "receipt",
+  summaryRows: 100,
+  receiptMode: "cash",
+  fullHeader: true,
+  secHeader: "pt:10",
+  secItems: "pt:9.5",
+  secFooter: "pt:10",
+});
+
+/* ---------- long note / long terms ---------- */
+addCase("invoice-30-longNoteTerms", { docType: "invoice", lines: 30, longNote: true, longTerms: true });
+addCase("invoice-30-longNoteTerms-large", { docType: "invoice", lines: 30, longNote: true, longTerms: true, scale: "large" });
+addCase("invoice-30-longNoteTerms-xlarge", { docType: "invoice", lines: 30, longNote: true, longTerms: true, scale: "xlarge" });
+addCase("invoice-4-longNoteTerms-fullHeader-xlarge", {
+  docType: "invoice",
+  lines: 4,
+  fullHeader: true,
+  longNote: true,
+  longTerms: true,
+  scale: "xlarge",
+});
+addCase("invoice-4-longNoteTerms-fullHeader-pt11", {
+  docType: "invoice",
+  lines: 4,
+  fullHeader: true,
+  longNote: true,
+  longTerms: true,
+  scale: "pt:11",
+});
+addCase("delivery-soGroups-longTerms", { docType: "delivery_note", lines: 6, dnMode: "soGroups", longTerms: true });
+addCase("delivery-soGroups-longTerms-xlarge", {
+  docType: "delivery_note",
+  lines: 6,
+  dnMode: "soGroups",
+  longTerms: true,
+  scale: "xlarge",
+});
+addCase("billing-100-longTerms", { docType: "billing_note", summaryRows: 100, longTerms: true });
+addCase("billing-100-longTerms-xlarge", { docType: "billing_note", summaryRows: 100, longTerms: true, scale: "xlarge" });
+addCase("quotation-2-longTerms", { docType: "quotation", lines: 2, longTerms: true });
+
 function specToQuery(spec) {
   const url = new URLSearchParams();
   for (const [key, value] of Object.entries(spec)) {
@@ -316,32 +441,72 @@ async function renderCase(page, baseUrl, testCase) {
   }, MM_PER_PX);
 }
 
-function scaleMult(scale) {
-  if (!scale || scale === "default" || scale === "normal") return 1;
-  const presets = {
-    small: 0.8,
-    large: 1.2,
-    xlarge: 1.4,
-    xxlarge: 1.6,
-    xxxlarge: 13 / 7.5,
-  };
-  if (presets[scale] != null) return presets[scale];
-  if (scale.startsWith("pt:")) {
-    const pt = Number(scale.slice(3));
+function valueMult(value) {
+  if (!value || value === "inherit") return null;
+  if (value === "small") return 0.8;
+  if (value === "normal" || value === "default") return 1;
+  if (value === "large") return 1.2;
+  if (value === "xlarge") return 1.4;
+  if (value === "xxlarge") return 1.6;
+  if (value === "xxxlarge") return 13 / 7.5;
+  if (value.startsWith("pt:")) {
+    const pt = Number(value.slice(3));
     if (Number.isFinite(pt)) return Math.min(13.5, Math.max(2, pt)) / 7.5;
   }
   return 1;
 }
 
+function scaleMult(scale) {
+  if (!scale || scale === "default" || scale === "normal") return 1;
+  return valueMult(scale) ?? 1;
+}
+
+function effectiveSectionMult(spec, slot) {
+  const global = scaleMult(spec.scale);
+  const keyOf = {
+    header_company: "secCompany",
+    header_title: "secTitle",
+    header_info: "secInfo",
+    header: "secHeader",
+    items: "secItems",
+    num: "secNum",
+    thead: "secThead",
+    totals: "secTotals",
+    totals_net: "secNet",
+    payment: "secPayment",
+    terms: "secTerms",
+    footer: "secFooter",
+    en: "secEn",
+  };
+  const chain =
+    slot === "header_company" || slot === "header_title" || slot === "header_info"
+      ? [slot, "header"]
+      : slot === "header"
+        ? ["header"]
+        : slot === "en"
+          ? ["en"]
+          : [slot];
+  for (const key of chain) {
+    const value = spec[keyOf[key]];
+    const mult = valueMult(value);
+    if (mult != null) return mult;
+  }
+  return global;
+}
+
 function validate(testCase, report) {
   const problems = [];
-  const { spec, sheets } = report;
+  const { sheets } = report;
+  const spec = testCase.spec;
   const limit = A4_HEIGHT_MM + A4_TOLERANCE_MM;
   const docType = spec.docType;
   const isDelivery = docType === "delivery_note";
   const hideDeliveryAmounts = isDelivery && (spec.dnMode === "hidden" || spec.dnMode === "soGroups" || spec.dnMode === "legacySoHeader");
   const isBlank = !!spec.blankForm || spec.dnMode === "blank";
-  const expectedMult = scaleMult(spec.scale);
+  const expectedCompanyMult = effectiveSectionMult(spec, "header_company");
+  const expectedTitleMult = effectiveSectionMult(spec, "header_title");
+  const expectedInfoMult = effectiveSectionMult(spec, "header_info");
+  const expectedEnMult = effectiveSectionMult(spec, "en");
   let sawContinuationHeader = false;
 
   if (sheets.length === 0) {
@@ -374,10 +539,10 @@ function validate(testCase, report) {
           );
         }
       };
-      near(c.companyPx, 11 * expectedMult, "company");
-      near(c.titlePx, 7.5 * expectedMult, "title");
-      near(c.infoPx, 8 * expectedMult, "info");
-      near(c.billtoPx, 8 * expectedMult, "BILL TO");
+      near(c.companyPx, 11 * expectedCompanyMult, "company");
+      near(c.titlePx, 7.5 * expectedTitleMult, "title");
+      near(c.infoPx, 8 * expectedInfoMult, "info");
+      near(c.billtoPx, 8 * expectedEnMult, "BILL TO");
       if (spec.hideEn) {
         if (c.billtoDisplay !== "none") problems.push(`page ${page}: continuation BILL TO visible with hide-English`);
       } else if (c.billtoDisplay === "none") {
@@ -488,6 +653,7 @@ try {
   for (const testCase of cases) {
     if (filter && !testCase.name.includes(filter)) continue;
     let report;
+    pageErrors.length = 0;
     try {
       report = await renderCase(page, baseUrl, testCase);
     } catch (error) {
@@ -498,6 +664,9 @@ try {
       continue;
     }
     const problems = validate(testCase, report);
+    if (pageErrors.length > 0) {
+      problems.push(`page errors: ${pageErrors.slice(-3).join(" | ")}`);
+    }
     const ok = problems.length === 0;
     if (!ok) failures += 1;
     const heights = report.sheets.map((s) => s.heightMm.toFixed(1));

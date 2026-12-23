@@ -41,6 +41,12 @@ const SUBLINE_MM = { modern: 3.7, classic: 3.4 };
 // Conservative per-row fudge so section gaps / rounding never pack a page
 // tighter than it can render.
 const ROW_SAFETY_MM = 0.8;
+// Classic V2 summary table row CSS (billing-note / receipt invoice list):
+// 1.5mm cell padding × 2 + 0.5px bottom border = 3.132mm, and 7.5pt × 1.3
+// line-height = 3.4396mm per scale unit. The old 3.1 + 3.4×scale model under-
+// counted by ~0.1–0.2mm per row at custom scales.
+const CLASSIC_V2_SUMMARY_ROW_FIXED_MM = 3.132;
+const CLASSIC_V2_SUMMARY_ROW_LINE_MM = 3.44;
 // Classic DN header rows render at 11pt (taller than a normal 7.5pt row).
 const DN_HEADER_MM = { modern: 6.9, classic: 8.1 };
 // Classic V2 DN group bands (ใบส่งของ DN-… divider row) — slim full-width
@@ -273,6 +279,17 @@ export function estimateSummaryRowHeight(
    */
   numScale?: number,
 ): number {
+  if (template === "classic_v2") {
+    // Real Classic V2 summary cell CSS: 1.5mm padding × 2 + 0.5px bottom border
+    // (~3.132mm) + 7.5pt × 1.3 line-height × scale (~3.44mm × scale), plus the
+    // same per-row safety margin as the line-item estimator.
+    const scale = numScale ?? fontScale;
+    return (
+      CLASSIC_V2_SUMMARY_ROW_FIXED_MM +
+      CLASSIC_V2_SUMMARY_ROW_LINE_MM * scale +
+      ROW_SAFETY_MM
+    );
+  }
   return getBaseRowMm(template, numScale ?? fontScale);
 }
 
@@ -337,6 +354,30 @@ export function estimateDnReferenceTableHeightMm(
     rowCount * estimateDnReferenceRowHeightMm(opts) +
     DN_REF_TABLE_SAFETY_MM
   );
+}
+
+// Classic V2 closing terms (`หมายเหตุ (REMARK)`) live inside the bottom row's
+// terms column. The measured BOTTOM_ROW_MM tables were calibrated with the
+// fixture's 3 short terms; extra wrapped/extra terms grow that column beyond
+// the measured baseline. Charge the extra lines beyond the 3-line baseline
+// (title/padding cancel because the baseline already includes them).
+const TERMS_BASELINE_LINES = 3;
+const TERMS_CHARS_PER_LINE = 65; // ~114mm terms column at 7.5pt (conservative)
+const TERMS_LINE_MM = 3.836; // 7.5pt × 1.45 line-height
+const TERMS_ITEM_GAP_MM = 0.5;
+
+export function estimateClassicV2TermsExtraReserveMm(
+  terms: readonly string[],
+  totalsScale = 1,
+): number {
+  if (terms.length === 0) return 0;
+  const charsPerLine = Math.max(
+    1,
+    Math.floor(TERMS_CHARS_PER_LINE / Math.max(1, totalsScale)),
+  );
+  const lines = terms.reduce((sum, term) => sum + countLines(String(term || ""), charsPerLine), 0);
+  const extraLines = Math.max(0, lines - TERMS_BASELINE_LINES);
+  return extraLines * (TERMS_LINE_MM * Math.max(1, totalsScale) + TERMS_ITEM_GAP_MM);
 }
 
 // Classic V2's full-width table rows: the project heading (the items table's

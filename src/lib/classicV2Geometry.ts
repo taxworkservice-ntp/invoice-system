@@ -10,22 +10,41 @@ import { estimateDnReferenceTableHeightMm } from "./printRowHeight";
  * growth — at 1.4× a 4-line invoice/credit/receipt still passed the single-page
  * budget and rendered taller than A4 (the PDF clipped the signature band).
  *
- * These tables are measured from the real Classic V2 template in Chrome at
- * scales 1.0 / 1.2 / 1.4 / 1.6 / 1.8 (`scripts/print-fixed-block-measure.mjs`),
- * rounded up to 0.1mm. `FIXED_BLOCK_SAFETY_MM` adds rasterisation margin on
- * top. The paginator takes the tighter of this measured budget and the legacy
+ * These tables are measured from the real Classic V2 template in Chrome at the
+ * named presets AND every 0.5pt custom step the settings UI allows from 8pt to
+ * 13.5pt (1.0 / 8 / 8.5 / 1.2 / 9.5 / 10 / 1.4 / 11 / 11.5 / 1.6 / 12.5 / 13 /
+ * 13.5pt — `scripts/print-fixed-block-measure.mjs`), rounded up to 0.1mm plus a
+ * 0.1mm cushion. `FIXED_BLOCK_SAFETY_MM` adds rasterisation margin on top. The
+ * paginator takes the tighter of this measured budget and the legacy
  * calibrated capacity budget, so default-scale page counts stay stable while
  * large scales can only ever break earlier — never clip.
  *
  * Scales:
  *   1.0 = 7.5pt (ปกติ)   1.2 = 9pt   1.4 = 10.5pt
- *   1.6 = 12pt           1.8 = 13.5pt (the 13pt preset is 1.733×)
+ *   1.6 = 12pt           1.8 = 13.5pt
+ *   custom points: 8pt = 1.0667×, 8.5pt = 1.1333×, 9.5pt = 1.2667×,
+ *                  10pt = 1.3333×, 11pt = 1.4667×, 11.5pt = 1.5333×,
+ *                  12.5pt = 1.6667×, 13pt = 1.7333×
  */
 export const CLASSIC_V2_CONTENT_BOX_MM =
   PRINT_SHEET_HEIGHT_MM - PRINT_SHEET_PADDING_Y_MM * 2;
 export const CLASSIC_V2_FIXED_SAFETY_MM = 2.5;
 
-const SCALE_POINTS = [1, 1.2, 1.4, 1.6, 1.8] as const;
+const SCALE_POINTS = [
+  1,
+  8 / 7.5,
+  8.5 / 7.5,
+  1.2,
+  9.5 / 7.5,
+  10 / 7.5,
+  1.4,
+  11 / 7.5,
+  11.5 / 7.5,
+  1.6,
+  12.5 / 7.5,
+  13 / 7.5,
+  1.8,
+] as const;
 
 export type ClassicV2FontScales = {
   header: number;
@@ -111,17 +130,21 @@ export function normalizeClassicV2FontScales(
   };
 }
 
-/** Piecewise-linear sample; below 1× keeps the 1× floor (never grows budgets). */
+/**
+ * Conservative upper-bracket sample.
+ *
+ * The measured tables contain wrap steps (e.g. the header block jumps between
+ * 1.2× and 1.4×, and the table head wraps at 1.8×). Linear interpolation across
+ * a wrap step under-estimates the real block at custom point sizes such as
+ * 8.5pt / 9.5pt / 11pt / 11.5pt / 12.5pt. Rounding any scale UP to the next
+ * measured point can only over-reserve, never clip. Below 1× keeps the 1× floor
+ * (budgets never grow for smaller content).
+ */
 function sample(table: readonly number[], scale: number): number {
   const s = Math.max(1, scale);
   if (s <= SCALE_POINTS[0]) return table[0];
   for (let i = 0; i < SCALE_POINTS.length - 1; i += 1) {
-    const a = SCALE_POINTS[i];
-    const b = SCALE_POINTS[i + 1];
-    if (s <= b) {
-      const t = (s - a) / (b - a);
-      return table[i] + (table[i + 1] - table[i]) * t;
-    }
+    if (s <= SCALE_POINTS[i + 1]) return table[i + 1];
   }
   // Above the measured ladder (max preset is 1.8×): extrapolate the last slope
   // conservatively rather than clamping under a larger scale.
@@ -132,16 +155,16 @@ function sample(table: readonly number[], scale: number): number {
 
 // Header = top company/title block + customer/meta info band (uniform across
 // document types in the measured template).
-const HEADER_MM = [69.3, 78.4, 100.2, 123.6, 154.7];
+const HEADER_MM = [69.4, 72.4, 75.4, 78.4, 88.1, 92.0, 100.2, 104.3, 115.6, 123.6, 131.6, 139.7, 154.8];
 // Items wrap fixed part = title + table head + frame/margins (max over doc
-// types; the invoice head wraps earliest at 1.8×). Summary tables
+// types; the invoice head wraps earliest at 12.5pt+). Summary tables
 // (billing note / receipt) keep their 6-column head on one line longer.
-const ITEMS_HEAD_MM = [15.6, 17.3, 19.0, 20.7, 27.3];
-const SUMMARY_ITEMS_HEAD_MM = [15.6, 17.3, 19.0, 20.7, 22.4];
+const ITEMS_HEAD_MM = [15.6, 16.2, 16.8, 17.3, 17.9, 18.5, 19.0, 19.6, 20.2, 20.7, 25.9, 26.6, 27.4];
+const SUMMARY_ITEMS_HEAD_MM = [15.6, 16.2, 16.8, 17.3, 17.9, 18.5, 19.0, 19.6, 20.2, 20.7, 21.3, 21.9, 22.4];
 // Compact continuation strip (company + Thai title/doc no + BILL TO/customer).
-const CONTINUATION_HEADER_MM = [13.1, 13.1, 13.9, 15.2, 16.5];
+const CONTINUATION_HEADER_MM = [13.1, 13.1, 13.1, 13.1, 13.1, 13.6, 14.0, 14.4, 14.8, 15.3, 15.7, 16.1, 16.5];
 // Terms-only bottom row (used when a document renders no totals column).
-const TERMS_ONLY_BOTTOM_MM = [23.7, 26.8, 29.9, 33.0, 36.2];
+const TERMS_ONLY_BOTTOM_MM = [23.7, 24.8, 25.8, 26.8, 27.9, 28.9, 30.0, 31.0, 32.0, 33.1, 34.1, 35.2, 36.2];
 
 export type ClassicV2FixedProfile =
   | "invoice"
@@ -154,28 +177,36 @@ export type ClassicV2FixedProfile =
 
 const BOTTOM_ROW_MM: Record<ClassicV2FixedProfile, readonly number[]> = {
   // totals column (subtotal / discount / VAT / grand / WHT / net) + terms + payment
-  invoice: [41.2, 54.2, 70.2, 83.9, 93.0],
-  quotation: [36.8, 41.5, 46.2, 50.9, 55.6],
+  invoice: [41.3, 43.1, 48.5, 54.2, 56.7, 59.1, 70.3, 77.9, 80.9, 83.9, 87.0, 90.0, 93.1],
+  quotation: [36.8, 38.4, 39.9, 41.5, 43.1, 44.6, 46.2, 47.8, 49.4, 50.9, 52.5, 54.1, 55.6],
   // credit/debit note carry the original-invoice reference block in the terms column
-  credit_note: [73.1, 83.2, 93.3, 103.4, 113.6],
+  credit_note: [73.2, 76.5, 79.9, 83.2, 86.6, 90.0, 93.4, 96.8, 100.1, 103.5, 106.9, 110.3, 113.6],
   // billing note (unpaid max: two cheque-date rows in the signature band)
-  billing_note: [41.2, 46.7, 52.1, 57.6, 63.1],
-  // receipt max over cash / cheque-partial variants
-  receipt: [44.9, 50.9, 57.2, 76.1, 90.9],
-  delivery_hidden: [23.7, 26.8, 29.9, 33.0, 36.2],
-  delivery_full: [23.7, 26.8, 31.6, 40.6, 45.0],
+  billing_note: [41.3, 43.1, 44.9, 46.7, 48.5, 50.3, 52.2, 54.0, 55.8, 57.7, 59.5, 61.3, 63.1],
+  // receipt max over cash / cheque-partial / cheque-paid variants
+  receipt: [45.0, 47.0, 49.0, 51.0, 53.1, 55.1, 57.3, 59.3, 61.4, 76.2, 78.8, 81.4, 90.9],
+  delivery_hidden: [23.7, 24.8, 25.8, 26.8, 27.9, 28.9, 30.0, 31.0, 32.0, 33.1, 34.1, 35.2, 36.2],
+  delivery_full: [23.7, 24.8, 25.8, 26.8, 27.9, 28.9, 31.6, 37.7, 39.1, 40.6, 42.1, 43.5, 45.0],
 };
 
 const SIGNATURE_BAND_MM: Record<ClassicV2FixedProfile, readonly number[]> = {
-  invoice: [30.0, 40.8, 47.8, 51.8, 55.7],
-  quotation: [38.7, 41.3, 43.9, 46.5, 49.3],
-  credit_note: [38.7, 41.3, 43.9, 58.4, 62.6],
-  billing_note: [41.4, 42.1, 43.4, 47.9, 54.4],
-  // max over cash / cheque-partial variants
-  receipt: [44.1, 50.1, 61.6, 69.0, 76.4],
-  delivery_hidden: [38.7, 41.3, 43.9, 46.5, 55.9],
-  delivery_full: [38.7, 41.3, 43.9, 46.5, 55.9],
+  invoice: [30.0, 34.6, 35.5, 40.9, 42.0, 43.2, 47.9, 49.2, 50.5, 51.8, 53.1, 54.5, 55.8],
+  quotation: [38.7, 39.6, 40.4, 41.3, 42.2, 43.1, 43.9, 44.8, 45.7, 46.6, 47.4, 48.3, 49.3],
+  credit_note: [38.7, 39.6, 40.4, 41.3, 42.2, 43.1, 43.9, 50.3, 51.4, 58.4, 59.8, 61.1, 62.6],
+  billing_note: [41.5, 41.7, 41.9, 42.1, 42.3, 42.7, 43.4, 44.1, 46.9, 48.0, 49.1, 50.2, 54.5],
+  // max over cash / cheque-partial / cheque-paid variants
+  receipt: [44.1, 46.1, 48.1, 50.1, 52.3, 59.2, 61.6, 64.1, 66.6, 69.1, 71.6, 74.0, 76.5],
+  delivery_hidden: [38.7, 39.6, 40.4, 41.3, 42.2, 43.1, 43.9, 44.8, 45.7, 46.6, 47.4, 48.3, 56.0],
+  delivery_full: [38.7, 39.6, 40.4, 41.3, 42.2, 43.1, 43.9, 44.8, 45.7, 46.6, 47.4, 48.3, 56.0],
 };
+
+// Classic V2 `รายการต่อไป… (CONTINUED)` marker: renders after the items table
+// on non-final line-item pages (first + continuation). CSS: margin-top 1.5
+// (~1.59mm) + padding-bottom 1 (~1.06mm) + 0.5px border + 8.5px × 1.4 line
+// height × items scale (~3.15mm per scale unit). It was missing from the fixed
+// stack and caused the 13.5pt delivery-note first page to overflow by ~8.5mm.
+const CONTINUED_MARKER_FIXED_MM = 2.9;
+const CONTINUED_MARKER_LINE_MM = 3.15;
 
 export type ClassicV2FixedStackMode =
   | "single"
@@ -191,6 +222,8 @@ export interface ClassicV2FixedStackArgs {
   scales: number | ClassicV2FontScales;
   /** False for delivery notes whose totals column does not render. */
   reserveTotalsBlock?: boolean;
+  /** Include the CONTINUED marker on non-final line-item pages (default true). */
+  includeContinuationMarker?: boolean;
 }
 
 /**
@@ -203,6 +236,7 @@ export function getClassicV2FixedStackMm({
   mode,
   scales,
   reserveTotalsBlock = true,
+  includeContinuationMarker = true,
 }: ClassicV2FixedStackArgs): number {
   const normalized = normalizeClassicV2FontScales(scales);
   const headerScale = Math.max(normalized.headerBlock, normalized.en);
@@ -221,6 +255,10 @@ export function getClassicV2FixedStackMm({
     bottomScale,
   );
   const signature = sample(SIGNATURE_BAND_MM[profile], signatureScale);
+  const continuedMarker = includeContinuationMarker
+    ? CONTINUED_MARKER_FIXED_MM +
+      CONTINUED_MARKER_LINE_MM * Math.max(1, normalized.items)
+    : 0;
   switch (mode) {
     case "single":
     case "lastFullHeader":
@@ -229,9 +267,9 @@ export function getClassicV2FixedStackMm({
       return continuation + items + bottom + signature;
     case "first":
     case "continuationFullHeader":
-      return header + items;
+      return header + items + continuedMarker;
     case "continuation":
-      return continuation + items;
+      return continuation + items + continuedMarker;
   }
 }
 
@@ -270,6 +308,12 @@ export function classicV2FullHeaderLastFits(args: {
   profile: ClassicV2FixedProfile;
   scales: number | ClassicV2FontScales;
   reserveTotalsBlock?: boolean;
+  /**
+   * Footer-area reserve that renders on the last page (document note, PO meta
+   * row, long-terms extra). Excludes the DN reference table height (checked
+   * separately by classicV2DnReferenceFitsLastPage).
+   */
+  extraReserveMm?: number;
 }): boolean {
   const normalized = normalizeClassicV2FontScales(args.scales);
   const fixedLastFull = getClassicV2FixedStackMm({
@@ -280,7 +324,11 @@ export function classicV2FullHeaderLastFits(args: {
   });
   const minRowMm = 3.1 + 3.4 * normalized.items;
   return (
-    fixedLastFull + CLASSIC_V2_FIXED_SAFETY_MM + minRowMm <= CLASSIC_V2_CONTENT_BOX_MM
+    fixedLastFull +
+      CLASSIC_V2_FIXED_SAFETY_MM +
+      (args.extraReserveMm ?? 0) +
+      minRowMm <=
+    CLASSIC_V2_CONTENT_BOX_MM
   );
 }
 
@@ -318,6 +366,7 @@ export function classicV2DnReferenceFitsLastPage(args: {
       profile: args.profile,
       scales: normalized,
       reserveTotalsBlock: args.reserveTotalsBlock,
+      extraReserveMm: args.baseExtraReserveMm,
     });
   const lastFixed = getClassicV2FixedStackMm({
     profile: args.profile,

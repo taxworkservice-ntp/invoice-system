@@ -6,7 +6,8 @@ import {
   classicV2FullHeaderLastFits,
   getClassicV2FixedStackMm,
 } from "../../src/lib/classicV2Geometry";
-import { getRowBudgets } from "../../src/lib/pagination";
+import { getRowBudgets, paginateRows } from "../../src/lib/pagination";
+import { estimateLineItemHeight, estimateSummaryRowHeight } from "../../src/lib/printRowHeight";
 import { getPrintBatches } from "../../src/lib/printBatches";
 import { buildPrintSheetPlan } from "../../src/lib/printSheets";
 import { PrintDocumentSheet } from "../../src/components/print/PrintDocumentSheet";
@@ -285,6 +286,87 @@ describe("Phase 2 — measured fixed-block geometry", () => {
       spaceBonusMm: { first: 5, continuation: 5, last: 5 },
     });
     expect(withBonus.last).toBeGreaterThan(normal.last);
+  });
+
+  it("uses Classic V2 summary capacities (12/26/32/22), not Classic v1 16-row caps", () => {
+    const rows = Array.from({ length: 100 }, (_, i) => i);
+    const batches = paginateRows(rows, "classic_v2", "summary_rows", {
+      estimateHeight: () => 1,
+    });
+    expect(batches[0].mode).toBe("first");
+    expect(batches[0].items.length).toBeLessThanOrEqual(26);
+    expect(batches[0].items.length).toBeGreaterThan(16);
+    for (const batch of batches.slice(1, -1)) {
+      expect(batch.mode).toBe("continuation");
+      expect(batch.items.length).toBeLessThanOrEqual(32);
+      expect(batch.items.length).toBeGreaterThan(16);
+    }
+    expect(batches[batches.length - 1].items.length).toBeLessThanOrEqual(22);
+    expect(batches.flatMap((batch) => batch.items)).toHaveLength(100);
+    expect(batches.length).toBeLessThanOrEqual(5);
+  });
+
+  it("adds the real CSS metric and safety margin to Classic V2 summary rows", () => {
+    for (const scale of [1, 8.5 / 7.5, 9.5 / 7.5, 11 / 7.5, 1.8]) {
+      expect(estimateSummaryRowHeight("classic_v2", scale, scale)).toBeGreaterThanOrEqual(
+        3.132 + 3.44 * scale + 0.79,
+      );
+    }
+  });
+
+  it("keeps Modern/Classic v1 delivery-note budgets unchanged by reserveTotalsBlock", () => {
+    const lines = Array.from({ length: 20 }, (_, i) => line({ id: `m-${i + 1}` }));
+    const modernData = makeData({
+      document: {
+        id: "doc-modern-dn",
+        doc_type: "delivery_note",
+        hide_amounts_on_print: true,
+        print_font_scale: "xlarge",
+      },
+      profile: { pdf_template: "modern" },
+      lineItems: lines,
+    });
+    modernData.template = "modern";
+    const batches = getPrintBatches(modernData);
+    // Modern pagination must still reserve the totals block (not receive the
+    // Classic-V2-only reserveTotalsBlock=false override).
+    const withReserve = getRowBudgets("modern", 1.4, "line_items", 0, {});
+    const withoutReserve = getRowBudgets("modern", 1.4, "line_items", 0, {
+      reserveTotalsBlock: false,
+    });
+    expect(withReserve.last).toBeLessThan(withoutReserve.last);
+    expect(batches.length).toBeGreaterThan(1);
+    const expected = paginateRows(lines, "modern", "line_items", {
+      estimateHeight: (item) =>
+        estimateLineItemHeight(item, "modern", {
+          fontScale: 1.4,
+          numScale: 1.4,
+          hideDeliveryAmounts: true,
+          hasLineDiscount: false,
+          hasInlineDnRef: false,
+          hasDnGroupBand: false,
+          hasLineImage: false,
+          hasInvoiceRef: false,
+        }),
+      fontScale: 1.4,
+    });
+    expect(batches.map((batch) => batch.batch.items.length)).toEqual(
+      expected.map((batch) => batch.items.length),
+    );
+  });
+
+  it("includes footer reserves in the full-header last-page fallback decision", () => {
+    // Credit note at 10.5pt: fixed full-header stack + min row fits barely,
+    // but adding the document-note reserve leaves no room for a row, so the
+    // last page must fall back to the compact continuation header.
+    expect(classicV2FullHeaderLastFits({ profile: "credit_note", scales: 1.4 })).toBe(true);
+    expect(
+      classicV2FullHeaderLastFits({
+        profile: "credit_note",
+        scales: 1.4,
+        extraReserveMm: 13.1,
+      }),
+    ).toBe(false);
   });
 });
 

@@ -191,10 +191,19 @@ const FIXED_BLOCK_VARIANTS = [
   { name: "receipt", profile: "receipt", spec: { docType: "receipt", summaryRows: 100, receiptMode: "cheque" } },
 ];
 const FIXED_BLOCK_SCALES = [
-  { key: "1.2", value: "large", mult: 1.2 },
-  { key: "1.4", value: "xlarge", mult: 1.4 },
-  { key: "1.6", value: "xxlarge", mult: 1.6 },
-  { key: "1.8", value: "pt:13.5", mult: 1.8 },
+  { key: "1.0", value: "default", mult: 1 },
+  { key: "8pt", value: "pt:8", mult: 8 / 7.5 },
+  { key: "8.5pt", value: "pt:8.5", mult: 8.5 / 7.5 },
+  { key: "9pt", value: "large", mult: 1.2 },
+  { key: "9.5pt", value: "pt:9.5", mult: 9.5 / 7.5 },
+  { key: "10pt", value: "pt:10", mult: 10 / 7.5 },
+  { key: "10.5pt", value: "xlarge", mult: 1.4 },
+  { key: "11pt", value: "pt:11", mult: 11 / 7.5 },
+  { key: "11.5pt", value: "pt:11.5", mult: 11.5 / 7.5 },
+  { key: "12pt", value: "xxlarge", mult: 1.6 },
+  { key: "12.5pt", value: "pt:12.5", mult: 12.5 / 7.5 },
+  { key: "13pt", value: "pt:13", mult: 13 / 7.5 },
+  { key: "13.5pt", value: "pt:13.5", mult: 1.8 },
 ];
 
 /** Measures real fixed-block stacks through the plan fixture and compares with the model. */
@@ -217,6 +226,7 @@ async function measureFixedBlocks(page, baseUrl, spec, profile, scaleMult) {
     async ({ profile, scaleMult }) => {
       const MM = 25.4 / 96;
       const { getClassicV2FixedStackMm } = await import("/src/lib/classicV2Geometry.ts");
+      const { estimateSummaryRowHeight } = await import("/src/lib/printRowHeight.ts");
       const fixture = window.__printPlanFixture;
       const outerHeight = (el) => {
         if (!el) return 0;
@@ -240,6 +250,7 @@ async function measureFixedBlocks(page, baseUrl, spec, profile, scaleMult) {
         const rowsHeight = tbodyRows.reduce((sum, row) => sum + heightOf(row), 0);
         const bottomRowOuter = outerHeight(bottomRow);
         const itemsFixed = outerHeight(itemsWrap) - rowsHeight - outerHeight(sheet.querySelector(".print-classic-frame-section")) - bottomRowOuter;
+        const continuedMarker = outerHeight(sheet.querySelector(".print-classic-continued-marker"));
         const measured =
           outerHeight(top) +
           outerHeight(info) +
@@ -247,7 +258,8 @@ async function measureFixedBlocks(page, baseUrl, spec, profile, scaleMult) {
           itemsFixed +
           bottomRowOuter +
           outerHeight(bottomBand) +
-          outerHeight(initials);
+          outerHeight(initials) +
+          continuedMarker;
         let mode;
         if (entryMode === "single") mode = "single";
         else if (entryMode === "first") mode = "first";
@@ -258,12 +270,25 @@ async function measureFixedBlocks(page, baseUrl, spec, profile, scaleMult) {
           mode,
           scales: scaleMult,
           reserveTotalsBlock: true,
+          includeContinuationMarker: profile !== "billing_note" && profile !== "receipt",
         });
+        const summaryRows = mainTable
+          ? Array.from(mainTable.querySelectorAll("tbody tr")).filter(
+              (row) =>
+                !row.classList.contains("print-classic-blank-row") &&
+                !row.classList.contains("print-classic-note-row"),
+            )
+          : [];
+        const measuredSummaryMax = summaryRows.length
+          ? Math.max(...summaryRows.map((row) => heightOf(row)))
+          : 0;
         return {
           mode,
           measured: +measured.toFixed(2),
           model: +model.toFixed(2),
           delta: +(model - measured).toFixed(2),
+          measuredSummaryMax: +measuredSummaryMax.toFixed(2),
+          summaryRowModel: +estimateSummaryRowHeight("classic_v2", scaleMult, scaleMult).toFixed(2),
         };
       });
     },
@@ -346,6 +371,19 @@ try {
           `${ok ? "ok  " : "FAIL"} ${label.padEnd(34)} measured ${report.measured.toFixed(2)}mm vs model ${report.model.toFixed(2)}mm (${report.delta >= 0 ? "+" : ""}${report.delta.toFixed(2)}mm)`,
         );
         if (!ok) failed = true;
+        if (
+          report.measuredSummaryMax > 0 &&
+          (fixedVariant.profile === "billing_note" || fixedVariant.profile === "receipt") &&
+          (report.mode === "first" || report.mode === "single")
+        ) {
+          const rowOk =
+            report.summaryRowModel >= report.measuredSummaryMax - 0.1 &&
+            report.summaryRowModel <= report.measuredSummaryMax + 2;
+          console.log(
+            `${rowOk ? "ok  " : "FAIL"} ${`${fixedVariant.name} @${scale.key} summary row`.padEnd(34)} measured ${report.measuredSummaryMax.toFixed(2)}mm vs model ${report.summaryRowModel.toFixed(2)}mm`,
+          );
+          if (!rowOk) failed = true;
+        }
       }
     }
   }

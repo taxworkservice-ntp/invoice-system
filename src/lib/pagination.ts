@@ -126,6 +126,12 @@ export interface RowBudgetOptions {
   firstPageReserveMm?: number;
   /** classic V2 measured fixed-block profile (document type/mode). */
   fixedProfile?: ClassicV2FixedProfile;
+  /**
+   * classic V2: footer reserve used ONLY for the full-page-header last-page
+   * fit decision (note + PO meta + long-terms extra, excluding the DN
+   * reference table which is checked separately). Defaults to extraReserveMm.
+   */
+  fullHeaderReserveMm?: number;
 }
 
 interface ComputedBudgets {
@@ -200,9 +206,16 @@ function computeRowBudgets(
     const profile = opts.fixedProfile ?? "invoice";
     const reserveTotalsBlock = opts.reserveTotalsBlock ?? true;
     const singleMode = opts.multiFirst ? "first" : "single";
+    const includeContinuationMarker = kind === "line_items";
     const measuredFirst =
       CLASSIC_V2_CONTENT_BOX_MM -
-      getClassicV2FixedStackMm({ profile, mode: singleMode, scales, reserveTotalsBlock }) -
+      getClassicV2FixedStackMm({
+        profile,
+        mode: singleMode,
+        scales,
+        reserveTotalsBlock,
+        includeContinuationMarker,
+      }) -
       CLASSIC_V2_FIXED_SAFETY_MM -
       firstExtra -
       stripFirst -
@@ -215,13 +228,19 @@ function computeRowBudgets(
         mode: opts.continuationFullHeader ? "continuationFullHeader" : "continuation",
         scales,
         reserveTotalsBlock,
+        includeContinuationMarker,
       }) -
       CLASSIC_V2_FIXED_SAFETY_MM -
       stripContinuation +
       (bonus.continuation ?? 0);
     const lastMode =
       opts.continuationFullHeader &&
-      classicV2FullHeaderLastFits({ profile, scales, reserveTotalsBlock })
+      classicV2FullHeaderLastFits({
+        profile,
+        scales,
+        reserveTotalsBlock,
+        extraReserveMm: opts.fullHeaderReserveMm ?? extraReserveMm,
+      })
         ? "lastFullHeader"
         : "last";
     const measuredLast =
@@ -239,7 +258,7 @@ function computeRowBudgets(
     // them directly; at/below 1× keep the legacy calibrated capacity as the
     // upper bound so default-scale page counts stay unchanged.
     const anyGrowth = Object.values(scales).some((value) => value > 1.0001);
-    if (anyGrowth) {
+    if (anyGrowth || kind === "summary_rows") {
       rawFirst = measuredFirst;
       rawContinuation = measuredContinuation;
       rawLast = measuredLast;
@@ -342,6 +361,8 @@ export interface PaginateOptions<T> {
   reserveTotalsBlock?: boolean;
   /** Classic V2 measured fixed-block profile (document type/mode). */
   fixedProfile?: ClassicV2FixedProfile;
+  /** Classic V2 footer reserve for the full-header last-page fit decision. */
+  fullHeaderReserveMm?: number;
 }
 
 /**
@@ -361,7 +382,7 @@ export function paginateRows<T>(
 ): GenericPageBatch<T>[] {
   const templateKind = template === "modern" ? "modern" : template === "classic_v2" ? "classic_v2" : "classic";
   const capacity = kind === "summary_rows"
-    ? SUMMARY_ROW_CAPACITY[templateKind === "classic_v2" ? "classic" : templateKind]
+    ? SUMMARY_ROW_CAPACITY[templateKind]
     : LINE_ITEM_CAPACITY[templateKind];
   const fullHeader = options.continuationFullHeader === true && template === "classic_v2";
   const fp = capacity.first;
@@ -385,6 +406,7 @@ export function paginateRows<T>(
       options.reserveTotalsBlock ?? true,
       options.firstPageReserveMm ?? 0,
       options.fixedProfile,
+      options.fullHeaderReserveMm,
     );
   }
 
@@ -457,6 +479,7 @@ function paginateRowsByHeight<T>(
   reserveTotalsBlock = true,
   firstPageReserveMm = 0,
   fixedProfile?: ClassicV2FixedProfile,
+  fullHeaderReserveMm?: number,
 ): GenericPageBatch<T>[] {
   const detailed = computeRowBudgets(template, fontScale, kind, extraReserveMm, {
     continuationFullHeader,
@@ -465,6 +488,7 @@ function paginateRowsByHeight<T>(
     reserveTotalsBlock,
     firstPageReserveMm,
     fixedProfile,
+    fullHeaderReserveMm,
   });
   const budgets = {
     first: detailed.first,
@@ -537,6 +561,7 @@ function paginateRowsByHeight<T>(
     reserveTotalsBlock,
     firstPageReserveMm,
     fixedProfile,
+    fullHeaderReserveMm,
   });
   const multiFirstCap = (kind === "summary_rows"
     ? SUMMARY_ROW_CAPACITY[template === "modern" ? "modern" : template === "classic_v2" ? "classic_v2" : "classic"]
@@ -560,7 +585,9 @@ function paginateRowsByHeight<T>(
   // and cap allow, always leaving ≥1 row — and the finalized page takes the
   // tail together with the totals/signature block (QuickBooks/Xero-style
   // sequential fill; no thin orphan pages mid-document).
-  const allOnLast = fitFromEnd(rows.length, budgets.last, Math.min(lp, rest));
+  const effectiveLastBudget =
+    template === "classic_v2" ? detailed.rawLast : budgets.last;
+  const allOnLast = fitFromEnd(rows.length, effectiveLastBudget, Math.min(lp, rest));
   let midEnd: number;
   if (allOnLast === rest) {
     midEnd = firstCount;
@@ -600,10 +627,72 @@ function paginateRowsByHeight<T>(
       const lastH = last.items.reduce((s, _it, i) => s + heights[last.startIndex - 1 + i], 0);
       const prevH = prev.items.reduce((s, _it, i) => s + heights[prev.startIndex - 1 + i], 0);
       const mergedCount = last.items.length + prev.items.length;
-      if (mergedCount > lp || lastH + prevH > budgets.last + HEIGHT_EPSILON) break;
+      if (mergedCount > lp || lastH + prevH > effectiveLastBudget + HEIGHT_EPSILON) break;
       last.items = [...prev.items, ...last.items];
       last.startIndex = prev.startIndex;
       batches.splice(batches.length - 2, 1);
+    }
+  }
+
+  // Final-page validation/reflow (Classic V2): never let the finalized page
+  // exceed its un-floored raw budget. The row-fit helpers always place at
+  // least one row and the tail is chosen before the actual tail heights are
+  // checked, so a tall wrapped row + note/PO/DN-ref reserve (or a full-header
+  // last page with too little room) can overflow. Move the prefix of the tail
+  // rows to continuation page(s) until the remaining tail fits; if no row
+  // fits, the final sheet becomes a footer-only page.
+  if (template === "classic_v2" && heights.length === rows.length && batches.length > 0) {
+    const lastIndex = batches.length - 1;
+    const lastBatch = batches[lastIndex];
+    if (lastBatch.mode === "last") {
+      const lastBudget = detailed.rawLast;
+      const batchHeight = (batch: GenericPageBatch<T>) =>
+        batch.items.reduce((sum, _it, i) => sum + heights[batch.startIndex - 1 + i], 0);
+      if (batchHeight(lastBatch) > lastBudget + HEIGHT_EPSILON) {
+        const originalStart = lastBatch.startIndex;
+        const movedItems: T[] = [];
+        while (
+          lastBatch.items.length > 0 &&
+          batchHeight(lastBatch) > lastBudget + HEIGHT_EPSILON
+        ) {
+          movedItems.push(lastBatch.items.shift() as T);
+          lastBatch.startIndex += 1;
+        }
+        const movedStart = originalStart;
+        const continuationBudget = Math.min(
+          budgets.continuation,
+          detailed.rawContinuation,
+        );
+        const newPages: GenericPageBatch<T>[] = [];
+        let cursor = 0;
+        while (cursor < movedItems.length) {
+          let acc = 0;
+          let count = 0;
+          while (cursor + count < movedItems.length && count < cp) {
+            const h = heights[movedStart - 1 + cursor + count];
+            if (count > 0 && acc + h > continuationBudget + HEIGHT_EPSILON) break;
+            acc += h;
+            count += 1;
+          }
+          if (count === 0) count = 1;
+          newPages.push({
+            items: movedItems.slice(cursor, cursor + count),
+            mode: "continuation",
+            startIndex: movedStart + cursor,
+          });
+          cursor += count;
+        }
+        const prev = batches[lastIndex - 1];
+        if (prev && prev.mode === "continuation" && newPages.length === 1) {
+          const combined = [...prev.items, ...newPages[0].items];
+          const combinedH = batchHeight({ ...prev, items: combined });
+          if (combined.length <= cp && combinedH <= continuationBudget + HEIGHT_EPSILON) {
+            prev.items = combined;
+            newPages.length = 0;
+          }
+        }
+        batches.splice(lastIndex, 0, ...newPages);
+      }
     }
   }
 

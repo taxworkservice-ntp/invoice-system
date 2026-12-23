@@ -37,11 +37,13 @@ import type { ClassicV2FontScales } from "./pagination";
 import { resolveYearEra } from "./yearEra";
 import {
   estimateClassicV2FullRowHeight,
+  estimateClassicV2TermsExtraReserveMm,
   estimateDnReferenceRowHeightMm,
   estimateDnReferenceTableOverheadMm,
   estimateLineItemHeight,
   estimateSummaryRowHeight,
 } from "./printRowHeight";
+import { resolveTermsByType } from "./terms";
 import type {
   BillingNoteInvoice,
   DocumentLineItem,
@@ -148,6 +150,18 @@ export function getPrintBatches(
         fontScale: totalsScale,
       })
     : 0;
+  // Long closing terms grow the bottom row's terms column beyond the measured
+  // 3-line fixture baseline; reserve the extra lines on first/single + last.
+  const classicTerms = isClassicV2
+    ? resolveTermsByType(
+        data.clientProfile.classic_terms_by_type,
+        data.clientProfile.classic_terms,
+        data.document.doc_type,
+      )
+    : [];
+  const termsExtraMm = isClassicV2
+    ? estimateClassicV2TermsExtraReserveMm(classicTerms, totalsScale)
+    : 0;
   const projectRowMm = isClassicV2
     ? estimateClassicV2FullRowHeight(data.document.task_name, {
         fontScale: itemsScale,
@@ -209,6 +223,7 @@ export function getPrintBatches(
   const dnRefHeightMm = hasDnRefTable
     ? estimateClassicV2DnReferenceTableHeight(dnRefNumbers, budgetScales)
     : 0;
+  const baseFooterExtraMm = extraReserveMm + noteRowMm + termsExtraMm;
   const dnRefFitsLast =
     hasDnRefTable &&
     classicV2DnReferenceFitsLastPage({
@@ -216,12 +231,15 @@ export function getPrintBatches(
       scales: budgetScales,
       reserveTotalsBlock: reserveTotalsForFixed,
       continuationFullHeader,
-      baseExtraReserveMm: extraReserveMm + noteRowMm,
+      baseExtraReserveMm: baseFooterExtraMm,
       dnRefHeightMm,
       bonusLastMm: spaceBonusMm?.last ?? 0,
     });
   const dnRefReserveMm = hasDnRefTable && dnRefFitsLast ? dnRefHeightMm : 0;
-  const footerExtraReserveMm = extraReserveMm + noteRowMm + dnRefReserveMm;
+  const footerExtraReserveMm = baseFooterExtraMm + dnRefReserveMm;
+  // The full-page-header last-page predicate must mirror the renderer and use
+  // the footer reserve (note/PO/terms extra) without the DN-ref table height.
+  const fullHeaderReserveMm = baseFooterExtraMm;
 
   const buildDnReferenceSectionBatches = (): PrintBatch[] => {
     const links = data.invoiceDeliveryNotes;
@@ -280,6 +298,7 @@ export function getPrintBatches(
           stripReserveMm,
           continuationFullHeader,
           fixedProfile,
+          fullHeaderReserveMm,
         },
       ).map((batch) => ({ kind: "billing_invoices" as const, batch })),
     );
@@ -299,6 +318,7 @@ export function getPrintBatches(
           stripReserveMm,
           continuationFullHeader,
           fixedProfile,
+          fullHeaderReserveMm,
         },
       ).map((batch) => ({ kind: "receipt_invoices" as const, batch })),
     );
@@ -395,6 +415,7 @@ export function getPrintBatches(
       stripReserveMm,
       reserveTotalsBlock: reserveDnTotalsBlock,
       fixedProfile,
+      fullHeaderReserveMm,
     }).map((batch) => ({
       kind: "line_items" as const,
       batch: { ...batch, items: batch.items.map((u) => u.item) },
@@ -424,7 +445,10 @@ export function getPrintBatches(
     continuationFullHeader,
     spaceBonusMm,
     stripReserveMm,
-    reserveTotalsBlock: reserveDnTotalsBlock,
+    // Only Classic V2 understands reserveTotalsBlock; Modern / Classic v1 keep
+    // their original budgets (S-P2-1).
+    reserveTotalsBlock: isClassicV2 ? reserveDnTotalsBlock : undefined,
     fixedProfile,
+    fullHeaderReserveMm: isClassicV2 ? fullHeaderReserveMm : undefined,
   }).map((batch) => ({ kind: "line_items", batch }));
 }

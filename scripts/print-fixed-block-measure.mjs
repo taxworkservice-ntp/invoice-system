@@ -24,9 +24,17 @@ const outPath = args.get("out") || "p2-fixed-blocks.json";
 
 const SCALES = [
   { key: "1.0", value: "default" },
+  { key: "1.0667", value: "pt:8" },
+  { key: "1.1333", value: "pt:8.5" },
   { key: "1.2", value: "large" },
+  { key: "1.2667", value: "pt:9.5" },
+  { key: "1.3333", value: "pt:10" },
   { key: "1.4", value: "xlarge" },
+  { key: "1.4667", value: "pt:11" },
+  { key: "1.5333", value: "pt:11.5" },
   { key: "1.6", value: "xxlarge" },
+  { key: "1.6667", value: "pt:12.5" },
+  { key: "1.7333", value: "pt:13" },
   { key: "1.8", value: "pt:13.5" },
 ];
 
