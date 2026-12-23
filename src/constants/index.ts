@@ -307,9 +307,6 @@ export const CLASSIC_V2_TYPE_FONT_KEYS: ClassicV2TypeFontKey[] = [
 /** Key inside a per-type override object for the whole-document scale. */
 export const CLASSIC_V2_TYPE_GLOBAL_KEY = "global";
 
-/** Fixed height (mm) of the billing-note cheque-date strip — reserved from first/last page budgets. */
-export const CLASSIC_V2_CHEQUE_STRIP_RESERVE_MM = 7;
-
 /**
  * Height (mm) of one optional document-meta row (ชื่อโครงการ / PROJECT,
  * เลขที่ใบสั่งซื้อ / PO NO.) in the classic V2 info band — measured 6.35mm at
@@ -381,7 +378,12 @@ export const PRINT_SHEET_HEIGHT_MM = 297;
 // 8: Classic V2 phase 1 print fixes — debit note title, non-VAT billing note
 // invoice list, DN SO-header + section-marker plan, page-number dedupe,
 // hide-English completeness and era-formatted cheque dates.
-export const PRINT_LAYOUT_VERSION = 8;
+// 9: Classic V2 phase 2 — measured fixed-block budgets (single-page A4
+// conformance at large scales, full-header summary last page), Classic V2
+// continuation-header typography/scales, DN reference table once on the last
+// page (with final-section fallback), adaptive summary fillers and the dead
+// billing-note cheque-strip reserve removed.
+export const PRINT_LAYOUT_VERSION = 9;
 
 /** The sheet's vertical padding — the printable content box is the A4 height
  * minus these. */

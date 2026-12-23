@@ -12,9 +12,9 @@
  * This renders the fixture across page modes, document types and font scales
  * and asserts, per variant:
  *
- *   1. a filled sheet stays inside A4 — unless the content alone already
- *      overflows it (the fixture renders one unpaginated sheet, so a deliberately
- *      over-tall variant is skipped: measured by removing the filler rows);
+ *   1. a filled sheet stays inside A4 — and a variant whose unpaginated
+ *      content alone exceeds A4 is verified through the real plan fixture
+ *      (every planned page must fit; never skipped);
  *   2. the filler count obeys the rule it claims: the minimum table height, or
  *      (when filling) at least two rows more than that.
  *
@@ -43,9 +43,9 @@ const VARIANTS = [
   { name: "invoice last", template: "classic_v2", doc: "base", pageMode: "last" },
   { name: "invoice small", template: "classic_v2", doc: "base", pageMode: "single", fontScale: "small" },
   { name: "invoice large", template: "classic_v2", doc: "base", pageMode: "single", fontScale: "large" },
-  { name: "invoice xlarge", template: "classic_v2", doc: "base", pageMode: "single", fontScale: "xlarge" },
-  { name: "many last", template: "classic_v2", doc: "many", pageMode: "last" },
-  { name: "many continuation", template: "classic_v2", doc: "many", pageMode: "continuation" },
+  { name: "invoice xlarge", template: "classic_v2", doc: "base", pageMode: "single", fontScale: "xlarge", planSpec: { docType: "invoice", lines: 4, scale: "xlarge" } },
+  { name: "many last", template: "classic_v2", doc: "many", pageMode: "last", planSpec: { docType: "invoice", lines: 30 } },
+  { name: "many continuation", template: "classic_v2", doc: "many", pageMode: "continuation", planSpec: { docType: "invoice", lines: 30 } },
   { name: "delivery single", template: "classic_v2", doc: "delivery", pageMode: "single" },
   { name: "delivery compact", template: "classic_v2", doc: "delivery", pageMode: "single", compactDn: true },
   { name: "quotation single", template: "classic_v2", doc: "qt", pageMode: "single" },
@@ -54,7 +54,7 @@ const VARIANTS = [
   { name: "invoice project single", template: "classic_v2", doc: "project", pageMode: "single" },
   { name: "invoice project first", template: "classic_v2", doc: "project", pageMode: "first" },
   { name: "invoice project last", template: "classic_v2", doc: "project", pageMode: "last" },
-  { name: "invoice project xlarge", template: "classic_v2", doc: "project", pageMode: "single", fontScale: "xlarge" },
+  { name: "invoice project xlarge", template: "classic_v2", doc: "project", pageMode: "single", fontScale: "xlarge", planSpec: { docType: "invoice", lines: 4, projectPo: true, scale: "xlarge" } },
   // The inner grid can be switched off (rows only / no inner lines) — the sheet
   // must still fit A4 and the page must still be filled the same way.
   { name: "invoice lines rows", template: "classic_v2", doc: "project", pageMode: "single", tableLines: "rows" },
@@ -70,6 +70,39 @@ const VARIANTS = [
   { name: "dn last column rules", template: "classic_v2", doc: "dn", pageMode: "last", columnRules: true },
   { name: "dn short rows last column rules", template: "classic_v2", doc: "dn-short", pageMode: "last", columnRules: true },
 ];
+
+/** Measures the planned pages of a variant through the shared plan fixture. */
+async function measurePlannedVariant(page, baseUrl, planSpec) {
+  const url = new URL("/scripts/print-plan-fixture.html", baseUrl);
+  for (const [key, value] of Object.entries(planSpec)) {
+    if (value === undefined || value === null || value === false || value === "" || value === 0) continue;
+    url.searchParams.set(key, value === true ? "1" : String(value));
+  }
+  await page.goto(url.toString(), { waitUntil: "domcontentloaded", timeout: 30000 });
+  await page.waitForSelector(".print-sheet", { timeout: 15000 });
+  await page.evaluate(async () => {
+    if (document.fonts?.ready) await document.fonts.ready;
+    for (let i = 0; i < 4; i += 1) {
+      await new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve)),
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  });
+  return page.evaluate((mm) => {
+    const sheets = Array.from(document.querySelectorAll(".print-sheet"));
+    return sheets.map((sheet) => {
+      const rows = Array.from(sheet.querySelectorAll(".print-classic-items-wrap tbody tr"));
+      const fillers = rows.filter((row) => row.classList.contains("print-classic-blank-row"));
+      const noteRows = sheet.querySelectorAll(".print-classic-note-row").length;
+      return {
+        sheetMm: sheet.offsetHeight * mm,
+        contentRows: rows.length - fillers.length - noteRows,
+        fillerCount: fillers.length,
+      };
+    });
+  }, MM_PER_PX);
+}
 
 /** Measures one fixture variant: sheet height, filler rows, their row height. */
 async function measureVariant(page, baseUrl, variant) {
@@ -164,10 +197,36 @@ try {
       );
     }
 
-    const status = problems.length > 0 ? "FAIL" : contentOverflows ? "skip" : "ok  ";
+    // The unpaginated fixture forces one sheet; a case whose content alone is
+    // taller than A4 is NOT skipped any more — the real plan must paginate it
+    // so every planned sheet fits A4 (this used to hide the single-page ×
+    // large-scale overflow).
+    let plannedNote = "";
+    if (contentOverflows) {
+      if (!variant.planSpec) {
+        problems.push(
+          `content-only height ${withoutFillersMm.toFixed(1)}mm exceeds A4 and the variant has no planSpec to verify pagination`,
+        );
+      } else {
+        const planned = await measurePlannedVariant(page, baseUrl, variant.planSpec);
+        if (planned.length === 0) {
+          problems.push("planned fixture rendered no sheets");
+        }
+        planned.forEach((sheet, index) => {
+          if (sheet.sheetMm > A4_HEIGHT_MM + TOLERANCE_MM) {
+            problems.push(
+              `planned page ${index + 1} is ${sheet.sheetMm.toFixed(1)}mm (> A4 ${A4_HEIGHT_MM}mm)`,
+            );
+          }
+        });
+        plannedNote = ` · planned pages ${planned.map((s) => s.sheetMm.toFixed(1)).join(", ")}mm`;
+      }
+    }
+
+    const status = problems.length > 0 ? "FAIL" : contentOverflows ? "ok* " : "ok  ";
     if (problems.length > 0) failures += 1;
     console.log(
-      `${status}  ${variant.name.padEnd(28)} sheet ${m.sheetMm.toFixed(1)}mm · fillers ${m.fillerCount} (min ${minFillers}) · content-only ${withoutFillersMm.toFixed(1)}mm`,
+      `${status}  ${variant.name.padEnd(28)} sheet ${m.sheetMm.toFixed(1)}mm · fillers ${m.fillerCount} (min ${minFillers}) · content-only ${withoutFillersMm.toFixed(1)}mm${plannedNote}`,
     );
     for (const problem of problems) console.log(`      ↳ ${problem}`);
   }

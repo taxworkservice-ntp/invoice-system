@@ -1,5 +1,16 @@
 import type { DocumentLineItem } from "../types";
 import { getBaseRowMm } from "./printRowHeight";
+import {
+  CLASSIC_V2_CONTENT_BOX_MM,
+  CLASSIC_V2_FIXED_SAFETY_MM,
+  classicV2FullHeaderLastFits,
+  getClassicV2FixedStackMm,
+  normalizeClassicV2FontScales,
+  type ClassicV2FixedProfile,
+  type ClassicV2FontScales,
+} from "./classicV2Geometry";
+
+export type { ClassicV2FontScales } from "./classicV2Geometry";
 
 // Floating-point tolerance (mm) so that a page whose row heights sum to exactly
 // its height budget (e.g. uniform single-line rows filling the tuned capacity)
@@ -38,17 +49,10 @@ const SUMMARY_ROW_CAPACITY: Record<"modern" | "classic" | "classic_v2", Capacity
   classic_v2: { first: 12, firstMulti: 26, continuation: 32, continuationFullHeader: 26, last: 22 },
 };
 
-// Row-area budgets above are tuned at --classic-font-scale = 1, but the fixed
-// page blocks (header, info band, terms/totals, signatures, table head) also
-// contain text that grows with the font scale, eating into the row area.
-// These per-block coefficients are the measured fixed-block growth in mm per
-// unit of that block's font scale (classic V2 fixture renders, rounded up
-// conservatively); budgets shrink by Σ coefficient × (block scale − 1).
-// Header/totals blocks are keyed by their BLOCK scale — the max of the block's
-// own slot and its sub-slots (company/title/info; net/payment) — so refining
-// one part of a block still reserves enough room.
-// Summary pages carry the full header + totals on every page, so they reserve
-// every block on every page.
+// Classic V1 fallback reserve coefficients (also kept as the legacy cap for
+// Classic V2 at 1× so the calibrated default capacities stay unchanged).
+// Classic V2 itself now budgets from the measured fixed-block tables in
+// `classicV2Geometry.ts`; these coefficients only bound the legacy formula.
 const FONT_SCALE_SECTION_RESERVE_MM = { headerBlock: 51, thead: 5, totalsBlock: 48, footer: 21 } as const;
 
 const FONT_SCALE_PAGE_SECTIONS = {
@@ -101,123 +105,51 @@ const MODERN_FONT_SCALE_PAGE_SECTIONS = {
   },
 } as const;
 
-export type ClassicV2FontScales = {
-  header: number;
-  /** Company block (name/address/meta) scale — falls back to `header`. */
-  header_company?: number;
-  /** Document title + copy badge scale — falls back to `header`. */
-  header_title?: number;
-  /** Info band (doc no/date/customer/meta table) scale — falls back to `header`. */
-  header_info?: number;
-  /** Item description (names/notes) scale — drives row heights. */
-  items: number;
-  /** Numeric column scale — falls back to `items` when unset. */
-  num?: number;
-  /** Table head scale — falls back to `items` when unset. */
-  thead?: number;
-  totals: number;
-  /** Grand/net totals rows scale — falls back to `totals`. */
-  totals_net?: number;
-  /** PAYMENT section in the terms column — falls back to `totals`. */
-  payment?: number;
-  /** Closing-terms list scale — falls back to `footer`. */
-  terms?: number;
-  footer: number;
-};
-
-type NormalizedClassicV2FontScales = Required<ClassicV2FontScales> & {
-  /** Max of the header block's scales (header + company/title/info). */
-  headerBlock: number;
-  /** Max of the totals block's scales (totals + net/payment). */
-  totalsBlock: number;
-};
-
-function normalizeFontScales(
-  fontScale: number | ClassicV2FontScales,
-): NormalizedClassicV2FontScales {
-  if (typeof fontScale === "number") {
-    return {
-      header: fontScale,
-      header_company: fontScale,
-      header_title: fontScale,
-      header_info: fontScale,
-      items: fontScale,
-      num: fontScale,
-      thead: fontScale,
-      totals: fontScale,
-      totals_net: fontScale,
-      payment: fontScale,
-      footer: fontScale,
-      terms: fontScale,
-      headerBlock: fontScale,
-      totalsBlock: fontScale,
-    };
-  }
-  const header = fontScale.header;
-  const headerCompany = fontScale.header_company ?? header;
-  const headerTitle = fontScale.header_title ?? header;
-  const headerInfo = fontScale.header_info ?? header;
-  const totals = fontScale.totals;
-  const totalsNet = fontScale.totals_net ?? totals;
-  const payment = fontScale.payment ?? totals;
-  const footer = fontScale.footer;
-  const terms = fontScale.terms ?? footer;
-  return {
-    header,
-    header_company: headerCompany,
-    header_title: headerTitle,
-    header_info: headerInfo,
-    items: fontScale.items,
-    num: fontScale.num ?? fontScale.items,
-    thead: fontScale.thead ?? fontScale.items,
-    totals,
-    totals_net: totalsNet,
-    payment,
-    footer,
-    terms,
-    headerBlock: Math.max(header, headerCompany, headerTitle, headerInfo),
-    totalsBlock: Math.max(totals, totalsNet, payment),
-  };
+export interface RowBudgetOptions {
+  multiFirst?: boolean;
+  continuationFullHeader?: boolean;
+  spaceBonusMm?: { first?: number; continuation?: number; last?: number };
+  stripReserveMm?: number;
+  /**
+   * classic V2: whether the fixed totals block actually renders on this
+   * document. Delivery notes hide their amount/totals column
+   * (`hide_amounts_on_print`) and blank forms render none either, so reserving
+   * the scaled totals block would shrink the row budget for a block that isn't
+   * there. Defaults to true (all non-DN layouts).
+   */
+  reserveTotalsBlock?: boolean;
+  /**
+   * classic V2: a full-width row that renders on the FIRST page only — the
+   * project heading above the items. Charged to both first-page layouts
+   * (unlike `extraReserveMm`, which the multi-page first page skips).
+   */
+  firstPageReserveMm?: number;
+  /** classic V2 measured fixed-block profile (document type/mode). */
+  fixedProfile?: ClassicV2FixedProfile;
 }
 
-/**
- * Estimated row-area budget (mm) per page mode. `fontScale` is the classic V2
- * font scale — either one uniform multiplier (1 = default, budgets unscaled)
- * or per-section multipliers ({@link ClassicV2FontScales}). `opts.multiFirst`
- * switches the FIRST-page budget to the multi-page layout (no totals/footer on
- * that page — they live on the last page), which packs more rows.
- */
-export function getRowBudgets(
+interface ComputedBudgets {
+  first: number;
+  continuation: number;
+  last: number;
+  rawFirst: number;
+  rawContinuation: number;
+  rawLast: number;
+  minRowMm: number;
+}
+
+function computeRowBudgets(
   template: "modern" | "classic" | "classic_v2",
   fontScale: number | ClassicV2FontScales = 1,
   kind: PaginationKind = "line_items",
   extraReserveMm = 0,
-  opts: {
-    multiFirst?: boolean;
-    continuationFullHeader?: boolean;
-    spaceBonusMm?: { first?: number; continuation?: number; last?: number };
-    stripReserveMm?: number;
-    /**
-     * classic V2: whether the fixed totals block actually renders on this
-     * document. Delivery notes hide their amount/totals column
-     * (`hide_amounts_on_print`) and blank forms render none either, so
-     * reserving the scaled totals block would shrink the row budget for a
-     * block that isn't there. Defaults to true (all non-DN layouts).
-     */
-    reserveTotalsBlock?: boolean;
-    /**
-     * classic V2: a full-width row that renders on the FIRST page only — the
-     * project heading above the items. Charged to both first-page layouts
-     * (unlike `extraReserveMm`, which the multi-page first page skips).
-     */
-    firstPageReserveMm?: number;
-  } = {},
-): { first: number; continuation: number; last: number } {
+  opts: RowBudgetOptions = {},
+): ComputedBudgets {
   const baseMm = getBaseRowMm(template);
   const cap = kind === "summary_rows"
     ? SUMMARY_ROW_CAPACITY[template === "modern" ? "modern" : template === "classic_v2" ? "classic_v2" : "classic"]
     : LINE_ITEM_CAPACITY[template === "modern" ? "modern" : template === "classic_v2" ? "classic_v2" : "classic"];
-  const scales = normalizeFontScales(fontScale);
+  const scales = normalizeClassicV2FontScales(fontScale);
   const reserve = (mode: "first" | "first_multi" | "continuation" | "continuation_full_header" | "last") => {
     const isModern = template === "modern";
     const table: Record<string, number> = isModern
@@ -233,11 +165,6 @@ export function getRowBudgets(
     return active.reduce((sum, section) => {
       // Never grow budgets below scale 1: if a user's fixed content doesn't
       // actually shrink, under-filled pages are harmless but overflow is not.
-      // The footer reserve covers the signature band AND the closing-terms
-      // list, which scales independently now — reserve against the taller of
-      // the two. The Modern compact continuation header rides the header block
-      // scale. Unset terms fall back to the footer scale, so existing budgets
-      // are byte-identical.
       const scale =
         section === "footer"
           ? Math.max(scales.footer, scales.terms)
@@ -247,32 +174,108 @@ export function getRowBudgets(
       return sum + table[section] * Math.max(0, scale - 1);
     }, 0);
   };
-  // At extreme scales a single estimated row can exceed the reserve-shrunk
-  // budget; the paginator always places at least one row, so budgets never
-  // drop below one scaled row height. extraReserveMm applies to first/last
-  // pages only — footer-area content (e.g. the billing-note cheque strip)
-  // does not render on continuation pages, and the multi-page first page has
-  // no footer either.
   const minRowMm = getBaseRowMm(template, scales.items);
   const firstReserve = opts.multiFirst ? reserve("first_multi") : reserve("first");
   const firstExtra = opts.multiFirst ? 0 : extraReserveMm;
   const firstCap = opts.multiFirst ? (cap.firstMulti ?? cap.first) : cap.first;
-  // Signature-initials strip (classic V2 เซ็นกำกับทุกหน้า): pinned to the
-  // bottom of the multi-page first page and continuation pages only. Single
-  // pages show the full signature band instead (no strip); the last page
-  // keeps its existing signature-block reserves.
   const stripFirst = opts.multiFirst ? (opts.stripReserveMm ?? 0) : 0;
   const stripContinuation = opts.stripReserveMm ?? 0;
   const contMode = opts.continuationFullHeader ? "continuation_full_header" : "continuation";
   const contCap = opts.continuationFullHeader ? (cap.continuationFullHeader ?? cap.continuation) : cap.continuation;
-  // `firstPageReserveMm` is charged to both first-page layouts (single-page and
-  // the multi-page first page): it covers a row that only ever renders there —
-  // classic V2's project heading above the items.
   const firstPageReserve = opts.firstPageReserveMm ?? 0;
+  const bonus = opts.spaceBonusMm ?? {};
+
+  const legacyFirst =
+    firstCap * baseMm - firstReserve - firstExtra - stripFirst - firstPageReserve + (bonus.first ?? 0);
+  const legacyContinuation =
+    contCap * baseMm - reserve(contMode) - stripContinuation + (bonus.continuation ?? 0);
+  const legacyLast =
+    cap.last * baseMm - reserve("last") - extraReserveMm + (bonus.last ?? 0);
+
+  let rawFirst = legacyFirst;
+  let rawContinuation = legacyContinuation;
+  let rawLast = legacyLast;
+
+  if (template === "classic_v2") {
+    const profile = opts.fixedProfile ?? "invoice";
+    const reserveTotalsBlock = opts.reserveTotalsBlock ?? true;
+    const singleMode = opts.multiFirst ? "first" : "single";
+    const measuredFirst =
+      CLASSIC_V2_CONTENT_BOX_MM -
+      getClassicV2FixedStackMm({ profile, mode: singleMode, scales, reserveTotalsBlock }) -
+      CLASSIC_V2_FIXED_SAFETY_MM -
+      firstExtra -
+      stripFirst -
+      firstPageReserve +
+      (bonus.first ?? 0);
+    const measuredContinuation =
+      CLASSIC_V2_CONTENT_BOX_MM -
+      getClassicV2FixedStackMm({
+        profile,
+        mode: opts.continuationFullHeader ? "continuationFullHeader" : "continuation",
+        scales,
+        reserveTotalsBlock,
+      }) -
+      CLASSIC_V2_FIXED_SAFETY_MM -
+      stripContinuation +
+      (bonus.continuation ?? 0);
+    const lastMode =
+      opts.continuationFullHeader &&
+      classicV2FullHeaderLastFits({ profile, scales, reserveTotalsBlock })
+        ? "lastFullHeader"
+        : "last";
+    const measuredLast =
+      CLASSIC_V2_CONTENT_BOX_MM -
+      getClassicV2FixedStackMm({ profile, mode: lastMode, scales, reserveTotalsBlock }) -
+      CLASSIC_V2_FIXED_SAFETY_MM -
+      extraReserveMm +
+      (bonus.last ?? 0);
+    rawFirst = Math.min(legacyFirst, measuredFirst);
+    rawContinuation = Math.min(legacyContinuation, measuredContinuation);
+    rawLast = Math.min(legacyLast, measuredLast);
+    // Above 1× the legacy coefficients over-shrink some layouts (summary
+    // continuation/last pages) while under-shrinking others (single pages).
+    // The measured fixed-stack tables are the calibrated model there, so use
+    // them directly; at/below 1× keep the legacy calibrated capacity as the
+    // upper bound so default-scale page counts stay unchanged.
+    const anyGrowth = Object.values(scales).some((value) => value > 1.0001);
+    if (anyGrowth) {
+      rawFirst = measuredFirst;
+      rawContinuation = measuredContinuation;
+      rawLast = measuredLast;
+    }
+  }
+
   return {
-    first: Math.max(minRowMm, firstCap * baseMm - firstReserve - firstExtra - stripFirst - firstPageReserve + (opts.spaceBonusMm?.first ?? 0)),
-    continuation: Math.max(minRowMm, contCap * baseMm - reserve(contMode) - stripContinuation + (opts.spaceBonusMm?.continuation ?? 0)),
-    last: Math.max(minRowMm, cap.last * baseMm - reserve("last") - extraReserveMm + (opts.spaceBonusMm?.last ?? 0)),
+    first: Math.max(minRowMm, rawFirst),
+    continuation: Math.max(minRowMm, rawContinuation),
+    last: Math.max(minRowMm, rawLast),
+    rawFirst,
+    rawContinuation,
+    rawLast,
+    minRowMm,
+  };
+}
+
+/**
+ * Estimated row-area budget (mm) per page mode. `fontScale` is the classic V2
+ * font scale — either one uniform multiplier (1 = default, budgets unscaled)
+ * or per-section multipliers ({@link ClassicV2FontScales}). `opts.multiFirst`
+ * switches the FIRST-page budget to the multi-page layout (no totals/footer on
+ * that page — they live on the last page), which packs more rows.
+ */
+export function getRowBudgets(
+  template: "modern" | "classic" | "classic_v2",
+  fontScale: number | ClassicV2FontScales = 1,
+  kind: PaginationKind = "line_items",
+  extraReserveMm = 0,
+  opts: RowBudgetOptions = {},
+): { first: number; continuation: number; last: number } {
+  const computed = computeRowBudgets(template, fontScale, kind, extraReserveMm, opts);
+  return {
+    first: computed.first,
+    continuation: computed.continuation,
+    last: computed.last,
   };
 }
 
@@ -307,8 +310,8 @@ export interface PaginateOptions<T> {
   spaceBonusMm?: { first?: number; firstMulti?: number; continuation?: number; last?: number };
   /**
    * Fixed extra reserve (mm) subtracted from the FIRST and LAST page budgets
-   * only — footer-area content such as the billing-note cheque-details strip
-   * does not render on continuation pages.
+   * only — footer-area content such as a document note or the DN reference
+   * table does not render on continuation pages.
    */
   extraReserveMm?: number;
   /**
@@ -337,6 +340,8 @@ export interface PaginateOptions<T> {
    * block that isn't there. Defaults to true.
    */
   reserveTotalsBlock?: boolean;
+  /** Classic V2 measured fixed-block profile (document type/mode). */
+  fixedProfile?: ClassicV2FixedProfile;
 }
 
 /**
@@ -379,6 +384,7 @@ export function paginateRows<T>(
       options.stripReserveMm ?? 0,
       options.reserveTotalsBlock ?? true,
       options.firstPageReserveMm ?? 0,
+      options.fixedProfile,
     );
   }
 
@@ -450,8 +456,21 @@ function paginateRowsByHeight<T>(
   stripReserveMm = 0,
   reserveTotalsBlock = true,
   firstPageReserveMm = 0,
+  fixedProfile?: ClassicV2FixedProfile,
 ): GenericPageBatch<T>[] {
-  const budgets = getRowBudgets(template, fontScale, kind, extraReserveMm, { continuationFullHeader, spaceBonusMm, stripReserveMm, reserveTotalsBlock, firstPageReserveMm });
+  const detailed = computeRowBudgets(template, fontScale, kind, extraReserveMm, {
+    continuationFullHeader,
+    spaceBonusMm,
+    stripReserveMm,
+    reserveTotalsBlock,
+    firstPageReserveMm,
+    fixedProfile,
+  });
+  const budgets = {
+    first: detailed.first,
+    continuation: detailed.continuation,
+    last: detailed.last,
+  };
   const heights = rows.map((row, i) => estimateHeight(row, i));
   const totalHeight = heights.reduce((sum, h) => sum + h, 0);
 
@@ -481,27 +500,51 @@ function paginateRowsByHeight<T>(
     return Math.max(1, n);
   };
 
-  // A single row is one page, period.
-  if (rows.length <= 1) {
+  // Everything fits the single-page layout (totals + signatures included)?
+  // Uses the un-floored measured budget so an extreme scale can never choose a
+  // single page whose fixed stack + content exceeds A4.
+  if (rows.length <= fp && totalHeight <= detailed.rawFirst + HEIGHT_EPSILON) {
     return [{ items: rows, mode: "single", startIndex: 1 }];
   }
 
-  // Everything fits the single-page layout (totals + signatures included)?
-  if (rows.length <= fp && totalHeight <= budgets.first + HEIGHT_EPSILON) {
-    return [{ items: rows, mode: "single", startIndex: 1 }];
+  // No rows to split, but the single layout does not fit: header-only first
+  // page + footer-only last page (each fixed stack fits thanks to the
+  // full-header fallback).
+  if (rows.length === 0) {
+    return [
+      { items: [], mode: "first", startIndex: 1 },
+      { items: [], mode: "last", startIndex: 1 },
+    ];
+  }
+
+  // A single row that cannot share a page with the full header + footer still
+  // gets its own header page and a footer-only final page — never an empty
+  // first page and never a clipped single sheet.
+  if (rows.length === 1) {
+    return [
+      { items: rows, mode: "first", startIndex: 1 },
+      { items: [], mode: "last", startIndex: 2 },
+    ];
   }
 
   // Multi-page: the FIRST page carries only header + info band (totals and
   // signatures are on the last page), so it packs to the larger multi-first
   // budget — but always leaves at least one row for the finalized page.
-  const multiBudgets = getRowBudgets(template, fontScale, kind, extraReserveMm, { multiFirst: true, spaceBonusMm: { first: spaceBonusMm?.firstMulti ?? spaceBonusMm?.first }, stripReserveMm, reserveTotalsBlock, firstPageReserveMm });
+  const multiDetailed = computeRowBudgets(template, fontScale, kind, extraReserveMm, {
+    multiFirst: true,
+    spaceBonusMm: { first: spaceBonusMm?.firstMulti ?? spaceBonusMm?.first },
+    stripReserveMm,
+    reserveTotalsBlock,
+    firstPageReserveMm,
+    fixedProfile,
+  });
   const multiFirstCap = (kind === "summary_rows"
     ? SUMMARY_ROW_CAPACITY[template === "modern" ? "modern" : template === "classic_v2" ? "classic_v2" : "classic"]
     : LINE_ITEM_CAPACITY[template === "modern" ? "modern" : template === "classic_v2" ? "classic_v2" : "classic"]
   ).firstMulti ?? fp;
   const batches: GenericPageBatch<T>[] = [];
 
-  let firstCount = fitFromStart(0, multiBudgets.first, multiFirstCap);
+  let firstCount = fitFromStart(0, multiDetailed.first, multiFirstCap);
   firstCount = Math.min(firstCount, rows.length - 1);
   batches.push({
     items: rows.slice(0, firstCount),
@@ -570,7 +613,14 @@ function paginateRowsByHeight<T>(
 export function paginateLineItems(
   lineItems: DocumentLineItem[],
   template: "modern" | "classic" | "classic_v2",
-  opts: { estimateHeight?: (item: DocumentLineItem) => number; fontScale?: number | ClassicV2FontScales; extraReserveMm?: number; continuationFullHeader?: boolean; stripReserveMm?: number } = {},
+  opts: {
+    estimateHeight?: (item: DocumentLineItem) => number;
+    fontScale?: number | ClassicV2FontScales;
+    extraReserveMm?: number;
+    continuationFullHeader?: boolean;
+    stripReserveMm?: number;
+    fixedProfile?: ClassicV2FixedProfile;
+  } = {},
 ): PageBatch[] {
   return paginateRows(lineItems, template, "line_items", {
     estimateHeight: opts.estimateHeight,
@@ -578,6 +628,7 @@ export function paginateLineItems(
     extraReserveMm: opts.extraReserveMm,
     continuationFullHeader: opts.continuationFullHeader,
     stripReserveMm: opts.stripReserveMm,
+    fixedProfile: opts.fixedProfile,
   }) as PageBatch[];
 }
 

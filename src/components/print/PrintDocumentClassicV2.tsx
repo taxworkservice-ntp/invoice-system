@@ -20,17 +20,27 @@ import { PRINT_SHEET_HEIGHT_MM, PRINT_SHEET_HEIGHT_PX, PRINT_SHEET_PADDING_Y_MM 
 import {
   estimateClassicV2FullRowHeight,
   estimateLineItemHeight,
+  estimateSummaryRowHeight,
 } from "../../lib/printRowHeight";
+import {
+  classicV2DnReferenceFitsLastPage,
+  classicV2FullHeaderLastFits,
+  estimateClassicV2DnReferenceTableHeight,
+  resolveClassicV2FixedProfile,
+  type ClassicV2FixedProfile,
+  type ClassicV2FontScales,
+} from "../../lib/classicV2Geometry";
 import { getDnVarianceParts } from "../../lib/dnVariance";
 import { isReferenceModeInvoice, referenceLineLabel, referenceLineNote } from "../../lib/refSummary";
 import { printTitle } from "../../lib/docLabels";
 import { splitTerms, resolveTermsByType } from "../../lib/terms";
-import { PAYMENT_METHOD_LABELS, ASSET_SCALE_MULT, CLASSIC_V2_TYPE_GLOBAL_KEY, DOCUMENT_FONT_SCALE_DEFAULT, CLASSIC_V2_CHEQUE_STRIP_RESERVE_MM, CLASSIC_V2_META_ROW_RESERVE_MM, CLASSIC_V2_HIDE_EN_META_ROW_MM, CLASSIC_V2_HIDE_EN_THEAD_MM, CLASSIC_V2_HIDE_EN_SIG_MM, CLASSIC_V2_COMPACT_SIG_MM, getClassicV2FontScaleMult, getClassicV2EffectiveFontScaleMult, getClassicV2EffectiveSectionScaleMult } from "../../constants";
+import { PAYMENT_METHOD_LABELS, ASSET_SCALE_MULT, CLASSIC_V2_TYPE_GLOBAL_KEY, DOCUMENT_FONT_SCALE_DEFAULT, CLASSIC_V2_META_ROW_RESERVE_MM, CLASSIC_V2_HIDE_EN_META_ROW_MM, CLASSIC_V2_HIDE_EN_THEAD_MM, CLASSIC_V2_HIDE_EN_SIG_MM, CLASSIC_V2_COMPACT_SIG_MM, CLASSIC_V2_COMPACT_DN_BONUS_MM, getClassicV2FontScaleMult, getClassicV2EffectiveFontScaleMult, getClassicV2EffectiveSectionScaleMult } from "../../constants";
 import type { PrintDocumentData } from "../../lib/print";
 import type {
   BillingNoteInvoice,
   Customer,
   DocumentLineItem,
+  InvoiceDeliveryNote,
   ReceiptInvoice,
 } from "../../types";
 import type { PageMode } from "../../lib/pagination";
@@ -176,8 +186,11 @@ interface PrintDocumentClassicProps {
   batchLineItems?: DocumentLineItem[];
   batchBillingNoteInvoices?: BillingNoteInvoice[];
   batchReceiptInvoices?: ReceiptInvoice[];
+  batchDnReference?: InvoiceDeliveryNote[];
   batchStartIndex?: number;
   summaryStartIndex?: number;
+  dnReferenceStartIndex?: number;
+  dnReferenceSection?: boolean;
   blankForm?: boolean;
 }
 
@@ -190,8 +203,11 @@ export function PrintDocumentClassicV2({
   batchLineItems,
   batchBillingNoteInvoices,
   batchReceiptInvoices,
+  batchDnReference,
   batchStartIndex,
   summaryStartIndex = 1,
+  dnReferenceStartIndex = 1,
+  dnReferenceSection = false,
   blankForm = false,
 }: PrintDocumentClassicProps) {
   const {
@@ -294,9 +310,6 @@ export function PrintDocumentClassicV2({
     (pageMode === "first" || pageMode === "continuation") &&
     clientProfile.classic_v2_sign_every_page === true;
   const isContinuationPage = pageMode === "continuation" || pageMode === "last";
-  const showHeader =
-    pageMode === "single" || pageMode === "first" || (fullHeaderPerPage && isContinuationPage);
-  const showContinuationHeader = isContinuationPage && !fullHeaderPerPage;
   const documentClass = isDeliveryNote ? " print-delivery-note" : "";
   const showBank = SHOW_BANK_TYPES.has(document.doc_type) &&
     (document.doc_type !== "receipt" || !!bankAccount);
@@ -337,6 +350,42 @@ export function PrintDocumentClassicV2({
   // ป้ายภาษาอังกฤษ: one shared slot for every English sub-label; falls back to
   // the document global scale when unset.
   const enScaleMult = docOverrideMult ?? getClassicV2EffectiveSectionScaleMult("en", typeFontScales, sectionScales, fontScaleMult);
+  const classicBudgetScales: number | ClassicV2FontScales = docOverrideMult ?? {
+    header: headerScaleMult,
+    header_company: companyScaleMult,
+    header_title: titleScaleMult,
+    header_info: infoScaleMult,
+    items: itemsScaleMult,
+    num: numScaleMult,
+    thead: theadScaleMult,
+    totals: totalsScaleMult,
+    totals_net: netScaleMult,
+    payment: paymentScaleMult,
+    terms: termsScaleMult,
+    footer: footerScaleMult,
+    en: enScaleMult,
+  };
+  const fixedProfile: ClassicV2FixedProfile = resolveClassicV2FixedProfile(
+    document.doc_type,
+    document.hide_amounts_on_print,
+    blankForm,
+  );
+  const reserveTotalsBlock =
+    document.doc_type !== "delivery_note" ||
+    (document.hide_amounts_on_print === false && !blankForm);
+  // At extreme scales the full-page header + totals + signature band cannot
+  // share the final page; the paginator falls back to the compact continuation
+  // header there. Mirror the same predicate here so preview/PDF match.
+  const fullHeaderFitsLast = classicV2FullHeaderLastFits({
+    profile: fixedProfile,
+    scales: classicBudgetScales,
+    reserveTotalsBlock,
+  });
+  const effectiveFullHeaderPerPage =
+    fullHeaderPerPage && (pageMode !== "last" || fullHeaderFitsLast);
+  const showHeader =
+    pageMode === "single" || pageMode === "first" || (effectiveFullHeaderPerPage && isContinuationPage);
+  const showContinuationHeader = isContinuationPage && !effectiveFullHeaderPerPage;
   const label = printTitle(document);
   const copyLabel = COPY_LABELS[copyType];
   const classicTerms = resolveTermsByType(clientProfile.classic_terms_by_type, clientProfile.classic_terms, document.doc_type);
@@ -366,17 +415,131 @@ export function PrintDocumentClassicV2({
     0,
   );
   // Elastic filler rows: blank rows are decoration, never content. The table is
-  // padded to MIN_CLASSIC_ITEM_ROWS, and then — when the page budget has room
-  // for at least two more — filled out to whatever the budget actually allows,
-  // so a short document doesn't leave a dead band above the bottom row. They
-  // still shrink back (down to 0) for tall last pages, so they can never push a
-  // note or row off the sheet. Fillers never reach the paginator (it plans
-  // rows, not decoration), so page breaks are unaffected. Mirrors
-  // getPrintBatches() budgets so preview and PDF agree; falls back to the
-  // minimum table height on any error.
+  // padded to its minimum row count, and then (generic items table only) —
+  // when the page budget has room for at least two more — filled out to
+  // whatever the budget actually allows, so a short document doesn't leave a
+  // dead band above the bottom row. Summary tables (billing note / receipt)
+  // keep the original minimum-only look. Fillers shrink back (down to 0) for
+  // tall last pages, so they can never push a note or row off the sheet.
+  // Fillers never reach the paginator (it plans rows, not decoration), so page
+  // breaks are unaffected. Mirrors getPrintBatches() budgets so preview and PDF
+  // agree; falls back to the minimum table height on any error.
+  const isSummaryTable = showBillingNoteTable || showReceiptSummaryTable;
+  const summaryRowCount = showBillingNoteTable
+    ? billingRows.length
+    : showReceiptSummaryTable
+      ? receiptRows.length
+      : 0;
   const minBlankLines = isLastOrSingle
-    ? Math.max(0, MIN_CLASSIC_ITEM_ROWS - (tableLines.length + groupHeaderCount))
+    ? isSummaryTable
+      ? Math.max(
+          0,
+          (showBillingNoteTable ? MIN_CLASSIC_BILLING_NOTE_ROWS : MIN_CLASSIC_RECEIPT_ROWS) -
+            summaryRowCount,
+        )
+      : Math.max(0, MIN_CLASSIC_ITEM_ROWS - (tableLines.length + groupHeaderCount))
     : 0;
+  // Summary tables do not render the generic items-table note row.
+  const effectiveNoteRowMm = isSummaryTable ? 0 : noteRowMm;
+  // Shared space savings (mirrors getPrintBatches): hide-EN shrinks meta rows,
+  // thead and signature titles; compact signature shrinks the band; compact DN
+  // tightens DN spacing. The multi-page first page has no totals/signature
+  // band, so its bonus covers the band + thead only.
+  const compactSig = clientProfile.classic_v2_compact_signature === true;
+  const metaRowReserveMm = hideEn
+    ? CLASSIC_V2_META_ROW_RESERVE_MM - CLASSIC_V2_HIDE_EN_META_ROW_MM
+    : CLASSIC_V2_META_ROW_RESERVE_MM;
+  const metaRowCount =
+    2 +
+    (document.due_date ? 1 : 0) +
+    (document.customer_po_number ? 1 : 0);
+  const hideEnBandMm = hideEn ? metaRowCount * CLASSIC_V2_HIDE_EN_META_ROW_MM : 0;
+  const hideEnTheadMm = hideEn ? CLASSIC_V2_HIDE_EN_THEAD_MM : 0;
+  const hideEnSigBonus = hideEn ? CLASSIC_V2_HIDE_EN_SIG_MM : 0;
+  const compactSigBonus = compactSig ? CLASSIC_V2_COMPACT_SIG_MM : 0;
+  const spaceBonusMm =
+    hideEn || compactSig || compactDn
+      ? {
+          first:
+            hideEnBandMm +
+            hideEnTheadMm +
+            hideEnSigBonus +
+            compactSigBonus +
+            (compactDn ? CLASSIC_V2_COMPACT_DN_BONUS_MM.first : 0),
+          firstMulti:
+            hideEnBandMm +
+            hideEnTheadMm +
+            (compactDn ? CLASSIC_V2_COMPACT_DN_BONUS_MM.firstMulti : 0),
+          continuation:
+            hideEnTheadMm +
+            (compactDn ? CLASSIC_V2_COMPACT_DN_BONUS_MM.continuation : 0),
+          last:
+            hideEnBandMm +
+            hideEnTheadMm +
+            hideEnSigBonus +
+            compactSigBonus +
+            (compactDn ? CLASSIC_V2_COMPACT_DN_BONUS_MM.last : 0),
+        }
+      : undefined;
+  const baseExtraReserveMm =
+    (document.customer_po_number ? metaRowReserveMm : 0) * headerScaleMult +
+    effectiveNoteRowMm;
+  // Classic V2 invoice DN-reference table: same predicate/budget as
+  // getPrintBatches. It renders once on the last/single page when it fits;
+  // otherwise the plan appends dedicated dn_reference pages.
+  const hasDnRefTable =
+    invoiceDeliveryNotes.length > 0 &&
+    !isDeliveryNote &&
+    !data.showInlineDeliveryNotes &&
+    !data.isDeliveryNoteSummaryInvoice;
+  const dnRefHeightMm = hasDnRefTable
+    ? estimateClassicV2DnReferenceTableHeight(
+        invoiceDeliveryNotes.map((dn) => dn.delivery_note_number),
+        classicBudgetScales,
+      )
+    : 0;
+  const dnRefFitsLast =
+    hasDnRefTable &&
+    classicV2DnReferenceFitsLastPage({
+      profile: fixedProfile,
+      scales: classicBudgetScales,
+      reserveTotalsBlock,
+      continuationFullHeader: fullHeaderPerPage,
+      baseExtraReserveMm,
+      dnRefHeightMm,
+      bonusLastMm: spaceBonusMm?.last ?? 0,
+    });
+  const dnRefReserveMm = hasDnRefTable && dnRefFitsLast ? dnRefHeightMm : 0;
+  const totalExtraReserveMm = baseExtraReserveMm + dnRefReserveMm;
+
+  const sheetClassName =
+    `print-sheet print-theme-classic print-theme-classic-v2${isCopy ? " print-copy" : ""}${documentClass}` +
+    `${hideEn ? " print-hide-en" : ""}` +
+    `${compactSig ? " print-sig-compact" : ""}` +
+    `${clientProfile.classic_v2_regular_item_font ? " print-regular-items" : ""}` +
+    `${compactDn ? " print-dn-compact" : ""}` +
+    `${clientProfile.classic_v2_table_lines === "rows" ? " print-classic-table-lines-rows" : ""}` +
+    `${clientProfile.classic_v2_table_lines === "none" ? " print-classic-table-lines-none" : ""}` +
+    `${columnRulesContinuous ? " print-classic-column-rules-continuous" : ""}` +
+    `${dnReferenceSection ? " print-classic-dn-ref-section-page" : ""}`;
+  const sheetStyle = {
+    "--classic-font-scale": fontScaleMult,
+    "--classic-fs-header": headerScaleMult,
+    "--classic-fs-company": companyScaleMult,
+    "--classic-fs-title": titleScaleMult,
+    "--classic-fs-info": infoScaleMult,
+    "--classic-fs-items": itemsScaleMult,
+    "--classic-fs-num": numScaleMult,
+    "--classic-fs-num-unit": numUnitScaleMult,
+    "--classic-fs-thead": theadScaleMult,
+    "--classic-fs-totals": totalsScaleMult,
+    "--classic-fs-net": netScaleMult,
+    "--classic-fs-payment": paymentScaleMult,
+    "--classic-fs-terms": termsScaleMult,
+    "--classic-fs-footer": footerScaleMult,
+    "--classic-fs-en": enScaleMult,
+  } as React.CSSProperties;
+
   // The measured filler count. `null` until the page has been measured; the
   // model's count is the fallback (and the first guess) until then.
   const sheetRef = useRef<HTMLElement | null>(null);
@@ -391,100 +554,76 @@ export function PrintDocumentClassicV2({
   // (and the only estimate available before the first paint).
   const modelledBlankRowMm = Math.max(
     1,
-    // Charge a filler row what it really renders: the same single-line row
-    // metric the paginator uses for content (text line + safety margin).
-    // The bare base row under-counts by ~0.8mm per row, which is enough to
-    // push a filled page past A4.
-    estimateLineItemHeight(FILLER_ROW_LINE, "classic_v2", {
-      fontScale: itemsScaleMult,
-      numScale: numScaleMult,
-    }),
+    isSummaryTable
+      ? // Summary cells use the numeric scale; the row estimator has no safety
+        // margin, so charge the same 0.8mm as the generic filler metric.
+        estimateSummaryRowHeight("classic_v2", itemsScaleMult, numScaleMult) + 0.8
+      : // Charge a filler row what it really renders: the same single-line row
+        // metric the paginator uses for content (text line + safety margin).
+        // The bare base row under-counts by ~0.8mm per row, which is enough to
+        // push a filled page past A4.
+        estimateLineItemHeight(FILLER_ROW_LINE, "classic_v2", {
+          fontScale: itemsScaleMult,
+          numScale: numScaleMult,
+        }),
   );
   const modelledBlankLineCount = (() => {
     if (!isLastOrSingle) return 0;
     try {
-      const hideEn = clientProfile.classic_v2_hide_english_labels === true;
-      const compactSig = clientProfile.classic_v2_compact_signature === true;
-      const metaRowReserveMm = hideEn
-        ? CLASSIC_V2_META_ROW_RESERVE_MM - CLASSIC_V2_HIDE_EN_META_ROW_MM
-        : CLASSIC_V2_META_ROW_RESERVE_MM;
-      const extraReserveMm =
-        (document.doc_type === "billing_note" && document.status !== "paid"
-          ? CLASSIC_V2_CHEQUE_STRIP_RESERVE_MM
-          : 0) +
-        (document.customer_po_number ? metaRowReserveMm : 0) * headerScaleMult;
-      const metaRowCount =
-        2 +
-        (document.due_date ? 1 : 0) +
-        (document.customer_po_number ? 1 : 0);
-      const hideEnBandMm = hideEn ? metaRowCount * CLASSIC_V2_HIDE_EN_META_ROW_MM : 0;
-      const hideEnTheadMm = hideEn ? CLASSIC_V2_HIDE_EN_THEAD_MM : 0;
-      const spaceBonusMm = hideEn || compactSig
-        ? {
-            first: hideEnBandMm + hideEnTheadMm + (hideEn ? CLASSIC_V2_HIDE_EN_SIG_MM : 0) + (compactSig ? CLASSIC_V2_COMPACT_SIG_MM : 0),
-            firstMulti: hideEnBandMm + hideEnTheadMm,
-            continuation: hideEnTheadMm,
-            last: hideEnBandMm + hideEnTheadMm + (hideEn ? CLASSIC_V2_HIDE_EN_SIG_MM : 0) + (compactSig ? CLASSIC_V2_COMPACT_SIG_MM : 0),
-          }
-        : undefined;
-      const budgetScales = docOverrideMult ?? {
-        header: headerScaleMult,
-        header_company: companyScaleMult,
-        header_title: titleScaleMult,
-        header_info: infoScaleMult,
-        items: itemsScaleMult,
-        num: numScaleMult,
-        thead: theadScaleMult,
-        totals: totalsScaleMult,
-        totals_net: netScaleMult,
-        payment: paymentScaleMult,
-        terms: termsScaleMult,
-        footer: footerScaleMult,
-      };
-      const budgets = getRowBudgets("classic_v2", budgetScales, "line_items", extraReserveMm + noteRowMm, {
-        continuationFullHeader: fullHeaderPerPage,
-        spaceBonusMm,
-        firstPageReserveMm: projectRowMm,
-        // Mirror the paginator: a hidden-amount delivery note draws no totals
-        // column, so the scaled totals block must not be charged against the
-        // space we are about to fill.
-        reserveTotalsBlock:
-          document.doc_type !== "delivery_note" ||
-          (document.hide_amounts_on_print === false && !blankForm),
-      });
+      const budgets = getRowBudgets(
+        "classic_v2",
+        classicBudgetScales,
+        isSummaryTable ? "summary_rows" : "line_items",
+        totalExtraReserveMm,
+        {
+          continuationFullHeader: fullHeaderPerPage,
+          spaceBonusMm,
+          // Summary tables do not render the project heading row.
+          firstPageReserveMm: isSummaryTable ? 0 : projectRowMm,
+          // Mirror the paginator: a hidden-amount delivery note draws no totals
+          // column, so the scaled totals block must not be charged against the
+          // space we are about to fill.
+          reserveTotalsBlock,
+          fixedProfile,
+        },
+      );
       const budget = pageMode === "last" ? budgets.last : budgets.first;
       const hasMultiInvoiceRefs =
         !document.vat_registered &&
         ((receiptInvoices?.length ?? 0) > 1 || (billingNoteInvoices?.length ?? 0) > 1);
       let usedMm = 0;
-      for (const line of tableLines) {
-        const entry = dnRowPlanById.get(line.id);
-        usedMm +=
-          estimateLineItemHeight(line, "classic_v2", {
-            fontScale: itemsScaleMult,
-            numScale: numScaleMult,
-            // The description column is always the narrow (87mm) variant in
-            // V2 — amount columns keep their grid even when values hide — so
-            // wrapping must always estimate against the narrow width.
-            hideDeliveryAmounts: false,
-            hasLineDiscount:
-              (line.discount_amount ?? 0) > 0 || (line.discount_percent ?? 0) > 0,
-            hasInlineDnRef: false,
-            hasDnGroupBand: !!entry && entry.header !== null,
-            dnGroupSoHeader: entry?.header?.soHeader ?? null,
-            dnGroupHasRefLine: !!entry?.header?.number,
-            // With the column rules running through the band, the band's text
-            // sits in the description column and wraps there.
-            dnGroupNarrow: columnRulesContinuous,
-            dnGroupRefText:
-              columnRulesContinuous && entry?.header
-                ? dnHeaderLabel(entry.header, era)
-                : null,
-            dnNotes: isDeliveryNote,
-            compactDn,
-            hasLineImage: document.doc_type === "quotation" && !!line.image_url,
-            hasInvoiceRef: hasMultiInvoiceRefs && !!invoiceNumberMap[line.document_id],
-          });
+      if (isSummaryTable) {
+        usedMm = summaryRowCount * estimateSummaryRowHeight("classic_v2", itemsScaleMult, numScaleMult);
+      } else {
+        for (const line of tableLines) {
+          const entry = dnRowPlanById.get(line.id);
+          usedMm +=
+            estimateLineItemHeight(line, "classic_v2", {
+              fontScale: itemsScaleMult,
+              numScale: numScaleMult,
+              // The description column is always the narrow (87mm) variant in
+              // V2 — amount columns keep their grid even when values hide — so
+              // wrapping must always estimate against the narrow width.
+              hideDeliveryAmounts: false,
+              hasLineDiscount:
+                (line.discount_amount ?? 0) > 0 || (line.discount_percent ?? 0) > 0,
+              hasInlineDnRef: false,
+              hasDnGroupBand: !!entry && entry.header !== null,
+              dnGroupSoHeader: entry?.header?.soHeader ?? null,
+              dnGroupHasRefLine: !!entry?.header?.number,
+              // With the column rules running through the band, the band's text
+              // sits in the description column and wraps there.
+              dnGroupNarrow: columnRulesContinuous,
+              dnGroupRefText:
+                columnRulesContinuous && entry?.header
+                  ? dnHeaderLabel(entry.header, era)
+                  : null,
+              dnNotes: isDeliveryNote,
+              compactDn,
+              hasLineImage: document.doc_type === "quotation" && !!line.image_url,
+              hasInvoiceRef: hasMultiInvoiceRefs && !!invoiceNumberMap[line.document_id],
+            });
+        }
       }
       const blankRowMm = modelledBlankRowMm;
       // The project heading and the document note are reserved through the
@@ -499,10 +638,9 @@ export function PrintDocumentClassicV2({
       // otherwise sit above the bottom row).
       const fit = Math.floor((budget - usedMm) / blankRowMm + 1e-6) - 1;
       const fill = Math.max(0, fit);
-      // Fill the page when it buys at least two ruled rows; otherwise keep the
-      // minimum table height — but never more than the budget actually allows,
-      // so a tight budget (large font scales) still shrinks the fillers instead
-      // of pushing the sheet past A4.
+      // Summary tables keep the minimum-only look; generic tables fill when it
+      // buys at least two ruled rows, but never exceed the budget.
+      if (isSummaryTable) return Math.max(0, Math.min(minBlankLines, fill));
       return fill >= minBlankLines + 2
         ? fill
         : Math.max(0, Math.min(minBlankLines, fill));
@@ -604,10 +742,14 @@ export function PrintDocumentClassicV2({
       const rowMm = blankRowMm > 0 ? blankRowMm : modelledBlankRowMm;
       if (rowMm <= 0) return;
       const fits = Math.max(0, Math.floor(roomMm / rowMm + 1e-6));
-      // The same rule as before: fill the page when it buys at least two
-      // ruled rows, otherwise keep the minimum table height.
-      const count =
-        fits >= minBlankLines + 2 ? fits : Math.max(0, Math.min(minBlankLines, fits));
+      // Summary tables keep the minimum-only look; generic tables fill the
+      // page when it buys at least two ruled rows, otherwise keep the minimum
+      // table height (never more than the page actually has room for).
+      const count = isSummaryTable
+        ? Math.max(0, Math.min(minBlankLines, fits))
+        : fits >= minBlankLines + 2
+          ? fits
+          : Math.max(0, Math.min(minBlankLines, fits));
       setMeasuredBlankLines((previous) => {
         if (previous === count) return previous;
         currentBlankLineCountRef.current = count;
@@ -637,18 +779,14 @@ export function PrintDocumentClassicV2({
     };
   }, [
     isLastOrSingle,
+    isSummaryTable,
+    summaryRowCount,
     minBlankLines,
     modelledBlankRowMm,
     tableLines.length,
     groupHeaderCount,
   ]);
 
-  const billingBlankCount = isLastOrSingle
-    ? Math.max(0, MIN_CLASSIC_BILLING_NOTE_ROWS - billingRows.length)
-    : 0;
-  const receiptBlankCount = isLastOrSingle
-    ? Math.max(0, MIN_CLASSIC_RECEIPT_ROWS - receiptRows.length)
-    : 0;
   const bankInfo = [
     bankName && showBank ? `ธนาคาร: ${bankName}` : null,
     bankAccountNumber && showBank ? `เลขที่บัญชี: ${bankAccountNumber}` : null,
@@ -691,36 +829,73 @@ export function PrintDocumentClassicV2({
     return "เอกสารอ้างอิง";
   })();
 
+  // Dedicated final section for an oversized DN reference table (the table
+  // could not share the document's last page with at least one row). Uses the
+  // compact continuation header and renders only the reference table so it
+  // always fits A4.
+  if (dnReferenceSection) {
+    const refRows = batchDnReference ?? invoiceDeliveryNotes;
+    return (
+      <article ref={sheetRef} className={sheetClassName} style={sheetStyle}>
+        <PrintContinuationHeader
+          data={data}
+          pageIndex={pageIndex}
+          totalPages={totalPages}
+          showPageNumber={false}
+        />
+        <section className="print-classic-items-wrap print-classic-dn-ref-page">
+          <div className="print-classic-table-frame">
+            <div className="print-classic-frame-section">
+              <div className="print-classic-frame-section-title">
+                อ้างอิงใบส่งของ<span className="en">DELIVERY NOTES</span>
+              </div>
+              <table className="print-classic-items-table">
+                <colgroup>
+                  <col style={{ width: "12mm" }} />
+                  <col />
+                  <col style={{ width: "24mm" }} />
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th>
+                      เลขที่<span className="en">NO.</span>
+                    </th>
+                    <th>
+                      เลขที่ใบส่งของ<span className="en">DELIVERY NO.</span>
+                    </th>
+                    <th>
+                      วันที่ส่งของ<span className="en">DELIVERY DATE</span>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {refRows.map((dn, i) => (
+                    <tr key={dn.id}>
+                      <td className="center">{dnReferenceStartIndex + i}</td>
+                      <td>{dn.delivery_note_number}</td>
+                      <td>{formatPrintDate(dn.issue_date, era)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+        {isCopy && <div className="print-copy-watermark">ฉบับสำเนา</div>}
+        {totalPages > 1 && (
+          <div className="print-classic-page-no">
+            หน้า {pageIndex}/{totalPages}
+          </div>
+        )}
+      </article>
+    );
+  }
+
   return (
     <article
       ref={sheetRef}
-      className={
-        `print-sheet print-theme-classic print-theme-classic-v2${isCopy ? " print-copy" : ""}${documentClass}`
-        + `${hideEn ? " print-hide-en" : ""}`
-        + `${clientProfile.classic_v2_compact_signature ? " print-sig-compact" : ""}`
-        + `${clientProfile.classic_v2_regular_item_font ? " print-regular-items" : ""}`
-        + `${compactDn ? " print-dn-compact" : ""}`
-        + `${clientProfile.classic_v2_table_lines === "rows" ? " print-classic-table-lines-rows" : ""}`
-        + `${clientProfile.classic_v2_table_lines === "none" ? " print-classic-table-lines-none" : ""}`
-        + `${columnRulesContinuous ? " print-classic-column-rules-continuous" : ""}`
-      }
-      style={{
-        "--classic-font-scale": fontScaleMult,
-        "--classic-fs-header": headerScaleMult,
-        "--classic-fs-company": companyScaleMult,
-        "--classic-fs-title": titleScaleMult,
-        "--classic-fs-info": infoScaleMult,
-        "--classic-fs-items": itemsScaleMult,
-        "--classic-fs-num": numScaleMult,
-        "--classic-fs-num-unit": numUnitScaleMult,
-        "--classic-fs-thead": theadScaleMult,
-        "--classic-fs-totals": totalsScaleMult,
-        "--classic-fs-net": netScaleMult,
-        "--classic-fs-payment": paymentScaleMult,
-        "--classic-fs-terms": termsScaleMult,
-        "--classic-fs-footer": footerScaleMult,
-        "--classic-fs-en": enScaleMult,
-      } as React.CSSProperties}
+      className={sheetClassName}
+      style={sheetStyle}
     >
       {/* ============== TOP HEADER ============== */}
       {showContinuationHeader && (
@@ -940,7 +1115,7 @@ export function PrintDocumentClassicV2({
 
         <div className="print-classic-table-frame">
           {showBillingNoteTable ? (
-            <table className="print-classic-items-table">
+            <table ref={itemsTableRef} className="print-classic-items-table">
               <colgroup>
                 <col style={{ width: "12mm" }} />
                 <col style={{ width: "32mm" }} />
@@ -988,7 +1163,7 @@ export function PrintDocumentClassicV2({
                     </td>
                   </tr>
                 ))}
-                {Array.from({ length: billingBlankCount }).map((_, index) => (
+                {Array.from({ length: blankLineCount }).map((_, index) => (
                   <tr
                     key={`billing-blank-${index}`}
                     className="print-classic-blank-row"
@@ -1004,7 +1179,7 @@ export function PrintDocumentClassicV2({
               </tbody>
             </table>
           ) : showReceiptSummaryTable ? (
-            <table className="print-classic-items-table">
+            <table ref={itemsTableRef} className="print-classic-items-table">
               <colgroup>
                 <col style={{ width: "12mm" }} />
                 <col style={{ width: "32mm" }} />
@@ -1053,7 +1228,7 @@ export function PrintDocumentClassicV2({
                     </td>
                   </tr>
                 ))}
-                {Array.from({ length: receiptBlankCount }).map((_, index) => (
+                {Array.from({ length: blankLineCount }).map((_, index) => (
                   <tr
                     key={`receipt-blank-${index}`}
                     className="print-classic-blank-row"
@@ -1328,10 +1503,7 @@ export function PrintDocumentClassicV2({
           )}
 
           {/* ============== INVOICE DELIVERY NOTES ============== */}
-          {invoiceDeliveryNotes.length > 0 &&
-          !isDeliveryNote &&
-          !data.showInlineDeliveryNotes &&
-          !data.isDeliveryNoteSummaryInvoice ? (
+          {isLastOrSingle && hasDnRefTable && dnRefFitsLast ? (
             <div className="print-classic-frame-section">
               <div className="print-classic-frame-section-title">
                 อ้างอิงใบส่งของ<span className="en">DELIVERY NOTES</span>

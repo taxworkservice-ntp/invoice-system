@@ -184,6 +184,93 @@ function compare(label, measuredMm, predictedMm, tolerance) {
   };
 }
 
+const FIXED_BLOCK_VARIANTS = [
+  { name: "invoice", profile: "invoice", spec: { docType: "invoice", lines: 60 } },
+  { name: "credit_note", profile: "credit_note", spec: { docType: "credit_note", lines: 30 } },
+  { name: "billing_note", profile: "billing_note", spec: { docType: "billing_note", summaryRows: 100 } },
+  { name: "receipt", profile: "receipt", spec: { docType: "receipt", summaryRows: 100, receiptMode: "cheque" } },
+];
+const FIXED_BLOCK_SCALES = [
+  { key: "1.2", value: "large", mult: 1.2 },
+  { key: "1.4", value: "xlarge", mult: 1.4 },
+  { key: "1.6", value: "xxlarge", mult: 1.6 },
+  { key: "1.8", value: "pt:13.5", mult: 1.8 },
+];
+
+/** Measures real fixed-block stacks through the plan fixture and compares with the model. */
+async function measureFixedBlocks(page, baseUrl, spec, profile, scaleMult) {
+  const url = new URL("/scripts/print-plan-fixture.html", baseUrl);
+  for (const [key, value] of Object.entries(spec)) {
+    if (value === undefined || value === null || value === false || value === "" || value === 0) continue;
+    url.searchParams.set(key, value === true ? "1" : String(value));
+  }
+  await page.goto(url.toString(), { waitUntil: "domcontentloaded", timeout: 30000 });
+  await page.waitForSelector(".print-sheet", { timeout: 15000 });
+  await page.evaluate(async () => {
+    if (document.fonts?.ready) await document.fonts.ready;
+    for (let i = 0; i < 4; i += 1) {
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  });
+  return page.evaluate(
+    async ({ profile, scaleMult }) => {
+      const MM = 25.4 / 96;
+      const { getClassicV2FixedStackMm } = await import("/src/lib/classicV2Geometry.ts");
+      const fixture = window.__printPlanFixture;
+      const outerHeight = (el) => {
+        if (!el) return 0;
+        const style = getComputedStyle(el);
+        const rect = el.getBoundingClientRect();
+        return (rect.height + (parseFloat(style.marginTop) || 0) + (parseFloat(style.marginBottom) || 0)) * MM;
+      };
+      const heightOf = (el) => (el ? el.getBoundingClientRect().height * MM : 0);
+      const sheets = Array.from(document.querySelectorAll(".print-sheet"));
+      return sheets.map((sheet, index) => {
+        const entryMode = fixture.entries[index]?.mode ?? "single";
+        const top = sheet.querySelector(".print-classic-top");
+        const info = sheet.querySelector(".print-classic-info-band");
+        const cont = sheet.querySelector(".print-continuation-header");
+        const itemsWrap = sheet.querySelector(".print-classic-items-wrap");
+        const mainTable = sheet.querySelector(".print-classic-items-wrap > .print-classic-table-frame > table.print-classic-items-table");
+        const bottomRow = sheet.querySelector(".print-classic-bottom-row");
+        const bottomBand = sheet.querySelector(".print-classic-bottom-band");
+        const initials = sheet.querySelector(".print-classic-initials-strip");
+        const tbodyRows = mainTable ? Array.from(mainTable.querySelectorAll("tbody tr")) : [];
+        const rowsHeight = tbodyRows.reduce((sum, row) => sum + heightOf(row), 0);
+        const bottomRowOuter = outerHeight(bottomRow);
+        const itemsFixed = outerHeight(itemsWrap) - rowsHeight - outerHeight(sheet.querySelector(".print-classic-frame-section")) - bottomRowOuter;
+        const measured =
+          outerHeight(top) +
+          outerHeight(info) +
+          outerHeight(cont) +
+          itemsFixed +
+          bottomRowOuter +
+          outerHeight(bottomBand) +
+          outerHeight(initials);
+        let mode;
+        if (entryMode === "single") mode = "single";
+        else if (entryMode === "first") mode = "first";
+        else if (entryMode === "continuation") mode = top ? "continuationFullHeader" : "continuation";
+        else mode = top ? "lastFullHeader" : "last";
+        const model = getClassicV2FixedStackMm({
+          profile,
+          mode,
+          scales: scaleMult,
+          reserveTotalsBlock: true,
+        });
+        return {
+          mode,
+          measured: +measured.toFixed(2),
+          model: +model.toFixed(2),
+          delta: +(model - measured).toFixed(2),
+        };
+      });
+    },
+    { profile, scaleMult },
+  );
+}
+
 let server;
 let browser;
 let failed = false;
@@ -238,6 +325,29 @@ try {
       if (!check.ok) failed = true;
     }
     if (!checks.length) console.log(`${variant.name}: no item rows to check`);
+  }
+
+  // Fixed-block geometry at 1.2 / 1.4 / 1.6 / 1.8×: the measured stack must be
+  // covered by the model (never under-estimated) and not wildly over-reserved.
+  for (const fixedVariant of FIXED_BLOCK_VARIANTS) {
+    for (const scale of FIXED_BLOCK_SCALES) {
+      const spec = { ...fixedVariant.spec, scale: scale.value };
+      const reports = await measureFixedBlocks(
+        page,
+        baseUrl,
+        spec,
+        fixedVariant.profile,
+        scale.mult,
+      );
+      for (const report of reports) {
+        const label = `${fixedVariant.name} @${scale.key} ${report.mode}`;
+        const ok = report.delta >= -0.6 && report.delta <= 5;
+        console.log(
+          `${ok ? "ok  " : "FAIL"} ${label.padEnd(34)} measured ${report.measured.toFixed(2)}mm vs model ${report.model.toFixed(2)}mm (${report.delta >= 0 ? "+" : ""}${report.delta.toFixed(2)}mm)`,
+        );
+        if (!ok) failed = true;
+      }
+    }
   }
 } catch (error) {
   console.error(`\nPrint estimate check failed to run:\n${error?.message || error}`);

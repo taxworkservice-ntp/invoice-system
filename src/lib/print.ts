@@ -118,7 +118,7 @@ import { paginateLineItems } from "./pagination";
 import { estimateLineItemHeight } from "./printRowHeight";
 import type { PrintTemplate } from "./printRowHeight";
 import { getDnVarianceParts } from "./dnVariance";
-import { CLASSIC_V2_TYPE_GLOBAL_KEY, DOCUMENT_FONT_SCALE_DEFAULT, CLASSIC_V2_CHEQUE_STRIP_RESERVE_MM, getClassicV2FontScaleMult, getClassicV2EffectiveFontScaleMult, getClassicV2EffectiveSectionScaleMult } from "../constants";
+import { CLASSIC_V2_TYPE_GLOBAL_KEY, DOCUMENT_FONT_SCALE_DEFAULT, getClassicV2FontScaleMult, getClassicV2EffectiveFontScaleMult, getClassicV2EffectiveSectionScaleMult } from "../constants";
 
 // ============================================================
 // โหมดอ้างอิง collapse (print-time): each DN group (marker row qty 0 + its
@@ -1109,10 +1109,6 @@ async function renderClassicV2PrintPages(
   const batches = paginateLineItems(data.lineItems, "classic", {
     estimateHeight: makeLineItemEstimate(data, "classic", itemsScale, numScale),
     fontScale: budgetScales,
-    extraReserveMm:
-      data.document.doc_type === "billing_note"
-        ? CLASSIC_V2_CHEQUE_STRIP_RESERVE_MM
-        : 0,
     continuationFullHeader: data.clientProfile.classic_v2_full_page_header === true,
   });
   if (batches.length <= 1) {

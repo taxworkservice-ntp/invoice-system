@@ -60,6 +60,14 @@
   (`scripts/print-layout-chromium.mjs`); the bundled `@sparticuz/chromium`
   binary is Linux-only.
 - Pagination checks: `npx tsx tests/print-layout/pagination.many.check.ts`.
+- Full-plan A4 conformance: `npm run test:print-layout:plan` renders every planned
+  page (`buildPrintSheetPlan` → `PrintDocumentSheet`) across document types,
+  settings, summary sizes and scales 1.0–1.8× in real Chrome and fails if any
+  `.print-sheet` exceeds A4 or loses its totals/terms/signature/payment/note/DN
+  reference blocks. Fixed-block geometry lives in
+  `src/lib/classicV2Geometry.ts` (measured tables at 1.0–1.8×, see
+  `scripts/print-fixed-block-measure.mjs`); `test:print-layout:estimate` checks
+  those tables against the rendered fixed blocks at 1.2/1.4/1.6/1.8×.
 - Lint: `npm run lint` (ESLint + design-system check) / `npm run lint:design`
   (tokens, neutrals, shadows, type roles). `npm run format` runs Prettier.
 - UI snapshots: `npm run test:ui-snapshots` /

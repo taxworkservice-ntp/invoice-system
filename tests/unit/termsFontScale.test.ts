@@ -41,14 +41,20 @@ describe("terms font slot (Classic V2 เงื่อนไขท้ายเอ
     expect(unset).toEqual(plain);
   });
 
-  it("reserves the last page against the taller of footer/terms", () => {
+  it("reserves the last page against both the terms list and the signature band", () => {
     const plain = getRowBudgets("classic_v2", BASE, "line_items", 0, {});
     const bigTerms = getRowBudgets("classic_v2", { ...BASE, terms: 1.4 }, "line_items", 0, {});
     expect(bigTerms.last).toBeLessThan(plain.last);
-    // Footer-driven growth reserves identically — the max() keeps one shared
-    // footer-block reserve instead of double-counting.
+    // The measured geometry charges terms against the bottom terms/totals row
+    // and footer against the signature band — both shrink the page budget,
+    // each against the block it actually grows.
     const bigFooter = getRowBudgets("classic_v2", { ...BASE, footer: 1.4 }, "line_items", 0, {});
-    expect(bigTerms.last).toBe(bigFooter.last);
-    expect(bigTerms.first).toBe(bigFooter.first);
+    expect(bigFooter.last).toBeLessThan(plain.last);
+    expect(bigTerms.first).toBeLessThan(plain.first);
+    expect(bigFooter.first).toBeLessThan(plain.first);
+    // Neither terms nor the signature band renders on continuation pages, so
+    // growing either must never shrink the continuation row budget.
+    expect(bigTerms.continuation).toBeGreaterThanOrEqual(plain.continuation);
+    expect(bigFooter.continuation).toBeGreaterThanOrEqual(plain.continuation);
   });
 });

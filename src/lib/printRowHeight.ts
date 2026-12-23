@@ -276,6 +276,69 @@ export function estimateSummaryRowHeight(
   return getBaseRowMm(template, numScale ?? fontScale);
 }
 
+// Classic V2 DN reference table (`อ้างอิงใบส่งของ`) — a separate frame section
+// below the items table on the last page (or in its own final section when it
+// cannot share the last page). Geometry mirrors the real CSS:
+//   title: padding 1.5mm × 2 + 7pt × 1.4 line-height × thead scale
+//   thead: padding 1.4mm × 2 + 6.5pt × 1.2 + 4.5pt EN line × 1.15 + margins
+//   row:   padding 1.5mm × 2 + 7.5pt × 1.3 × num scale (wrapped DN no. lines)
+const PT_TO_MM = 25.4 / 72;
+const DN_REF_TITLE_FIXED_MM = 3.2;
+const DN_REF_THEAD_FIXED_MM = 3.5;
+const DN_REF_ROW_FIXED_MM = 3.2;
+const DN_REF_TABLE_SAFETY_MM = 1;
+
+export function estimateDnReferenceTableOverheadMm(opts: {
+  theadScale?: number;
+  enScale?: number;
+} = {}): number {
+  const theadScale = opts.theadScale ?? 1;
+  const enScale = opts.enScale ?? 1;
+  const title =
+    DN_REF_TITLE_FIXED_MM + 7 * PT_TO_MM * 1.4 * theadScale;
+  const thead =
+    DN_REF_THEAD_FIXED_MM +
+    6.5 * PT_TO_MM * 1.2 * theadScale +
+    4.5 * PT_TO_MM * 1.15 * enScale +
+    0.4;
+  return title + thead;
+}
+
+export function estimateDnReferenceRowHeightMm(opts: {
+  numScale?: number;
+  maxDeliveryNumberChars?: number;
+} = {}): number {
+  const numScale = opts.numScale ?? 1;
+  const chars = opts.maxDeliveryNumberChars ?? 24;
+  // The delivery-no column is ~146mm wide; ~90 chars at 7.5pt (scales down
+  // linearly with the font scale).
+  const charsPerLine = Math.max(1, Math.floor(90 / Math.max(1, numScale)));
+  const lines = Math.max(1, Math.ceil(chars / charsPerLine));
+  return (
+    DN_REF_ROW_FIXED_MM +
+    7.5 * PT_TO_MM * 1.3 * numScale * lines +
+    // Same per-row safety as the line-item estimator.
+    0.8
+  );
+}
+
+export function estimateDnReferenceTableHeightMm(
+  rowCount: number,
+  opts: {
+    numScale?: number;
+    theadScale?: number;
+    enScale?: number;
+    maxDeliveryNumberChars?: number;
+  } = {},
+): number {
+  if (rowCount <= 0) return 0;
+  return (
+    estimateDnReferenceTableOverheadMm(opts) +
+    rowCount * estimateDnReferenceRowHeightMm(opts) +
+    DN_REF_TABLE_SAFETY_MM
+  );
+}
+
 // Classic V2's full-width table rows: the project heading (the items table's
 // first row, no label) and the document note (`บันทึก (NOTE): …`, its last row).
 // Both span every column, so they wrap in the whole 182mm content width.

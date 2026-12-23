@@ -27,8 +27,11 @@ export function PrintDocumentSheet({
     batchLineItems: kind === "line_items" ? batch.items : undefined,
     batchBillingNoteInvoices: kind === "billing_invoices" ? batch.items : undefined,
     batchReceiptInvoices: kind === "receipt_invoices" ? batch.items : undefined,
+    batchDnReference: kind === "dn_reference" ? batch.items : undefined,
     batchStartIndex: kind === "line_items" ? batch.startIndex : undefined,
     summaryStartIndex: batch.startIndex,
+    dnReferenceStartIndex: kind === "dn_reference" ? batch.startIndex : undefined,
+    dnReferenceSection: kind === "dn_reference" ? true : undefined,
     blankForm: entry.blankForm,
   };
 

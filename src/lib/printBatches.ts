@@ -12,7 +12,6 @@ import {
 import {
   CLASSIC_V2_TYPE_GLOBAL_KEY,
   DOCUMENT_FONT_SCALE_DEFAULT,
-  CLASSIC_V2_CHEQUE_STRIP_RESERVE_MM,
   CLASSIC_V2_META_ROW_RESERVE_MM,
   CLASSIC_V2_HIDE_EN_META_ROW_MM,
   CLASSIC_V2_HIDE_EN_THEAD_MM,
@@ -24,24 +23,37 @@ import {
   getClassicV2EffectiveFontScaleMult,
   getClassicV2EffectiveSectionScaleMult,
 } from "../constants";
+import {
+  CLASSIC_V2_CONTENT_BOX_MM,
+  CLASSIC_V2_FIXED_SAFETY_MM,
+  classicV2DnReferenceFitsLastPage,
+  estimateClassicV2DnReferenceTableHeight,
+  getClassicV2PageHeaderMm,
+  normalizeClassicV2FontScales,
+  resolveClassicV2FixedProfile,
+} from "./classicV2Geometry";
 import { paginateRows, type GenericPageBatch } from "./pagination";
 import type { ClassicV2FontScales } from "./pagination";
 import { resolveYearEra } from "./yearEra";
 import {
   estimateClassicV2FullRowHeight,
+  estimateDnReferenceRowHeightMm,
+  estimateDnReferenceTableOverheadMm,
   estimateLineItemHeight,
   estimateSummaryRowHeight,
 } from "./printRowHeight";
 import type {
   BillingNoteInvoice,
   DocumentLineItem,
+  InvoiceDeliveryNote,
   ReceiptInvoice,
 } from "../types";
 
 export type PrintBatch =
   | { kind: "line_items"; batch: GenericPageBatch<DocumentLineItem> }
   | { kind: "billing_invoices"; batch: GenericPageBatch<BillingNoteInvoice> }
-  | { kind: "receipt_invoices"; batch: GenericPageBatch<ReceiptInvoice> };
+  | { kind: "receipt_invoices"; batch: GenericPageBatch<ReceiptInvoice> }
+  | { kind: "dn_reference"; batch: GenericPageBatch<InvoiceDeliveryNote> };
 
 export function getPrintBatches(
   data: PrintDocumentData,
@@ -87,12 +99,12 @@ export function getPrintBatches(
     payment: getClassicV2EffectiveSectionScaleMult("payment", typeFontScales, sectionScales, globalScale),
     terms: termsScale,
     footer: getClassicV2EffectiveSectionScaleMult("footer", typeFontScales, sectionScales, globalScale),
+    en: docOverrideMult ?? getClassicV2EffectiveSectionScaleMult("en", typeFontScales, sectionScales, globalScale),
   };
-  // Billing notes carry the slim cheque-date row (CLASSIC_V2_CHEQUE_STRIP_RESERVE_MM) — reserved
-  // from every page budget so rows never clip under it. Optional meta rows
-  // (ชื่อโครงการ / PO NO.) grow the info band the same way — reserve their
-  // measured height so dense pages never overflow A4. With ซ่อนป้ายภาษาอังกฤษ
-  // the meta rows render shorter, so their reserve shrinks accordingly.
+  // Optional meta rows (ชื่อโครงการ / PO NO.) grow the info band the same way —
+  // reserve their measured height so dense pages never overflow A4. With
+  // ซ่อนป้ายภาษาอังกฤษ the meta rows render shorter, so their reserve shrinks
+  // accordingly.
   const hideEn = isClassicV2 && data.clientProfile.classic_v2_hide_english_labels === true;
   const compactSig = isClassicV2 && data.clientProfile.classic_v2_compact_signature === true;
   // Opt-in compact delivery-note spacing (no font change) — mirrors the CSS
@@ -110,11 +122,7 @@ export function getPrintBatches(
   const metaRowReserveMm = hideEn
     ? CLASSIC_V2_META_ROW_RESERVE_MM - CLASSIC_V2_HIDE_EN_META_ROW_MM
     : CLASSIC_V2_META_ROW_RESERVE_MM;
-  // The strip only prints while the billing note is unpaid — paid notes get
-  // the space back (matches PrintDocumentClassicV2's render condition).
-  const extraReserveMm = (isClassicV2 && data.document.doc_type === "billing_note" && data.document.status !== "paid"
-    ? CLASSIC_V2_CHEQUE_STRIP_RESERVE_MM
-    : 0) + (isClassicV2
+  const extraReserveMm = (isClassicV2
     ? (data.document.customer_po_number ? metaRowReserveMm : 0) * headerScale
     : 0);
   // Classic V2 draws two full-width rows inside the items table: the project
@@ -123,7 +131,17 @@ export function getPrintBatches(
   // so both are reserved — the note through extraReserveMm (first + last
   // pages), the heading through firstPageReserveMm (single + multi-page first).
   const totalsScale = docOverrideMult ?? getClassicV2EffectiveSectionScaleMult("totals", typeFontScales, sectionScales, globalScale);
-  const noteRowMm = isClassicV2
+  const showsBillingSummary =
+    data.document.doc_type === "billing_note" &&
+    (data.document.vat_registered || data.billingNoteInvoices.length > 0);
+  const showsReceiptSummary =
+    data.document.doc_type === "receipt" &&
+    data.document.vat_registered &&
+    data.receiptInvoices.length > 0;
+  const showsSummaryTable = showsBillingSummary || showsReceiptSummary;
+  // Summary tables (billing note / receipt invoice list) do not render the
+  // generic items-table note row, so do not reserve it for them.
+  const noteRowMm = isClassicV2 && !showsSummaryTable
     ? estimateClassicV2FullRowHeight(data.document.note, {
         // "บันทึก (NOTE): " shares the note's first line.
         labelChars: 15,
@@ -167,29 +185,123 @@ export function getPrintBatches(
     : 0;
   // A billing note's rows are its linked invoice list for both VAT and
   // non-VAT workspaces (mirrors PrintDocumentClassicV2 / PrintLineItemsTable).
-  if (
-    data.document.doc_type === "billing_note" &&
-    (data.document.vat_registered || data.billingNoteInvoices.length > 0)
-  ) {
-    return paginateRows(
-      data.billingNoteInvoices,
-      data.template,
-      "summary_rows",
-      { estimateHeight: () => estimateSummaryRowHeight(data.template, itemsScale, numScale), fontScale: budgetScales, extraReserveMm, spaceBonusMm, stripReserveMm },
-    ).map((batch) => ({ kind: "billing_invoices", batch }));
+  const fixedProfile = isClassicV2
+    ? resolveClassicV2FixedProfile(
+        data.document.doc_type,
+        data.document.hide_amounts_on_print,
+        blankForm,
+      )
+    : undefined;
+  const reserveTotalsForFixed =
+    data.document.doc_type !== "delivery_note" ||
+    (data.document.hide_amounts_on_print === false && !blankForm);
+  // Classic V2 invoice DN-reference table (`อ้างอิงใบส่งของ`): links exist but
+  // the line items carry no inline refs. It renders once on the last/single
+  // page; reserve its estimated height there. If it cannot share the last page
+  // with at least one row, it moves to a final planned section instead.
+  const hasDnRefTable =
+    isClassicV2 &&
+    data.invoiceDeliveryNotes.length > 0 &&
+    data.document.doc_type !== "delivery_note" &&
+    !data.showInlineDeliveryNotes &&
+    !data.isDeliveryNoteSummaryInvoice;
+  const dnRefNumbers = data.invoiceDeliveryNotes.map((dn) => dn.delivery_note_number);
+  const dnRefHeightMm = hasDnRefTable
+    ? estimateClassicV2DnReferenceTableHeight(dnRefNumbers, budgetScales)
+    : 0;
+  const dnRefFitsLast =
+    hasDnRefTable &&
+    classicV2DnReferenceFitsLastPage({
+      profile: fixedProfile ?? "invoice",
+      scales: budgetScales,
+      reserveTotalsBlock: reserveTotalsForFixed,
+      continuationFullHeader,
+      baseExtraReserveMm: extraReserveMm + noteRowMm,
+      dnRefHeightMm,
+      bonusLastMm: spaceBonusMm?.last ?? 0,
+    });
+  const dnRefReserveMm = hasDnRefTable && dnRefFitsLast ? dnRefHeightMm : 0;
+  const footerExtraReserveMm = extraReserveMm + noteRowMm + dnRefReserveMm;
+
+  const buildDnReferenceSectionBatches = (): PrintBatch[] => {
+    const links = data.invoiceDeliveryNotes;
+    if (links.length === 0) return [];
+    const normalizedScales = normalizeClassicV2FontScales(budgetScales);
+    const headerMm = getClassicV2PageHeaderMm("continuation", normalizedScales);
+    const overheadMm = estimateDnReferenceTableOverheadMm({
+      theadScale: normalizedScales.thead,
+      enScale: normalizedScales.en,
+    });
+    const rowBudgetMm =
+      CLASSIC_V2_CONTENT_BOX_MM - headerMm - overheadMm - CLASSIC_V2_FIXED_SAFETY_MM;
+    const rowHeights = links.map((link) =>
+      estimateDnReferenceRowHeightMm({
+        numScale: normalizedScales.num,
+        maxDeliveryNumberChars: link.delivery_note_number.length,
+      }),
+    );
+    const batches: GenericPageBatch<InvoiceDeliveryNote>[] = [];
+    let index = 0;
+    while (index < links.length) {
+      let acc = 0;
+      let count = 0;
+      while (index + count < links.length) {
+        const h = rowHeights[index + count];
+        if (count > 0 && acc + h > rowBudgetMm + 0.01) break;
+        acc += h;
+        count += 1;
+      }
+      if (count === 0) count = 1;
+      batches.push({
+        items: links.slice(index, index + count),
+        mode: "continuation",
+        startIndex: index + 1,
+      });
+      index += count;
+    }
+    return batches.map((batch) => ({ kind: "dn_reference" as const, batch }));
+  };
+  const appendDnReferenceBatches = (batches: PrintBatch[]): PrintBatch[] =>
+    hasDnRefTable && !dnRefFitsLast
+      ? [...batches, ...buildDnReferenceSectionBatches()]
+      : batches;
+
+  if (showsBillingSummary) {
+    return appendDnReferenceBatches(
+      paginateRows(
+        data.billingNoteInvoices,
+        data.template,
+        "summary_rows",
+        {
+          estimateHeight: () => estimateSummaryRowHeight(data.template, itemsScale, numScale),
+          fontScale: budgetScales,
+          extraReserveMm: footerExtraReserveMm,
+          spaceBonusMm,
+          stripReserveMm,
+          continuationFullHeader,
+          fixedProfile,
+        },
+      ).map((batch) => ({ kind: "billing_invoices" as const, batch })),
+    );
   }
 
-  if (
-    data.document.doc_type === "receipt" &&
-    data.document.vat_registered &&
-    data.receiptInvoices.length > 0
-  ) {
-    return paginateRows(
-      data.receiptInvoices,
-      data.template,
-      "summary_rows",
-      { estimateHeight: () => estimateSummaryRowHeight(data.template, itemsScale, numScale), fontScale: budgetScales, stripReserveMm },
-    ).map((batch) => ({ kind: "receipt_invoices", batch }));
+  if (showsReceiptSummary) {
+    return appendDnReferenceBatches(
+      paginateRows(
+        data.receiptInvoices,
+        data.template,
+        "summary_rows",
+        {
+          estimateHeight: () => estimateSummaryRowHeight(data.template, itemsScale, numScale),
+          fontScale: budgetScales,
+          extraReserveMm: footerExtraReserveMm,
+          spaceBonusMm,
+          stripReserveMm,
+          continuationFullHeader,
+          fixedProfile,
+        },
+      ).map((batch) => ({ kind: "receipt_invoices" as const, batch })),
+    );
   }
 
   const hideDeliveryAmounts =
@@ -201,9 +313,7 @@ export function getPrintBatches(
   // gate here so the paginator does not reserve the scaled totals block for a
   // block the sheet never renders — that phantom reserve was splitting small
   // DNs into an extra page at large font scales.
-  const reserveDnTotalsBlock =
-    data.document.doc_type !== "delivery_note" ||
-    (data.document.hide_amounts_on_print === false && !blankForm);
+  const reserveDnTotalsBlock = reserveTotalsForFixed;
 
   const hasMultiInvoiceRefs =
     !data.document.vat_registered &&
@@ -250,7 +360,7 @@ export function getPrintBatches(
       headerRefText:
         columnRulesContinuous && p.header ? dnHeaderLabel(p.header, printEra) : null,
     }));
-    return paginateRows(units, data.template, "line_items", {
+    const classicBatches = paginateRows(units, data.template, "line_items", {
       estimateHeight: (unit) =>
         estimateLineItemHeight(unit.item, data.template, {
           fontScale: itemsScale,
@@ -278,16 +388,18 @@ export function getPrintBatches(
           hasInvoiceRef: hasMultiInvoiceRefs && !!data.invoiceNumberMap[unit.item.document_id],
         }),
       fontScale: budgetScales,
-      extraReserveMm: extraReserveMm + noteRowMm,
+      extraReserveMm: footerExtraReserveMm,
       firstPageReserveMm: projectRowMm,
       continuationFullHeader,
       spaceBonusMm,
       stripReserveMm,
       reserveTotalsBlock: reserveDnTotalsBlock,
+      fixedProfile,
     }).map((batch) => ({
       kind: "line_items" as const,
       batch: { ...batch, items: batch.items.map((u) => u.item) },
     }));
+    return appendDnReferenceBatches(classicBatches);
   }
 
   return paginateRows(itemsForPagination, data.template, "line_items", {
@@ -308,8 +420,11 @@ export function getPrintBatches(
         hasInvoiceRef: hasMultiInvoiceRefs && !!data.invoiceNumberMap[item.document_id],
       }),
     fontScale: budgetScales,
-    extraReserveMm,
+    extraReserveMm: footerExtraReserveMm,
     continuationFullHeader,
     spaceBonusMm,
+    stripReserveMm,
+    reserveTotalsBlock: reserveDnTotalsBlock,
+    fixedProfile,
   }).map((batch) => ({ kind: "line_items", batch }));
 }

@@ -683,6 +683,11 @@ html[data-accent-mode="gradient"] .print-theme-modern {
   margin-bottom: 3mm;
   min-height: 10mm;
 }
+/* Classic V2 continuation header: the BILL TO label follows the Classic
+   English-label slot (the rest of the strip uses the Classic header slots). */
+.print-theme-classic-v2 .print-continuation-header .print-continuation-billto {
+  font-size: calc(8px * var(--classic-fs-en, 1));
+}
 
 /* =====================================================================
    THAI CLASSIC TEMPLATE (added alongside the modern template; the
