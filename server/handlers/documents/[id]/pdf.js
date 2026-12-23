@@ -485,11 +485,11 @@ async function renderPdfAttempt({
     );
     if (overflowingPages.length > 0) {
       const detail = overflowingPages
-        .map((sheet) => `page ${sheet.page} (${sheet.heightMm}mm)`)
+        .map((sheet) => `หน้า ${sheet.page} (${sheet.heightMm} มม.)`)
         .join(", ");
       throw new ApiError(
         422,
-        `PDF export blocked: ${detail} exceeds A4. Reduce the font size, shorten the terms/note, or split the document.`,
+        `ไม่สามารถสร้าง PDF ได้: ${detail} เกินขนาดกระดาษ A4 กรุณาลดขนาดตัวอักษร ลดเงื่อนไขท้ายเอกสาร หรือแบ่งรายการออกเป็นหลายหน้า`,
       );
     }
     const styleTimeout = stageTimeout(stage, RENDER_TIMEOUTS.operationMs, deadline);
