@@ -460,6 +460,38 @@ async function renderPdfAttempt({
 
     stage = "pdf";
     assertStageTime(stage, deadline);
+    // Never render a silently clipped PDF: if any planned sheet is taller than
+    // A4 (e.g. the fixed footer/terms/note alone cannot fit at a large custom
+    // scale), block the export with a clear error instead of clipping the
+    // signature/payment band. Matches the preview's overflow gate.
+    const overflowTimeout = stageTimeout(stage, RENDER_TIMEOUTS.operationMs, deadline);
+    const overflowingPages = await withTimeout(
+      page.evaluate(() => {
+        const limitMm = 297.2;
+        const mmPerPx = 25.4 / 96;
+        return Array.from(document.querySelectorAll(".print-sheet"))
+          .map((sheet, index) => ({
+            page: index + 1,
+            heightMm: sheet.offsetHeight * mmPerPx,
+          }))
+          .filter((sheet) => sheet.heightMm > limitMm)
+          .map((sheet) => ({
+            page: sheet.page,
+            heightMm: Math.round(sheet.heightMm * 100) / 100,
+          }));
+      }),
+      overflowTimeout,
+      "Overflow check timed out",
+    );
+    if (overflowingPages.length > 0) {
+      const detail = overflowingPages
+        .map((sheet) => `page ${sheet.page} (${sheet.heightMm}mm)`)
+        .join(", ");
+      throw new ApiError(
+        422,
+        `PDF export blocked: ${detail} exceeds A4. Reduce the font size, shorten the terms/note, or split the document.`,
+      );
+    }
     const styleTimeout = stageTimeout(stage, RENDER_TIMEOUTS.operationMs, deadline);
     await withTimeout(
       page.addStyleTag({ content: "@page { margin: 0 !important; }" }),
@@ -494,6 +526,9 @@ async function renderPdfAttempt({
     timings.pdf = Date.now() - pdfStart;
     return { buffer, timings, pageErrors, consoleErrors, stage, attempt };
   } catch (error) {
+    // An explicit overflow block (422) is a clear user-facing refusal, not a
+    // transient render failure: do not wrap it into a generic 502.
+    if (error instanceof ApiError && error.status === 422) throw error;
     const pageState = page
       ? await withTimeout(
           describeRenderPage(page),
@@ -555,6 +590,7 @@ async function renderPdfWithRetry(params, { deadline }) {
       );
       return { buffer: result.buffer, attempt };
     } catch (error) {
+      if (error instanceof ApiError && error.status === 422) throw error;
       lastError = error;
       const info = error?.renderInfo || {};
       const now = Date.now();

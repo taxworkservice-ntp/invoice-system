@@ -84,6 +84,10 @@ describe("pdfRequest timeout helpers", () => {
     expect(pdfRequestErrorMessage({ status: 503 })).toContain("หลายรายการ");
     expect(pdfRequestErrorMessage({ status: 504 })).toContain("ใช้เวลานานเกินไป");
     expect(pdfRequestErrorMessage({ status: 502 })).toContain("ไม่สำเร็จ");
+    expect(
+      pdfRequestErrorMessage({ status: 422, message: "PDF export blocked: page 3 exceeds A4" }),
+    ).toContain("PDF export blocked");
+    expect(pdfRequestErrorMessage({ status: 422 })).toContain("A4");
     expect(pdfRequestErrorMessage(new Error("boom"))).toBe(
       "บันทึก PDF ไม่สำเร็จ กรุณาลองใหม่อีกครั้ง",
     );

@@ -340,7 +340,7 @@ export default function DocumentPrintPreviewPage() {
    */
   async function handlePrint() {
     const doc = data;
-    if (!doc || savingPdf) return;
+    if (!doc || savingPdf || overflowPages.length > 0) return;
 
     const printWindow = window.open("", "_blank");
     if (!printWindow) {
@@ -452,7 +452,7 @@ export default function DocumentPrintPreviewPage() {
   // variants, so a repeat download is a cache hit.
   async function handleSavePdf(copyType: CopyType) {
     const doc = data;
-    if (!doc || savingPdf) return;
+    if (!doc || savingPdf || overflowPages.length > 0) return;
     setLastFailedCopyType(copyType);
     const variant: DocumentCopyVariant = copyType === "copy" ? "copy" : "original";
     await runDownload("single", 1, async ({ signal }) => {
@@ -463,7 +463,7 @@ export default function DocumentPrintPreviewPage() {
 
   async function handleSaveBothPdf() {
     const doc = data;
-    if (!doc || savingPdf) return;
+    if (!doc || savingPdf || overflowPages.length > 0) return;
     const copyTypes: Array<"original" | "copy"> = copyOrder === "copy-first"
       ? ["copy", "original"]
       : ["original", "copy"];
@@ -477,7 +477,7 @@ export default function DocumentPrintPreviewPage() {
   // its own cached server variant, so repeats are cache hits.
   async function handleSaveBothSeparatePdf() {
     const doc = data;
-    if (!doc || savingPdf) return;
+    if (!doc || savingPdf || overflowPages.length > 0) return;
     await runDownload("separate", 2, async ({ signal, bump }) => {
       const pair = new AbortController();
       const onAbort = () => pair.abort();
@@ -612,8 +612,8 @@ return (
               >
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning-text" />
                 <p className="text-label leading-5 text-warning-text">
-                  หน้า {overflowPages.join(", ")} เกินขนาดกระดาษ A4 (ต้นฉบับและสำเนา) — ส่วนที่เกินจะถูกตัดในไฟล์ PDF
-                  ลองลดขนาดตัวอักษรของเอกสาร หรือแบ่งรายการออกเป็นหลายหน้า
+                  หน้า {overflowPages.join(", ")} เกินขนาดกระดาษ A4 (ต้นฉบับและสำเนา) — ระบบบล็อกการสร้าง PDF
+                  เพื่อไม่ให้เอกสารถูกตัด ลองลดขนาดตัวอักษร ลดเงื่อนไขท้ายเอกสาร หรือแบ่งรายการออกเป็นหลายหน้า
                 </p>
               </div>
             ) : null}
@@ -629,7 +629,7 @@ return (
                 <Button
                   onClick={handlePrint}
                   loading={savingMode === "print"}
-                  disabled={savingPdf}
+                  disabled={savingPdf || overflowPages.length > 0}
                   variant="secondary"
                   size="sm"
                   className="w-full sm:w-[120px]"
@@ -639,7 +639,7 @@ return (
                 <Button
                   onClick={handleSaveBothPdf}
                   loading={savingMode === "combined"}
-                  disabled={savingPdf}
+                  disabled={savingPdf || overflowPages.length > 0}
                   size="sm"
                   className="w-full sm:w-[160px]"
                 >
@@ -657,7 +657,7 @@ return (
                 <Button
                   onClick={() => handleSavePdf("original")}
                   loading={savingMode === "single"}
-                  disabled={savingPdf}
+                  disabled={savingPdf || overflowPages.length > 0}
                   variant="secondary"
                   size="sm"
                   className="w-full sm:w-[80px]"
@@ -667,7 +667,7 @@ return (
                 <Button
                   onClick={() => handleSavePdf("copy")}
                   loading={savingMode === "single"}
-                  disabled={savingPdf}
+                  disabled={savingPdf || overflowPages.length > 0}
                   variant="secondary"
                   size="sm"
                   className="w-full sm:w-[80px]"
@@ -686,7 +686,7 @@ return (
                 <Button
                   onClick={handleSaveBothSeparatePdf}
                   loading={savingMode === "separate"}
-                  disabled={savingPdf}
+                  disabled={savingPdf || overflowPages.length > 0}
                   variant="secondary"
                   size="sm"
                   className="w-full sm:w-[160px]"

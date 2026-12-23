@@ -385,6 +385,46 @@ export function classicV2DnReferenceFitsLastPage(args: {
   return args.dnRefHeightMm <= available + 0.01;
 }
 
+/**
+ * Fixed-footer overflow (mm > 0) when the last page's fixed stack (header or
+ * continuation strip + items head + bottom row + signature band) plus the
+ * footer reserve (document note, PO meta, long-terms extra) cannot fit the A4
+ * content box even with zero line-item rows. This is the owner-approved cap/
+ * report condition: such a document cannot be paginated further, so preview/
+ * export must report it and block the PDF instead of silently clipping.
+ */
+export function classicV2FixedFooterOverflowMm(args: {
+  profile: ClassicV2FixedProfile;
+  scales: number | ClassicV2FontScales;
+  reserveTotalsBlock?: boolean;
+  continuationFullHeader?: boolean;
+  extraReserveMm: number;
+  bonusLastMm?: number;
+}): number {
+  const normalized = normalizeClassicV2FontScales(args.scales);
+  const fullHeaderLast =
+    args.continuationFullHeader === true &&
+    classicV2FullHeaderLastFits({
+      profile: args.profile,
+      scales: normalized,
+      reserveTotalsBlock: args.reserveTotalsBlock,
+      extraReserveMm: args.extraReserveMm,
+    });
+  const lastFixed = getClassicV2FixedStackMm({
+    profile: args.profile,
+    mode: fullHeaderLast ? "lastFullHeader" : "last",
+    scales: normalized,
+    reserveTotalsBlock: args.reserveTotalsBlock,
+    includeContinuationMarker: false,
+  });
+  const used =
+    lastFixed +
+    CLASSIC_V2_FIXED_SAFETY_MM +
+    args.extraReserveMm -
+    (args.bonusLastMm ?? 0);
+  return Math.max(0, used - CLASSIC_V2_CONTENT_BOX_MM);
+}
+
 /** Estimate DN reference table height from the linked delivery notes. */
 export function estimateClassicV2DnReferenceTableHeight(
   deliveryNoteNumbers: string[],

@@ -25,6 +25,7 @@ import {
 } from "../../lib/printRowHeight";
 import {
   classicV2DnReferenceFitsLastPage,
+  classicV2FixedFooterOverflowMm,
   classicV2FullHeaderLastFits,
   estimateClassicV2DnReferenceTableHeight,
   resolveClassicV2FixedProfile,
@@ -504,6 +505,18 @@ export function PrintDocumentClassicV2({
     });
   const dnRefReserveMm = hasDnRefTable && dnRefFitsLast ? dnRefHeightMm : 0;
   const totalExtraReserveMm = baseExtraReserveMm + dnRefReserveMm;
+  // Fixed-footer-alone overflow: the last page's fixed blocks + note/terms
+  // reserve exceed the A4 content box even with zero line rows. Mark the sheet
+  // explicitly so preview/export can block and report instead of clipping.
+  const footerOverflowMm = classicV2FixedFooterOverflowMm({
+    profile: fixedProfile,
+    scales: classicBudgetScales,
+    reserveTotalsBlock,
+    continuationFullHeader: fullHeaderPerPage,
+    extraReserveMm: baseExtraReserveMm,
+    bonusLastMm: spaceBonusMm?.last ?? 0,
+  });
+  const hasFooterOverflow = footerOverflowMm > 0.05;
   // At extreme scales the full-page header + totals + signature band cannot
   // share the final page; the paginator falls back to the compact continuation
   // header there. Mirror the same predicate here (including the footer reserve)
@@ -531,6 +544,7 @@ export function PrintDocumentClassicV2({
     `${clientProfile.classic_v2_table_lines === "rows" ? " print-classic-table-lines-rows" : ""}` +
     `${clientProfile.classic_v2_table_lines === "none" ? " print-classic-table-lines-none" : ""}` +
     `${columnRulesContinuous ? " print-classic-column-rules-continuous" : ""}` +
+    `${hasFooterOverflow ? " print-classic-footer-overflow" : ""}` +
     `${dnReferenceSection ? " print-classic-dn-ref-section-page" : ""}`;
   const sheetStyle = {
     "--classic-font-scale": fontScaleMult,
@@ -909,6 +923,7 @@ export function PrintDocumentClassicV2({
       ref={sheetRef}
       className={sheetClassName}
       style={sheetStyle}
+      data-print-overflow={hasFooterOverflow ? "true" : undefined}
     >
       {/* ============== TOP HEADER ============== */}
       {showContinuationHeader && (

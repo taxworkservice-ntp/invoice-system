@@ -34,6 +34,7 @@ const root = process.cwd();
 const MM_PER_PX = 25.4 / 96;
 const A4_HEIGHT_MM = 297;
 const A4_TOLERANCE_MM = 0.2;
+const SHEET_LIMIT_MM = A4_HEIGHT_MM + A4_TOLERANCE_MM;
 
 const args = new Map(
   process.argv.slice(2).map((arg) => {
@@ -48,8 +49,8 @@ const filter = args.get("filter") || process.env.PLAN_CHECK_FILTER || "";
 const shotsDir = path.join(root, "p2-shots");
 
 const cases = [];
-function addCase(name, spec) {
-  cases.push({ name, spec });
+function addCase(name, spec, expectedPages) {
+  cases.push({ name, spec, expectedPages });
 }
 
 /* ---------- invoice: lines / scales / settings ---------- */
@@ -77,8 +78,8 @@ addCase("invoice-30-xlarge", { docType: "invoice", lines: 30, scale: "xlarge" })
 addCase("invoice-30-xxlarge", { docType: "invoice", lines: 30, scale: "xxlarge" });
 addCase("invoice-30-fullHeader-default", { docType: "invoice", lines: 30, fullHeader: true });
 addCase("invoice-30-fullHeader-xlarge", { docType: "invoice", lines: 30, fullHeader: true, scale: "xlarge" });
-addCase("invoice-4-fullHeader-xxlarge", { docType: "invoice", lines: 4, fullHeader: true, scale: "xxlarge" });
-addCase("invoice-4-fullHeader-xxxlarge", { docType: "invoice", lines: 4, fullHeader: true, scale: "xxxlarge" });
+addCase("invoice-4-fullHeader-xxlarge", { docType: "invoice", lines: 4, fullHeader: true, scale: "xxlarge" }, 2);
+addCase("invoice-4-fullHeader-xxxlarge", { docType: "invoice", lines: 4, fullHeader: true, scale: "xxxlarge" }, 2);
 addCase("credit-4-fullHeader-xxlarge", { docType: "credit_note", lines: 4, fullHeader: true, scale: "xxlarge" });
 addCase("receipt-4-fullHeader-xxlarge", { docType: "receipt", summaryRows: 4, receiptMode: "cash", fullHeader: true, scale: "xxlarge" });
 addCase("billing-4-fullHeader-xxxlarge", { docType: "billing_note", summaryRows: 4, fullHeader: true, scale: "xxxlarge" });
@@ -245,8 +246,9 @@ addCase("invoice-4-fullHeader-pt85", { docType: "invoice", lines: 4, fullHeader:
 addCase("invoice-4-fullHeader-pt95", { docType: "invoice", lines: 4, fullHeader: true, scale: "pt:9.5" });
 addCase("invoice-4-fullHeader-pt11", { docType: "invoice", lines: 4, fullHeader: true, scale: "pt:11" });
 addCase("invoice-4-fullHeader-pt115", { docType: "invoice", lines: 4, fullHeader: true, scale: "pt:11.5" });
-addCase("invoice-4-fullHeader-pt125", { docType: "invoice", lines: 4, fullHeader: true, scale: "pt:12.5" });
-addCase("invoice-4-fullHeader-pt135", { docType: "invoice", lines: 4, fullHeader: true, scale: "pt:13.5" });
+addCase("invoice-4-fullHeader-pt125", { docType: "invoice", lines: 4, fullHeader: true, scale: "pt:12.5" }, 2);
+addCase("invoice-4-fullHeader-pt135", { docType: "invoice", lines: 4, fullHeader: true, scale: "pt:13.5" }, 2);
+addCase("invoice-4-fullHeader-xlarge", { docType: "invoice", lines: 4, fullHeader: true, scale: "xlarge" }, 2);
 addCase("invoice-30-fullHeader-pt11", { docType: "invoice", lines: 30, fullHeader: true, scale: "pt:11" });
 
 /* ---------- credit / debit full-header at large scales ---------- */
@@ -315,6 +317,52 @@ addCase("receipt-100-section-fullHeader", {
 });
 
 /* ---------- long note / long terms ---------- */
+addCase("invoice-4-longNoteTerms-xxlarge", { docType: "invoice", lines: 4, longNote: true, longTerms: true, scale: "xxlarge" });
+addCase("invoice-4-longNoteTerms-xxxlarge", { docType: "invoice", lines: 4, longNote: true, longTerms: true, scale: "xxxlarge" });
+addCase("invoice-4-longNoteTerms-pt135", { docType: "invoice", lines: 4, longNote: true, longTerms: true, scale: "pt:13.5" });
+addCase("invoice-4-longNoteTerms-fullHeader-xxlarge", {
+  docType: "invoice",
+  lines: 4,
+  fullHeader: true,
+  longNote: true,
+  longTerms: true,
+  scale: "xxlarge",
+});
+addCase("invoice-4-longNoteTerms-fullHeader-xxxlarge", {
+  docType: "invoice",
+  lines: 4,
+  fullHeader: true,
+  longNote: true,
+  longTerms: true,
+  scale: "xxxlarge",
+});
+addCase("invoice-4-longNoteTerms-fullHeader-pt135", {
+  docType: "invoice",
+  lines: 4,
+  fullHeader: true,
+  longNote: true,
+  longTerms: true,
+  scale: "pt:13.5",
+});
+addCase("invoice-30-longNoteTerms-xxlarge", { docType: "invoice", lines: 30, longNote: true, longTerms: true, scale: "xxlarge" });
+addCase("invoice-30-longNoteTerms-xxxlarge", { docType: "invoice", lines: 30, longNote: true, longTerms: true, scale: "xxxlarge" });
+addCase("invoice-30-longNoteTerms-pt135", { docType: "invoice", lines: 30, longNote: true, longTerms: true, scale: "pt:13.5" });
+addCase("invoice-30-longNoteTerms-fullHeader-xxxlarge", {
+  docType: "invoice",
+  lines: 30,
+  fullHeader: true,
+  longNote: true,
+  longTerms: true,
+  scale: "xxxlarge",
+});
+addCase("invoice-30-longNoteTerms-fullHeader-pt135", {
+  docType: "invoice",
+  lines: 30,
+  fullHeader: true,
+  longNote: true,
+  longTerms: true,
+  scale: "pt:13.5",
+});
 addCase("invoice-30-longNoteTerms", { docType: "invoice", lines: 30, longNote: true, longTerms: true });
 addCase("invoice-30-longNoteTerms-large", { docType: "invoice", lines: 30, longNote: true, longTerms: true, scale: "large" });
 addCase("invoice-30-longNoteTerms-xlarge", { docType: "invoice", lines: 30, longNote: true, longTerms: true, scale: "xlarge" });
@@ -424,6 +472,9 @@ async function renderCase(page, baseUrl, testCase) {
         dnRefRows: dnSection ? dnSection.querySelectorAll("tbody tr").length : 0,
         dnRefText: dnSection ? dnSection.textContent || "" : "",
         isDnRefSectionPage: sheet.classList.contains("print-classic-dn-ref-section-page"),
+        isFooterOverflowReported:
+          sheet.classList.contains("print-classic-footer-overflow") &&
+          sheet.getAttribute("data-print-overflow") === "true",
         pageNumbers: pageNo,
         hasInitialsStrip: !!q(".print-classic-initials-strip"),
         hasContinuedMarker: text.includes("รายการต่อไป"),
@@ -498,7 +549,7 @@ function validate(testCase, report) {
   const problems = [];
   const { sheets } = report;
   const spec = testCase.spec;
-  const limit = A4_HEIGHT_MM + A4_TOLERANCE_MM;
+  const limit = SHEET_LIMIT_MM;
   const docType = spec.docType;
   const isDelivery = docType === "delivery_note";
   const hideDeliveryAmounts = isDelivery && (spec.dnMode === "hidden" || spec.dnMode === "soGroups" || spec.dnMode === "legacySoHeader");
@@ -520,9 +571,14 @@ function validate(testCase, report) {
   sheets.forEach((sheet, index) => {
     const page = index + 1;
     if (sheet.heightMm > limit) {
-      problems.push(
-        `page ${page} sheet height ${sheet.heightMm.toFixed(2)}mm > A4 ${A4_HEIGHT_MM}mm (+${A4_TOLERANCE_MM})`,
-      );
+      if (sheet.isFooterOverflowReported) {
+        // Explicitly reported fixed-footer overflow (owner-approved cap/report
+        // path): preview/export block the PDF instead of silently clipping.
+      } else {
+        problems.push(
+          `page ${page} sheet height ${sheet.heightMm.toFixed(2)}mm > A4 ${A4_HEIGHT_MM}mm (+${A4_TOLERANCE_MM})`,
+        );
+      }
     }
     if (sheets.length > 1) {
       if (sheet.pageNumbers.length !== 1) {
@@ -611,6 +667,9 @@ function validate(testCase, report) {
   if (totalRows === 0) {
     problems.push("document has no content rows on any planned page");
   }
+  if (testCase.expectedPages != null && sheets.length !== testCase.expectedPages) {
+    problems.push(`expected ${testCase.expectedPages} pages, got ${sheets.length}`);
+  }
   if (sheets.length > 1 && !spec.fullHeader && !sawContinuationHeader) {
     problems.push("multi-page document without full-page header is missing the continuation header");
   }
@@ -668,10 +727,13 @@ try {
       problems.push(`page errors: ${pageErrors.slice(-3).join(" | ")}`);
     }
     const ok = problems.length === 0;
+    const reportedOverflow = report.sheets.some(
+      (sheet) => sheet.heightMm > SHEET_LIMIT_MM && sheet.isFooterOverflowReported,
+    );
     if (!ok) failures += 1;
     const heights = report.sheets.map((s) => s.heightMm.toFixed(1));
     console.log(
-      `${ok ? "ok  " : "FAIL"}  ${testCase.name.padEnd(42)} pages ${report.sheets.length} · heights [${heights.join(", ")}]mm${
+      `${ok ? (reportedOverflow ? "ok* " : "ok  ") : "FAIL"}  ${testCase.name.padEnd(42)} pages ${report.sheets.length} · heights [${heights.join(", ")}]mm${reportedOverflow ? " · reported overflow" : ""}${
         problems.length ? `\n      ↳ ${problems.join("\n      ↳ ")}` : ""
       }`,
     );
@@ -682,6 +744,7 @@ try {
       pages: report.sheets.length,
       heightsMm: report.sheets.map((s) => +s.heightMm.toFixed(2)),
       entries: report.entries,
+      reportedOverflow,
       problems,
     });
 

@@ -3,11 +3,16 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import {
   CLASSIC_V2_CONTENT_BOX_MM,
+  classicV2FixedFooterOverflowMm,
   classicV2FullHeaderLastFits,
   getClassicV2FixedStackMm,
 } from "../../src/lib/classicV2Geometry";
 import { getRowBudgets, paginateRows } from "../../src/lib/pagination";
-import { estimateLineItemHeight, estimateSummaryRowHeight } from "../../src/lib/printRowHeight";
+import {
+  estimateClassicV2TermsExtraReserveMm,
+  estimateLineItemHeight,
+  estimateSummaryRowHeight,
+} from "../../src/lib/printRowHeight";
 import { getPrintBatches } from "../../src/lib/printBatches";
 import { buildPrintSheetPlan } from "../../src/lib/printSheets";
 import { PrintDocumentSheet } from "../../src/components/print/PrintDocumentSheet";
@@ -367,6 +372,88 @@ describe("Phase 2 — measured fixed-block geometry", () => {
         extraReserveMm: 13.1,
       }),
     ).toBe(false);
+  });
+
+  it("does not double-count the fixture baseline terms at large scales", () => {
+    const baseTerms = [
+      "Payment is due within the stated credit term.",
+      "Please quote invoice number with payment.",
+      "Goods remain company property until paid in full.",
+    ];
+    for (const scale of [1, 1.2, 1.4, 1.6, 13 / 7.5, 1.8]) {
+      expect(estimateClassicV2TermsExtraReserveMm(baseTerms, scale)).toBe(0);
+    }
+    const longTerms = [
+      "Payment is due within the stated credit term from the issue date.",
+      "Goods remain company property until payment has been received in full.",
+      "Returns or claims must be notified within seven days with the delivery note.",
+      "Installation and training are scheduled separately by the project coordinator.",
+      "Late payment may suspend further deliveries until the balance is settled.",
+      "Please keep this document with the delivery note and tax invoice for records.",
+    ];
+    expect(estimateClassicV2TermsExtraReserveMm(longTerms, 1.4)).toBeGreaterThan(0);
+    expect(estimateClassicV2TermsExtraReserveMm(longTerms, 1.8)).toBeGreaterThan(0);
+  });
+
+  it("keeps a normal 3-term 4-line full-header invoice at 2 pages from xlarge to xxxlarge", () => {
+    for (const scale of ["xlarge", "xxlarge", "xxxlarge"]) {
+      const data = makeData({
+        document: {
+          id: `doc-full-${scale}`,
+          print_font_scale: scale,
+          note: "Deliver during business hours only.\nContact accounting before collection.",
+        },
+        profile: { classic_v2_full_page_header: true, classic_terms: "Payment is due within the stated credit term.\nPlease quote invoice number with payment.\nGoods remain company property until paid in full." },
+        lineItems: Array.from({ length: 4 }, (_, i) =>
+          line({
+            id: `full-${scale}-${i + 1}`,
+            item_name: `Item ${i + 1}`,
+            line_note: i === 1 || i === 3 ? "Note line one\nNote line two" : null,
+          }),
+        ),
+      });
+      expect(getPrintBatches(data)).toHaveLength(2);
+    }
+  });
+
+  it("reports fixed-footer-alone overflow at extreme scale so export can block", () => {
+    const longTerms = [
+      "Payment is due within the stated credit term from the issue date.",
+      "Goods remain company property until payment has been received in full.",
+      "Returns or claims must be notified within seven days with the delivery note.",
+      "Installation and training are scheduled separately by the project coordinator.",
+      "Late payment may suspend further deliveries until the balance is settled.",
+      "Please keep this document with the delivery note and tax invoice for records.",
+    ];
+    const longNote =
+      "Deliver during business hours only. Contact accounting before collection. " +
+      "Goods remain company property until paid in full; keep the signed delivery receipt on file.\n" +
+      "For returns or discrepancies, notify us within seven days with the delivery note number and photos " +
+      "of the packaging and affected items so the warehouse team can trace the batch.\n" +
+      "Installation and training are scheduled separately; confirm the site access window at least two " +
+      "business days in advance and make sure a responsible representative is available to sign off.\n" +
+      "Any additional work outside the agreed scope, including weekend or after-hours visits, will be " +
+      "quoted separately and requires written approval before scheduling.";
+    const noteReserve = 3.06 + 10 * 3.572 * 1.8;
+    const termsReserve = estimateClassicV2TermsExtraReserveMm(longTerms, 1.8);
+    expect(
+      classicV2FixedFooterOverflowMm({
+        profile: "invoice",
+        scales: 1.8,
+        reserveTotalsBlock: true,
+        continuationFullHeader: true,
+        extraReserveMm: noteReserve + termsReserve,
+      }),
+    ).toBeGreaterThan(0);
+    expect(
+      classicV2FixedFooterOverflowMm({
+        profile: "invoice",
+        scales: 1.4,
+        reserveTotalsBlock: true,
+        continuationFullHeader: true,
+        extraReserveMm: 13.1,
+      }),
+    ).toBe(0);
   });
 });
 

@@ -114,6 +114,12 @@ export function pdfRequestErrorMessage(error: unknown): string {
     if (status === 503) {
       return "เซิร์ฟเวอร์กำลังสร้าง PDF หลายรายการ กรุณาลองใหม่อีกครั้ง";
     }
+    if (status === 422) {
+      const message = (error as { message?: unknown } | null)?.message;
+      return typeof message === "string" && message.trim()
+        ? message
+        : "ไม่สามารถสร้าง PDF ได้ เนื่องจากเนื้อหาเอกสารเกินขนาดกระดาษ A4 กรุณาลดขนาดตัวอักษรหรือลดเงื่อนไขท้ายเอกสาร";
+    }
     if (status === 504) return "เซิร์ฟเวอร์สร้าง PDF ใช้เวลานานเกินไป กรุณาลองใหม่อีกครั้ง";
     if (status >= 500) return "เซิร์ฟเวอร์สร้าง PDF ไม่สำเร็จ กรุณาลองใหม่อีกครั้ง";
   }

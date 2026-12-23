@@ -358,26 +358,40 @@ export function estimateDnReferenceTableHeightMm(
 
 // Classic V2 closing terms (`หมายเหตุ (REMARK)`) live inside the bottom row's
 // terms column. The measured BOTTOM_ROW_MM tables were calibrated with the
-// fixture's 3 short terms; extra wrapped/extra terms grow that column beyond
-// the measured baseline. Charge the extra lines beyond the 3-line baseline
-// (title/padding cancel because the baseline already includes them).
-const TERMS_BASELINE_LINES = 3;
-const TERMS_CHARS_PER_LINE = 65; // ~114mm terms column at 7.5pt (conservative)
+// fixture's 3 default terms at each scale (including any wrapping they already
+// do at that scale), so the extra reserve compares against the SAME baseline
+// terms at the same scale — comparing against a constant 3 lines double-counted
+// the baseline and pushed normal 3-term invoices onto an extra page at >1×.
+// The chars-per-line figure is calibrated against the real ~114mm terms column
+// (measured: 78-char lines fit at 7.5pt/9pt, ~73 at 10.5pt, 65-char lines wrap
+// at 12pt+); 100 at 7.5pt stays conservative while matching the real column.
+const TERMS_BASELINE_TERMS = [
+  "Payment is due within the stated credit term.",
+  "Please quote invoice number with payment.",
+  "Goods remain company property until paid in full.",
+] as const;
+const TERMS_CHARS_PER_LINE = 100;
 const TERMS_LINE_MM = 3.836; // 7.5pt × 1.45 line-height
 const TERMS_ITEM_GAP_MM = 0.5;
+
+function countTermsLines(terms: readonly string[], totalsScale: number): number {
+  const charsPerLine = Math.max(
+    1,
+    Math.floor(TERMS_CHARS_PER_LINE / Math.max(1, totalsScale)),
+  );
+  return terms.reduce((sum, term) => sum + countLines(String(term || ""), charsPerLine), 0);
+}
 
 export function estimateClassicV2TermsExtraReserveMm(
   terms: readonly string[],
   totalsScale = 1,
 ): number {
   if (terms.length === 0) return 0;
-  const charsPerLine = Math.max(
-    1,
-    Math.floor(TERMS_CHARS_PER_LINE / Math.max(1, totalsScale)),
-  );
-  const lines = terms.reduce((sum, term) => sum + countLines(String(term || ""), charsPerLine), 0);
-  const extraLines = Math.max(0, lines - TERMS_BASELINE_LINES);
-  return extraLines * (TERMS_LINE_MM * Math.max(1, totalsScale) + TERMS_ITEM_GAP_MM);
+  const scale = Math.max(1, totalsScale);
+  const lines = countTermsLines(terms, scale);
+  const baselineLines = countTermsLines(TERMS_BASELINE_TERMS, scale);
+  const extraLines = Math.max(0, lines - baselineLines);
+  return extraLines * (TERMS_LINE_MM * scale + TERMS_ITEM_GAP_MM);
 }
 
 // Classic V2's full-width table rows: the project heading (the items table's
